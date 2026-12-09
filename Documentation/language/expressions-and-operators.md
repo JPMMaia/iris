@@ -25,6 +25,8 @@ var gt  = a > b;
 var gte = a >= b;
 ```
 
+For floating-point values, `!=` is true when either operand is NaN, and every other comparison is false. `x != x` is therefore a NaN test.
+
 ## Boolean Logic
 
 ```iris

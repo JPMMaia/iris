@@ -1,0 +1,35 @@
+module Array_returned_by_value_sizes;
+
+export function bytes_16(first: Uint8) -> (values: Constant_array::<Uint8, 16>)
+{
+    mutable values: Constant_array::<Uint8, 16> = zero_initialized {};
+    values[0] = first;
+    return values;
+}
+
+export function bytes_17(first: Uint8) -> (values: Constant_array::<Uint8, 17>)
+{
+    mutable values: Constant_array::<Uint8, 17> = zero_initialized {};
+    values[0] = first;
+    return values;
+}
+
+export function bytes_64(first: Uint8) -> (values: Constant_array::<Uint8, 64>)
+{
+    mutable values: Constant_array::<Uint8, 64> = zero_initialized {};
+    values[0] = first;
+    return values;
+}
+
+export function bytes_65(first: Uint8) -> (values: Constant_array::<Uint8, 65>)
+{
+    mutable values: Constant_array::<Uint8, 65> = zero_initialized {};
+    values[0] = first;
+    return values;
+}
+
+export function read(index: Uint64) -> (value: Uint8)
+{
+    var copy = bytes_17(1u8);
+    return copy[index] + bytes_16(4u8)[index] + bytes_64(2u8)[index] + bytes_65(3u8)[index];
+}

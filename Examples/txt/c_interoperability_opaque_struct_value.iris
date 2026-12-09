@@ -1,0 +1,8 @@
+module c_interoperability_opaque_struct_value;
+
+import my_module as m;
+
+export function run() -> ()
+{
+    var copy = *m.make_thing();
+}

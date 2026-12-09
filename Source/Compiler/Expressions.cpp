@@ -2853,7 +2853,7 @@ namespace iris::compiler
                 return Value_and_type
                 {
                     .name = "",
-                    .value = llvm_builder.CreateFCmpONE(left_hand_side.value, right_hand_side.value),
+                    .value = llvm_builder.CreateFCmpUNE(left_hand_side.value, right_hand_side.value),
                     .type = create_bool_type_reference()
                 };
             }

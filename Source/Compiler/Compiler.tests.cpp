@@ -25,6 +25,7 @@ import iris.binary_serializer;
 import iris.core;
 import iris.core.declarations;
 import iris.core.struct_layout;
+import iris.core.types;
 import iris.common;
 import iris.common.filesystem;
 import iris.compiler;
@@ -1850,7 +1851,7 @@ entry:
   store i8 %18, ptr %equal, align 1
   %19 = load float, ptr %first_float, align 4
   %20 = load float, ptr %second_float, align 4
-  %21 = fcmp one float %19, %20
+  %21 = fcmp une float %19, %20
   %22 = zext i1 %21 to i8
   store i8 %22, ptr %not_equal, align 1
   %23 = load float, ptr %first_float, align 4
@@ -12299,6 +12300,55 @@ attributes #1 = { nocallback nofree nounwind willreturn memory(argmem: readwrite
     test_c_interoperability_call_function_with_struct_argument("x86_64-pc-windows-msvc", expected_llvm_ir);
   }
 
+  static std::pmr::unordered_map<std::pmr::string, std::filesystem::path> import_opaque_struct_header(std::string_view const directory_name)
+  {
+    std::filesystem::path const root_directory_path = std::filesystem::temp_directory_path() / directory_name;
+    std::filesystem::create_directories(root_directory_path);
+
+    std::string const header_content = R"(
+struct Opaque_thing;
+typedef struct Opaque_thing Opaque_alias;
+
+Opaque_alias* make_thing(void);
+)";
+
+    return { { "my_module", create_and_import_c_header(header_content, "my_header.h", "my_header.iris", "my_module", root_directory_path) } };
+  }
+
+  TEST_CASE("C Interoperability - Pointer to alias of opaque struct", "[LLVM_IR]")
+  {
+    std::string const llvm_ir = create_llvm_ir_body("c_interoperability_opaque_struct_pointer.iris", import_opaque_struct_header("c_interoperability_opaque_struct_pointer"));
+    CHECK(llvm_ir.contains("call ptr @make_thing()"));
+  }
+
+  // The layout of a forward-declared struct is unknown, so a value of it cannot be copied.
+  TEST_CASE("C Interoperability - Opaque struct by value is an error", "[LLVM_IR]")
+  {
+    CHECK_THROWS_WITH(
+      create_llvm_ir_body("c_interoperability_opaque_struct_value.iris", import_opaque_struct_header("c_interoperability_opaque_struct_value")),
+      Catch::Matchers::ContainsSubstring("Opaque_thing") && Catch::Matchers::ContainsSubstring("layout is not known")
+    );
+  }
+
+  TEST_CASE("Converting an unknown type to an LLVM type is an error", "[LLVM_IR]")
+  {
+    iris::compiler::LLVM_data llvm_data = iris::compiler::initialize_llvm({});
+
+    iris::compiler::Type_database type_database = iris::compiler::create_type_database(*llvm_data.context);
+    type_database.name_to_llvm_type["my_module"] = {};
+
+    iris::Type_reference const type_reference = iris::create_custom_type_reference("my_module", "Missing");
+
+    CHECK_THROWS_WITH(
+      iris::compiler::type_reference_to_llvm_type(*llvm_data.context, llvm_data.data_layout, type_reference, type_database),
+      Catch::Matchers::ContainsSubstring("my_module.Missing")
+    );
+
+    // LLVM pointers are opaque, so a pointer never needs the type it points to.
+    iris::Type_reference const pointer_type = iris::create_pointer_type_type_reference({ type_reference }, false);
+    CHECK(iris::compiler::type_reference_to_llvm_type(*llvm_data.context, llvm_data.data_layout, pointer_type, type_database)->isPointerTy());
+  }
+
   // A type argument that points to a forward-declared C struct must not need the struct's layout.
   TEST_CASE("C Interoperability - Pointer to opaque struct as type argument", "[LLVM_IR]")
   {
@@ -14527,6 +14577,22 @@ attributes #1 = { nocallback nofree nounwind willreturn memory(argmem: write) }
 )";
 
     test_create_llvm_module(input_file, module_name_to_file_path_map, expected_llvm_ir, { .target_triple = "x86_64-pc-windows-msvc" });
+  }
+
+  // Clang gives a bare array of 17 to 64 bytes no class on SysV, which dropped the returned value.
+  TEST_CASE("Compile Array Returned By Value x86_64-pc-linux-gnu", "[LLVM_IR]")
+  {
+    std::string const llvm_ir = create_llvm_ir_body("array_returned_by_value_sizes.iris", {}, { .target_triple = "x86_64-pc-linux-gnu" });
+    INFO(llvm_ir);
+
+    CHECK(llvm_ir.contains("define { i64, i64 } @Array_returned_by_value_sizes_bytes_16("));
+    CHECK(llvm_ir.contains("call { i64, i64 } @Array_returned_by_value_sizes_bytes_16("));
+
+    for (int const size : { 17, 64, 65 })
+    {
+      CHECK(llvm_ir.contains(std::format("define void @Array_returned_by_value_sizes_bytes_{}(ptr dead_on_unwind noalias writable sret([{} x i8])", size, size)));
+      CHECK(llvm_ir.contains(std::format("call void @Array_returned_by_value_sizes_bytes_{}(ptr dead_on_unwind noalias writable sret([{} x i8])", size, size)));
+    }
   }
 
   TEST_CASE("Compile Lambda Declaration Only", "[LLVM_IR][Lambda]")
