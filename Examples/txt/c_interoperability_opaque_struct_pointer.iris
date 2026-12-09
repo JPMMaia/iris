@@ -1,0 +1,9 @@
+module c_interoperability_opaque_struct_pointer;
+
+import my_module as m;
+
+export function run() -> (thing: *mutable m.Opaque_alias)
+{
+    var thing: *mutable m.Opaque_alias = m.make_thing();
+    return thing;
+}

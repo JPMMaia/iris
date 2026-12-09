@@ -12,6 +12,7 @@ import iris.compiler.clang_code_generation;
 import iris.compiler.clang_data;
 import iris.compiler.common;
 import iris.compiler.debug_info_formatter;
+import iris.compiler.diagnostic;
 import iris.core.hash;
 import iris.core;
 import iris.core.declarations;
@@ -408,6 +409,24 @@ namespace iris::compiler
             );
 
             llvm_type_map.insert(std::make_pair(struct_declaration.name, converted_type));
+        }
+    }
+
+    // The layout of a forward-declared C struct is unknown, but aliases can still refer to it.
+    void add_forward_declarations(
+        llvm::LLVMContext& llvm_context,
+        std::string_view const module_name,
+        std::span<Forward_declaration const> const forward_declarations,
+        LLVM_type_map& llvm_type_map
+    )
+    {
+        for (Forward_declaration const& forward_declaration : forward_declarations)
+        {
+            if (llvm_type_map.contains(forward_declaration.name))
+                continue;
+
+            std::string const name = std::format("{}.{}", module_name, forward_declaration.name);
+            llvm_type_map.insert(std::make_pair(forward_declaration.name, llvm::StructType::create(llvm_context, name)));
         }
     }
 
@@ -838,6 +857,9 @@ namespace iris::compiler
 
             instance_llvm_type_map.insert(std::make_pair(union_declaration.name, converted_type));
         }
+
+        add_forward_declarations(llvm_context, core_module.name, core_module.export_declarations.forward_declarations, llvm_type_map);
+        add_forward_declarations(llvm_context, core_module.name, core_module.internal_declarations.forward_declarations, llvm_type_map);
 
         add_alias_types(llvm_context, llvm_data_layout, core_module.export_declarations.alias_type_declarations, core_module, type_database, llvm_type_map);
         add_alias_types(llvm_context, llvm_data_layout, core_module.internal_declarations.alias_type_declarations, core_module, type_database, llvm_type_map);
@@ -1593,17 +1615,6 @@ namespace iris::compiler
         return decimal_type;
     }
 
-    llvm::Type* pointer_type_to_llvm_type(
-        llvm::LLVMContext& llvm_context,
-        llvm::DataLayout const& llvm_data_layout,
-        Pointer_type const type,
-        Type_database const& type_database
-    )
-    {
-        llvm::Type* pointed_type = !type.element_type.empty() ? type_reference_to_llvm_type(llvm_context, llvm_data_layout, type.element_type[0], type_database) : llvm::PointerType::get(llvm::Type::getInt8Ty(llvm_context), 0);
-        return pointed_type->getPointerTo();
-    }
-
     llvm::DIType* pointer_type_to_llvm_debug_type(
         llvm::DIBuilder& llvm_debug_builder,
         llvm::DIScope& llvm_debug_scope,
@@ -1690,7 +1701,13 @@ namespace iris::compiler
             LLVM_type_map const& llvm_type_map = type_database.name_to_llvm_type.at(module_name.data());
             auto const location = llvm_type_map.find(data.name);
             if (location == llvm_type_map.end())
-                return llvm::StructType::create(llvm_context, "__hl_opaque_type");
+            {
+                throw Compile_error
+                {
+                    std::format("Could not find the LLVM type of '{}.{}'.", module_name, data.name),
+                    type_reference.source_range.has_value() ? std::optional<Source_position>{ type_reference.source_range->start } : std::nullopt
+                };
+            }
 
             llvm::Type* const llvm_type = location->second;
             return llvm_type;
@@ -1721,8 +1738,8 @@ namespace iris::compiler
         }
         else if (std::holds_alternative<Pointer_type>(type_reference.data))
         {
-            Pointer_type const& data = std::get<Pointer_type>(type_reference.data);
-            return pointer_type_to_llvm_type(llvm_context, llvm_data_layout, data, type_database);
+            // LLVM pointers are opaque, so the type pointed to is not needed.
+            return llvm::PointerType::get(llvm_context, 0);
         }
         else if (std::holds_alternative<Null_pointer_type>(type_reference.data))
         {

@@ -442,6 +442,48 @@ namespace iris::compiler
         record_declaration->completeDefinition();
     }
 
+    // C functions cannot return arrays, so Clang does not classify every array as a return type: the
+    // x86-64 SysV ABI gives one of 17 to 64 bytes no class, which drops the value. A struct that
+    // contains the array is returned through memory. Windows returns the array directly.
+    static clang::QualType wrap_large_array_return_type(
+        clang::ASTContext& clang_ast_context,
+        clang::QualType const return_type
+    )
+    {
+        if (clang_ast_context.getAsConstantArrayType(return_type) == nullptr)
+            return return_type;
+
+        if (clang_ast_context.getTargetInfo().getTriple().isOSWindows() || clang_ast_context.getTypeSize(return_type) <= 128)
+            return return_type;
+
+        clang::RecordDecl* const record_declaration = clang::RecordDecl::Create(
+            clang_ast_context,
+            clang::TagTypeKind::Struct,
+            clang_ast_context.getTranslationUnitDecl(),
+            clang::SourceLocation(),
+            clang::SourceLocation(),
+            &clang_ast_context.Idents.get("__hl_returned_array")
+        );
+
+        clang::FieldDecl* const field = clang::FieldDecl::Create(
+            clang_ast_context,
+            record_declaration,
+            clang::SourceLocation(),
+            clang::SourceLocation(),
+            &clang_ast_context.Idents.get("data"),
+            return_type,
+            nullptr,
+            nullptr,
+            false,
+            clang::ICIS_NoInit
+        );
+
+        record_declaration->addDecl(field);
+        record_declaration->completeDefinition();
+
+        return clang_ast_context.getCanonicalTypeDeclType(record_declaration);
+    }
+
     clang::QualType create_clang_function_proto_type(
         clang::ASTContext& clang_ast_context,
         iris::Function_type const& function_type,
@@ -449,13 +491,14 @@ namespace iris::compiler
         Clang_declaration_database const& clang_declaration_database
     )
     {
-        clang::QualType const return_type = *create_type(
+        clang::QualType const original_return_type = *create_type(
             clang_ast_context,
             function_type.output_parameter_types,
             false,
             declaration_database,
             clang_declaration_database
         );
+        clang::QualType const return_type = wrap_large_array_return_type(clang_ast_context, original_return_type);
 
         llvm::SmallVector<clang::QualType> input_parameter_types;
 
@@ -1899,6 +1942,30 @@ namespace iris::compiler
         Convertion_type const convertion_type
     )
     {
+        if ((source_llvm_type->isArrayTy() || destination_llvm_type->isArrayTy()) && !source_llvm_type->isPointerTy() && !destination_llvm_type->isPointerTy())
+        {
+            // The C ABI passes and returns a small array as an integer, a vector or a struct of the same bytes.
+            std::uint64_t const source_size = llvm_data_layout.getTypeAllocSize(source_llvm_type);
+            std::uint64_t const destination_size = llvm_data_layout.getTypeAllocSize(destination_llvm_type);
+            llvm::Type* const storage_llvm_type = source_size >= destination_size ? source_llvm_type : destination_llvm_type;
+            llvm::AllocaInst* const storage = create_alloca_instruction(llvm_builder, llvm_data_layout, llvm_parent_function, storage_llvm_type);
+            llvm::Align const storage_alignment = storage->getAlign();
+            if (source_llvm_value->getType()->isPointerTy())
+            {
+                llvm::Align const source_alignment = llvm_data_layout.getABITypeAlign(source_llvm_type);
+                llvm_builder.CreateMemCpy(storage, storage_alignment, source_llvm_value, source_alignment, source_size);
+            }
+            else
+            {
+                llvm_builder.CreateAlignedStore(source_llvm_value, storage, storage_alignment);
+            }
+
+            if (convertion_type == Convertion_type::From_original_to_abi)
+                return llvm_builder.CreateAlignedLoad(destination_llvm_type, storage, storage_alignment);
+
+            return storage;
+        }
+
         if (source_llvm_type->isStructTy() && destination_llvm_type->isStructTy())
         {
             if (convertion_type == Convertion_type::From_original_to_abi)
@@ -1982,30 +2049,6 @@ namespace iris::compiler
                     return llvm_builder.CreateZExtOrTrunc(loaded_value, destination_llvm_type);
                 }
             }
-        }
-
-        if ((source_llvm_type->isArrayTy() || destination_llvm_type->isArrayTy()) && !source_llvm_type->isPointerTy() && !destination_llvm_type->isPointerTy())
-        {
-            // The C ABI passes and returns a small array as an integer or a vector of the same bytes.
-            std::uint64_t const source_size = llvm_data_layout.getTypeAllocSize(source_llvm_type);
-            std::uint64_t const destination_size = llvm_data_layout.getTypeAllocSize(destination_llvm_type);
-            llvm::Type* const storage_llvm_type = source_size >= destination_size ? source_llvm_type : destination_llvm_type;
-            llvm::AllocaInst* const storage = create_alloca_instruction(llvm_builder, llvm_data_layout, llvm_parent_function, storage_llvm_type);
-            llvm::Align const storage_alignment = storage->getAlign();
-            if (source_llvm_value->getType()->isPointerTy())
-            {
-                llvm::Align const source_alignment = llvm_data_layout.getABITypeAlign(source_llvm_type);
-                llvm_builder.CreateMemCpy(storage, storage_alignment, source_llvm_value, source_alignment, source_size);
-            }
-            else
-            {
-                llvm_builder.CreateAlignedStore(source_llvm_value, storage, storage_alignment);
-            }
-
-            if (convertion_type == Convertion_type::From_original_to_abi)
-                return llvm_builder.CreateAlignedLoad(destination_llvm_type, storage, storage_alignment);
-
-            return storage;
         }
 
         std::string description;

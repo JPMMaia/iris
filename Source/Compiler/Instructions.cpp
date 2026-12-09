@@ -3,10 +3,18 @@ module iris.compiler.instructions;
 import std;
 import llvm;
 
+import iris.compiler.diagnostic;
 import iris.core.types;
 
 namespace iris::compiler
 {
+    static void check_layout_is_known(llvm::Type* const llvm_type)
+    {
+        llvm::StructType const* const struct_type = llvm::dyn_cast<llvm::StructType>(llvm_type);
+        if (struct_type != nullptr && struct_type->isOpaque())
+            throw Compile_error{ std::format("Cannot use '{}' by value because its layout is not known. Use a pointer to it instead.", std::string_view{ struct_type->getName() }), std::nullopt };
+    }
+
     llvm::AllocaInst* create_alloca_instruction(
         llvm::IRBuilder<>& llvm_builder,
         llvm::DataLayout const& llvm_data_layout,
@@ -16,6 +24,8 @@ namespace iris::compiler
         llvm::Value* const constant_array_size
     )
     {
+        check_layout_is_known(llvm_type);
+
         // If the value is not sized, we cannot create alloca for it.
         if (!llvm_type->isSized())
             return nullptr;
@@ -86,6 +96,8 @@ namespace iris::compiler
         llvm::Value* const pointer
     )
     {
+        check_layout_is_known(llvm_type);
+
         // If the value is not sized, we cannot load it.
         if (!llvm_type->isSized())
             return nullptr;
