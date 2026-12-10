@@ -13,6 +13,14 @@ namespace iris::compiler
 {
     export bool is_enum_type(Type_reference const& type, llvm::Value* value);
 
+    // What the target CPU offers for SIMD. The native lane count of a Simd type is derived from it.
+    export struct Simd_target_info
+    {
+        // The fixed-width vector register width that LLVM prefers for the target CPU, in bits
+        // (128 for SSE2, 256 for AVX2, 512 for AVX-512 CPUs that do not prefer 256-bit vectors).
+        std::uint32_t preferred_vector_bits = 128;
+    };
+
     export struct Builtin_types
     {
         llvm::StructType* string;
@@ -31,6 +39,7 @@ namespace iris::compiler
     {
         Builtin_types builtin;
         std::pmr::unordered_map<Module_name, LLVM_type_map> name_to_llvm_type;
+        Simd_target_info simd_target_info = {};
     };
 
     export struct Debug_type_database
@@ -39,7 +48,24 @@ namespace iris::compiler
         std::pmr::unordered_map<Module_name, LLVM_debug_type_map> name_to_llvm_debug_type;
         Declaration_database const& declaration_database;
         llvm::DINamespace* builtin_namespace;
+        Simd_target_info simd_target_info = {};
     };
+
+    // The number of lanes of a Simd or Simd_mask type: lane_count when written, otherwise as many
+    // lanes of the element type as fit in the target's preferred vector width (at least one).
+    export std::uint64_t resolve_simd_lane_count(
+        llvm::Type const& llvm_element_type,
+        std::optional<std::uint64_t> lane_count,
+        Simd_target_info const& simd_target_info
+    );
+
+    // <N x element> for Simd, <N x i1> for Simd_mask.
+    export llvm::FixedVectorType* create_simd_llvm_type(
+        llvm::Type& llvm_element_type,
+        std::optional<std::uint64_t> lane_count,
+        bool is_mask,
+        Simd_target_info const& simd_target_info
+    );
 
     export struct Soa_member_layout
     {
@@ -122,7 +148,8 @@ namespace iris::compiler
         llvm::DataLayout const& llvm_data_layout,
         Type_reference const& type_reference,
         Declaration_database const& declaration_database,
-        Clang_context const& clang_context
+        Clang_context const& clang_context,
+        Simd_target_info const& simd_target_info
     );
 
     export llvm::Type* type_reference_to_llvm_type_on_demand(
@@ -130,7 +157,8 @@ namespace iris::compiler
         llvm::DataLayout const& llvm_data_layout,
         std::span<Type_reference const> type_reference,
         Declaration_database const& declaration_database,
-        Clang_context const& clang_context
+        Clang_context const& clang_context,
+        Simd_target_info const& simd_target_info
     );
 
     export std::pmr::vector<llvm::Type*> type_references_to_llvm_types(

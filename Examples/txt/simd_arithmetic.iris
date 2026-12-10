@@ -1,0 +1,38 @@
+module Simd_arithmetic;
+
+export function add(a: Simd::<Float32>, b: Simd::<Float32>) -> (result: Simd::<Float32>)
+{
+    return a + b;
+}
+
+export function scale_and_offset(a: Simd::<Float32>, factor: Float32) -> (result: Simd::<Float32>)
+{
+    return a * factor + 1.0f32 - -a;
+}
+
+export function integer_operations(a: Simd::<Int32, 4>, b: Simd::<Int32, 4>) -> (result: Simd::<Int32, 4>)
+{
+    mutable c = (a / b) % b;
+    c += a << 1;
+    c *= 3;
+    return (c >> 2) & ~b | (a ^ b);
+}
+
+export function unsigned_operations(a: Simd::<Uint8, 16>, b: Simd::<Uint8, 16>) -> (result: Simd::<Uint8, 16>)
+{
+    return (a / b) >> 1;
+}
+
+export function compare(a: Simd::<Float32>, b: Simd::<Float32>) -> (result: Simd_mask::<Float32>)
+{
+    var less = a < b;
+    var equal = a == b;
+    return (less | equal) & !(a != a);
+}
+
+export function lanes(a: Simd::<Int32, 4>) -> (result: Int32)
+{
+    mutable b: Simd::<Int32, 4> = {};
+    b[2] = a[1] + 5;
+    return b[2];
+}

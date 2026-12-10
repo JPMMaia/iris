@@ -48,6 +48,8 @@ namespace iris::compiler
   ],
   "function_contracts": "disabled",
   "output_llvm_ir": true,
+  "target_cpu": "x86-64-v3",
+  "target_features": "+fma",
   "environment_variables": {
     "VULKAN_SDK": "C:/SDK/Vulkan",
     "PROJECT_ROOT": "C:/src/my_project"
@@ -72,6 +74,11 @@ namespace iris::compiler
 
         REQUIRE(presets->output_llvm_ir.has_value());
         CHECK(presets->output_llvm_ir.value());
+
+        REQUIRE(presets->target_cpu.has_value());
+        CHECK(presets->target_cpu.value() == "x86-64-v3");
+        REQUIRE(presets->target_features.has_value());
+        CHECK(presets->target_features.value() == "+fma");
 
         REQUIRE(presets->environment_variables.size() == 2);
         CHECK(presets->environment_variables.contains("VULKAN_SDK"));

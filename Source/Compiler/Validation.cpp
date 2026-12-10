@@ -691,8 +691,61 @@ namespace iris::compiler
                 temporaries_allocator
             );
         }
+        else if (is_simd_type_reference(type) || is_simd_mask_type_reference(type))
+        {
+            return validate_simd_type(
+                core_module,
+                type,
+                declaration_database,
+                temporaries_allocator
+            );
+        }
 
         return {};
+    }
+
+    std::pmr::vector<iris::compiler::Diagnostic> validate_simd_type(
+        iris::Module const& core_module,
+        iris::Type_reference const& type,
+        Declaration_database const& declaration_database,
+        std::pmr::polymorphic_allocator<> const& temporaries_allocator
+    )
+    {
+        std::string_view const type_name = is_simd_mask_type_reference(type) ? "Simd_mask" : "Simd";
+
+        std::pmr::vector<iris::compiler::Diagnostic> diagnostics{temporaries_allocator};
+
+        std::optional<iris::Type_reference> const element_type = get_simd_element_type(type);
+        if (element_type.has_value() && !std::holds_alternative<iris::Parameter_type>(element_type->data))
+        {
+            std::optional<iris::Type_reference> const underlying_element_type = get_underlying_type(declaration_database, element_type.value());
+            if (underlying_element_type.has_value() && !is_valid_simd_element_type(underlying_element_type.value()))
+            {
+                std::pmr::string const element_type_name = iris::format_type_reference(core_module.dependencies, element_type.value(), temporaries_allocator, temporaries_allocator);
+
+                diagnostics.push_back(
+                    create_error_diagnostic(
+                        core_module.source_file_path,
+                        element_type->source_range.has_value() ? element_type->source_range : type.source_range,
+                        std::format("{} lanes must be integers or floating point numbers, but got '{}'.", type_name, element_type_name)
+                    )
+                );
+            }
+        }
+
+        std::optional<std::uint64_t> const lane_count = get_simd_lane_count(type);
+        if (lane_count.has_value() && !is_valid_simd_lane_count(lane_count.value()))
+        {
+            diagnostics.push_back(
+                create_error_diagnostic(
+                    core_module.source_file_path,
+                    type.source_range,
+                    std::format("{} lane count must be a power of two between 1 and 64, but got {}.", type_name, lane_count.value())
+                )
+            );
+        }
+
+        return diagnostics;
     }
 
     std::pmr::vector<iris::compiler::Diagnostic> validate_custom_type_reference(
@@ -2721,6 +2774,124 @@ namespace iris::compiler
         return {};
     }
 
+    std::optional<iris::Type_reference> get_underlying_simd_type(
+        Declaration_database const& declaration_database,
+        std::optional<iris::Type_reference> const& type
+    )
+    {
+        if (!type.has_value())
+            return std::nullopt;
+
+        std::optional<iris::Type_reference> underlying_type = get_underlying_type(declaration_database, type.value());
+        if (!underlying_type.has_value())
+            return std::nullopt;
+
+        if (!is_simd_type_reference(underlying_type.value()) && !is_simd_mask_type_reference(underlying_type.value()))
+            return std::nullopt;
+
+        return underlying_type;
+    }
+
+    // Lane-wise operations: both operands are the same Simd or Simd_mask type, or one is a Simd
+    // and the other a scalar of its lane type, which is broadcast to every lane.
+    std::pmr::vector<iris::compiler::Diagnostic> validate_simd_binary_operation(
+        Validate_expression_parameters const& parameters,
+        iris::Binary_operation const operation,
+        iris::Type_reference const& left_hand_side_type,
+        iris::Type_reference const& right_hand_side_type,
+        std::optional<iris::Source_range> const& source_range
+    )
+    {
+        std::string_view const symbol = iris::binary_operation_symbol_to_string(operation);
+
+        auto const create_error = [&](std::string message) -> std::pmr::vector<iris::compiler::Diagnostic>
+        {
+            return { create_error_diagnostic(parameters.core_module.source_file_path, source_range, std::move(message)) };
+        };
+
+        auto const format_type = [&](iris::Type_reference const& type) -> std::pmr::string
+        {
+            return iris::format_type_reference(parameters.core_module.dependencies, type, parameters.temporaries_allocator, parameters.temporaries_allocator);
+        };
+
+        std::optional<iris::Type_reference> const left_simd_type = get_underlying_simd_type(parameters.declaration_database, left_hand_side_type);
+        std::optional<iris::Type_reference> const right_simd_type = get_underlying_simd_type(parameters.declaration_database, right_hand_side_type);
+        iris::Type_reference const& simd_type = left_simd_type.has_value() ? left_simd_type.value() : right_simd_type.value();
+        bool const is_mask = is_simd_mask_type_reference(simd_type);
+
+        if (is_logical_binary_operation(operation))
+            return create_error(std::format("Binary operation '{}' cannot be applied to Simd or Simd_mask values. Use '&' or '|' to combine masks lane by lane.", symbol));
+
+        if (operation == iris::Binary_operation::Has)
+            return create_error(std::format("Binary operation '{}' cannot be applied to Simd or Simd_mask values.", symbol));
+
+        if (left_simd_type.has_value() && right_simd_type.has_value())
+        {
+            if (left_simd_type.value() != right_simd_type.value())
+            {
+                return
+                {
+                    create_error_diagnostic_with_code(
+                        parameters.core_module.source_file_path,
+                        source_range,
+                        std::format(
+                            "Binary expression requires both operands to be of the same type. Left side type '{}' does not match right hand side type '{}'.",
+                            format_type(left_hand_side_type),
+                            format_type(right_hand_side_type)
+                        ),
+                        Diagnostic_code::Type_mismatch,
+                        create_diagnostic_mismatch_type_data(left_hand_side_type, right_hand_side_type)
+                    )
+                };
+            }
+        }
+        else
+        {
+            if (is_mask)
+                return create_error(std::format("Binary operation '{}' cannot combine a Simd_mask with a scalar.", symbol));
+
+            iris::Type_reference const& scalar_type = left_simd_type.has_value() ? right_hand_side_type : left_hand_side_type;
+            std::optional<iris::Type_reference> const element_type = get_simd_element_type(simd_type);
+            std::optional<iris::Type_reference> const underlying_scalar_type = get_underlying_type(parameters.declaration_database, scalar_type);
+            std::optional<iris::Type_reference> const underlying_element_type = element_type.has_value() ? get_underlying_type(parameters.declaration_database, element_type.value()) : std::nullopt;
+
+            if (!underlying_scalar_type.has_value() || !underlying_element_type.has_value() || underlying_scalar_type.value() != underlying_element_type.value())
+            {
+                return create_error(
+                    std::format(
+                        "Binary operation '{}' between '{}' and '{}' requires the scalar to have the lane type '{}'.",
+                        symbol,
+                        format_type(left_hand_side_type),
+                        format_type(right_hand_side_type),
+                        element_type.has_value() ? format_type(element_type.value()) : std::pmr::string{}
+                    )
+                );
+            }
+        }
+
+        if (is_mask)
+        {
+            if (!is_bitwise_binary_operation(operation) && !is_equality_binary_operation(operation))
+                return create_error(std::format("Binary operation '{}' cannot be applied to Simd_mask values. Masks support '&', '|', '^', '==' and '!='.", symbol));
+
+            return {};
+        }
+
+        std::optional<iris::Type_reference> const element_type = get_simd_element_type(simd_type);
+        std::optional<iris::Type_reference> const underlying_element_type = element_type.has_value() ? get_underlying_type(parameters.declaration_database, element_type.value()) : std::nullopt;
+        bool const has_integer_lanes = underlying_element_type.has_value() && is_integer(underlying_element_type.value());
+
+        bool const requires_integer_lanes =
+            is_bit_shift_binary_operation(operation) ||
+            is_bitwise_binary_operation(operation) ||
+            operation == iris::Binary_operation::Modulus;
+
+        if (requires_integer_lanes && !has_integer_lanes)
+            return create_error(std::format("Binary operation '{}' can only be applied to Simd values with integer lanes.", symbol));
+
+        return {};
+    }
+
     std::pmr::vector<iris::compiler::Diagnostic> validate_binary_operation(
         Validate_expression_parameters const& parameters,
         iris::Expression_index const left_hand_side,
@@ -2734,6 +2905,10 @@ namespace iris::compiler
 
         if (!left_hand_side_type_optional.has_value() || !right_hand_side_type_optional.has_value())
             return {};
+
+        if (get_underlying_simd_type(parameters.declaration_database, left_hand_side_type_optional).has_value() ||
+            get_underlying_simd_type(parameters.declaration_database, right_hand_side_type_optional).has_value())
+            return validate_simd_binary_operation(parameters, operation, left_hand_side_type_optional.value(), right_hand_side_type_optional.value(), source_range);
 
         std::optional<iris::Type_reference> const type_optional = get_underlying_type(parameters.declaration_database, left_hand_side_type_optional.value());
         if (!type_optional.has_value())
@@ -2891,8 +3066,13 @@ namespace iris::compiler
     {
         std::optional<iris::Type_reference> const& left_hand_side_type_optional = get_expression_type_from_type_info(parameters.expression_types, expression.left_hand_side);
         std::optional<iris::Type_reference> const& right_hand_side_type_optional = get_expression_type_from_type_info(parameters.expression_types, expression.right_hand_side);
+
+        // `vector *= scalar` broadcasts the scalar; the binary operation below checks its type.
+        bool const is_simd_compound_assignment =
+            expression.additional_operation.has_value() &&
+            get_underlying_simd_type(parameters.declaration_database, left_hand_side_type_optional).has_value();
         
-        if (!can_assign_type(parameters.declaration_database, left_hand_side_type_optional, right_hand_side_type_optional))
+        if (!is_simd_compound_assignment && !can_assign_type(parameters.declaration_database, left_hand_side_type_optional, right_hand_side_type_optional))
         {
             iris::Expression const& right_hand_side_expression = parameters.statement.expressions[expression.right_hand_side.expression_index];
             std::pmr::string const left_hand_side_type_name = iris::format_type_reference(parameters.core_module.dependencies, left_hand_side_type_optional, parameters.temporaries_allocator, parameters.temporaries_allocator);
@@ -2950,8 +3130,13 @@ namespace iris::compiler
     {
         std::optional<iris::Type_reference> const& left_hand_side_type_optional = get_expression_type_from_type_info(parameters.expression_types, expression.left_hand_side);
         std::optional<iris::Type_reference> const& right_hand_side_type_optional = get_expression_type_from_type_info(parameters.expression_types, expression.right_hand_side);
+
+        // Simd operands have their own rules, which allow a scalar on one side.
+        bool const has_simd_operand =
+            get_underlying_simd_type(parameters.declaration_database, left_hand_side_type_optional).has_value() ||
+            get_underlying_simd_type(parameters.declaration_database, right_hand_side_type_optional).has_value();
         
-        if (!are_compatible_types(parameters.declaration_database, left_hand_side_type_optional, right_hand_side_type_optional))
+        if (!has_simd_operand && !are_compatible_types(parameters.declaration_database, left_hand_side_type_optional, right_hand_side_type_optional))
         {
             std::pmr::string const left_hand_side_type_name = iris::format_type_reference(parameters.core_module.dependencies, left_hand_side_type_optional, parameters.temporaries_allocator, parameters.temporaries_allocator);
             std::pmr::string const right_hand_side_type_name = iris::format_type_reference(parameters.core_module.dependencies, right_hand_side_type_optional, parameters.temporaries_allocator, parameters.temporaries_allocator);
@@ -3488,12 +3673,83 @@ namespace iris::compiler
         std::optional<iris::Source_range> const& source_range
     );
 
+    std::pmr::vector<iris::compiler::Diagnostic> validate_simd_builtin_call_expression(
+        Validate_expression_parameters const& parameters,
+        iris::Call_expression const& expression,
+        Simd_builtin_call const& simd_builtin_call,
+        std::optional<iris::Source_range> const& source_range
+    )
+    {
+        auto const create_error = [&](std::string_view const message) -> std::pmr::vector<iris::compiler::Diagnostic>
+        {
+            return { create_error_diagnostic(parameters.core_module.source_file_path, source_range, std::string{ message }) };
+        };
+
+        if (simd_builtin_call.has_invalid_type_arguments)
+            return create_error(std::format("'{}' takes the type arguments <T> or <T, N>, where T is the lane type and N the number of lanes.", simd_builtin_call.name));
+
+        std::expected<Simd_builtin_signature, std::pmr::string> const signature = get_simd_builtin_call_signature(
+            parameters.core_module.name,
+            parameters.scope,
+            parameters.statement,
+            expression,
+            simd_builtin_call,
+            parameters.declaration_database
+        );
+        if (!signature.has_value())
+            return create_error(signature.error());
+
+        if (expression.arguments.size() != signature->input_parameter_types.size())
+        {
+            return create_error(
+                std::format(
+                    "Function '{}' expects {} arguments, but {} were provided.",
+                    simd_builtin_call.name,
+                    signature->input_parameter_types.size(),
+                    expression.arguments.size()
+                )
+            );
+        }
+
+        std::pmr::vector<iris::compiler::Diagnostic> diagnostics{ parameters.temporaries_allocator };
+
+        for (std::size_t argument_index = 0; argument_index < expression.arguments.size(); ++argument_index)
+        {
+            iris::Expression_index const argument = expression.arguments[argument_index];
+            std::optional<iris::Type_reference> const& argument_type = get_expression_type_from_type_info(parameters.expression_types, argument);
+            iris::Type_reference const& parameter_type = signature->input_parameter_types[argument_index];
+
+            if (!argument_type.has_value() || can_assign_type(parameters.declaration_database, parameter_type, argument_type))
+                continue;
+
+            iris::Expression const& argument_expression = parameters.statement.expressions[argument.expression_index];
+            diagnostics.push_back(
+                create_error_diagnostic(
+                    parameters.core_module.source_file_path,
+                    argument_expression.source_range.has_value() ? argument_expression.source_range : source_range,
+                    std::format(
+                        "Argument '{}' of '{}' expects type '{}' but got '{}'.",
+                        signature->input_parameter_names[argument_index],
+                        simd_builtin_call.name,
+                        iris::format_type_reference(parameters.core_module.dependencies, parameter_type, parameters.temporaries_allocator, parameters.temporaries_allocator),
+                        iris::format_type_reference(parameters.core_module.dependencies, argument_type, parameters.temporaries_allocator, parameters.temporaries_allocator)
+                    )
+                )
+            );
+        }
+
+        return diagnostics;
+    }
+
     std::pmr::vector<iris::compiler::Diagnostic> validate_call_expression(
         Validate_expression_parameters const& parameters,
         iris::Call_expression const& expression,
         std::optional<iris::Source_range> const& source_range
     )
     {
+        if (std::optional<Simd_builtin_call> const simd_builtin_call = find_simd_builtin_call(parameters.statement, expression))
+            return validate_simd_builtin_call_expression(parameters, expression, simd_builtin_call.value(), source_range);
+
         if (std::optional<Pipeline_sink_call> const sink_call = get_pipeline_sink_call(parameters.scope, parameters.statement, parameters.statement.expressions[parameters.expression_index]))
             return validate_pipeline_sink_call(parameters, sink_call.value(), expression, source_range);
 
@@ -5955,7 +6211,8 @@ namespace iris::compiler
             };
         }
 
-        if (is_primitive_type(type_to_instantiate.value()) || is_constant_array_type_reference(type_to_instantiate.value()) || is_optional_represented_as_pointer(type_to_instantiate.value()))
+        if (is_primitive_type(type_to_instantiate.value()) || is_constant_array_type_reference(type_to_instantiate.value()) || is_optional_represented_as_pointer(type_to_instantiate.value()) ||
+            is_simd_type_reference(type_to_instantiate.value()) || is_simd_mask_type_reference(type_to_instantiate.value()))
         {
             if (!expression.members.empty())
             {
@@ -6126,7 +6383,45 @@ namespace iris::compiler
         std::optional<iris::Source_range> const& source_range
     )
     {
-        if (expression.name == "size_of" || expression.name == "alignment_of")
+        if (expression.name == "simd_lane_count")
+        {
+            if (expression.type_arguments.size() != 1 || expression.arguments.size() != 0)
+            {
+                return
+                {
+                    create_error_diagnostic(
+                        parameters.core_module.source_file_path,
+                        source_range,
+                        "@simd_lane_count takes one type argument and no arguments, as in @simd_lane_count::<Float32>()."
+                    )
+                };
+            }
+
+            iris::Type_reference const& type_argument = expression.type_arguments[0];
+            if (!std::holds_alternative<iris::Parameter_type>(type_argument.data))
+            {
+                std::optional<iris::Type_reference> const underlying_type = get_underlying_type(parameters.declaration_database, type_argument);
+                bool const is_valid =
+                    underlying_type.has_value() &&
+                    (is_valid_simd_element_type(underlying_type.value()) || is_simd_type_reference(underlying_type.value()) || is_simd_mask_type_reference(underlying_type.value()));
+
+                if (!is_valid)
+                {
+                    return
+                    {
+                        create_error_diagnostic(
+                            parameters.core_module.source_file_path,
+                            source_range,
+                            std::format(
+                                "@simd_lane_count expects a lane type (an integer or floating point type) or a Simd type, but got '{}'.",
+                                iris::format_type_reference(parameters.core_module.dependencies, type_argument, parameters.temporaries_allocator, parameters.temporaries_allocator)
+                            )
+                        )
+                    };
+                }
+            }
+        }
+        else if (expression.name == "size_of" || expression.name == "alignment_of")
         {
             if (expression.type_arguments.size() != 1)
             {
@@ -6762,6 +7057,41 @@ namespace iris::compiler
         
         iris::Type_reference const& type = type_optional.value();
 
+        if (is_simd_type_reference(type) || is_simd_mask_type_reference(type))
+        {
+            std::optional<iris::Type_reference> const element_type = get_simd_element_type(type);
+            std::optional<iris::Type_reference> const underlying_element_type = element_type.has_value() ? get_underlying_type(parameters.declaration_database, element_type.value()) : std::nullopt;
+            bool const is_mask = is_simd_mask_type_reference(type);
+
+            auto const create_error = [&](std::string message) -> std::pmr::vector<iris::compiler::Diagnostic>
+            {
+                return { create_error_diagnostic(parameters.core_module.source_file_path, source_range, std::move(message)) };
+            };
+
+            switch (expression.operation)
+            {
+            case Unary_operation::Not:
+                if (!is_mask)
+                    return create_error("Unary operation '!' can only be applied to Simd_mask values. Use '~' to flip the bits of integer lanes.");
+                return {};
+            case Unary_operation::Bitwise_not:
+                if (!is_mask && !(underlying_element_type.has_value() && is_integer(underlying_element_type.value())))
+                    return create_error("Unary operation '~' can only be applied to Simd values with integer lanes and to Simd_mask values.");
+                return {};
+            case Unary_operation::Minus:
+                if (is_mask || !underlying_element_type.has_value() || !(is_floating_point(underlying_element_type.value()) || is_signed_integer(underlying_element_type.value())))
+                    return create_error("Unary operation '-' can only be applied to Simd values with signed integer or floating point lanes.");
+                return {};
+            case Unary_operation::Pre_increment:
+            case Unary_operation::Post_increment:
+            case Unary_operation::Pre_decrement:
+            case Unary_operation::Post_decrement:
+                return create_error("Increment and decrement cannot be applied to Simd or Simd_mask values. Add or subtract a vector instead.");
+            default:
+                break;
+            }
+        }
+
         switch (expression.operation)
         {
             case Unary_operation::Not:
@@ -7007,6 +7337,8 @@ namespace iris::compiler
             !std::holds_alternative<iris::Soa_array_type>(type.data) &&
             !std::holds_alternative<iris::Soa_array_view_type>(type.data) &&
             !std::holds_alternative<iris::Constant_array_type>(type.data) &&
+            !std::holds_alternative<iris::Simd_type>(type.data) &&
+            !std::holds_alternative<iris::Simd_mask_type>(type.data) &&
             !is_integer(type) && !is_floating_point(type) &&
             !is_bool(type) && !is_c_bool(type) && !is_byte(type) && !is_decimal(type) &&
             !is_pointer(type) && !is_null_pointer_type(type) && !is_function_pointer(type)

@@ -44,6 +44,8 @@ namespace iris::compiler
     struct Clang_declaration_database
     {
         std::pmr::unordered_map<std::pmr::string, Clang_module_declarations, iris::String_hash, iris::String_equal> map;
+        // Gives native Simd types their lane count.
+        Simd_target_info simd_target_info = {};
     };
 
     struct Clang_context
@@ -933,12 +935,14 @@ namespace iris::compiler
     Clang_module_data_pointer create_clang_module_data(
         Clang_context_pointer&& clang_context,
         std::span<iris::Module const* const> const sorted_modules,
-        Declaration_database const& declaration_database
+        Declaration_database const& declaration_database,
+        Simd_target_info const simd_target_info
     )
     {
         clang::ASTContext& clang_ast_context = clang_context->ast_context;
 
         Clang_declaration_database clang_declaration_database;
+        clang_declaration_database.simd_target_info = simd_target_info;
 
         for (Module const* sorted_module : sorted_modules)
             add_clang_declarations(clang_declaration_database, clang_ast_context, *sorted_module, declaration_database);
@@ -960,11 +964,12 @@ namespace iris::compiler
         Clang_data const& clang_data,
         std::string_view const module_name,
         std::span<iris::Module const* const> const sorted_modules,
-        Declaration_database const& declaration_database
+        Declaration_database const& declaration_database,
+        Simd_target_info const simd_target_info
     )
     {
         Clang_context_pointer clang_context = create_clang_context(llvm_context, clang_data, module_name);
-        return create_clang_module_data(std::move(clang_context), sorted_modules, declaration_database);
+        return create_clang_module_data(std::move(clang_context), sorted_modules, declaration_database, simd_target_info);
     }
 
     clang::CodeGen::CGFunctionInfo const& create_clang_function_info(
@@ -1964,6 +1969,33 @@ namespace iris::compiler
                 return llvm_builder.CreateAlignedLoad(destination_llvm_type, storage, storage_alignment);
 
             return storage;
+        }
+
+        auto const is_mask_vector = [](llvm::Type const* const type) -> bool
+        {
+            return type->isVectorTy() && type->getScalarType()->isIntegerTy(1);
+        };
+
+        if ((is_mask_vector(source_llvm_type) && destination_llvm_type->isIntegerTy()) || (source_llvm_type->isIntegerTy() && is_mask_vector(destination_llvm_type)))
+        {
+            // The C ABI passes a vector of bool (a Simd_mask) as an integer, one bit per lane.
+            llvm::Value* const loaded_value =
+                source_llvm_value->getType()->isPointerTy() ?
+                llvm_builder.CreateAlignedLoad(source_llvm_type, source_llvm_value, llvm_data_layout.getABITypeAlign(source_llvm_type)) :
+                source_llvm_value;
+
+            if (is_mask_vector(source_llvm_type))
+            {
+                unsigned int const lane_count = llvm::cast<llvm::FixedVectorType>(source_llvm_type)->getNumElements();
+                llvm::Value* const bits = llvm_builder.CreateBitCast(loaded_value, llvm_builder.getIntNTy(lane_count));
+                return llvm_builder.CreateZExtOrTrunc(bits, destination_llvm_type);
+            }
+            else
+            {
+                unsigned int const lane_count = llvm::cast<llvm::FixedVectorType>(destination_llvm_type)->getNumElements();
+                llvm::Value* const bits = llvm_builder.CreateZExtOrTrunc(loaded_value, llvm_builder.getIntNTy(lane_count));
+                return llvm_builder.CreateBitCast(bits, destination_llvm_type);
+            }
         }
 
         if (source_llvm_type->isStructTy() && destination_llvm_type->isStructTy())
@@ -3036,6 +3068,29 @@ namespace iris::compiler
         {
             return create_clang_soa_array_view_type(clang_ast_context);
         }
+        else if (std::holds_alternative<iris::Simd_type>(type_reference.data) || std::holds_alternative<iris::Simd_mask_type>(type_reference.data))
+        {
+            // A GCC/Clang vector (__attribute__((vector_size))), so that the C ABI passes it in vector
+            // registers. Masks are vectors of bool, like LLVM's <N x i1>.
+            std::optional<iris::Type_reference> const element_type = iris::get_simd_element_type(type_reference);
+            if (!element_type.has_value())
+                throw std::runtime_error{"Cannot create Simd type without element type."};
+
+            std::optional<clang::QualType> const clang_element_type = create_type(clang_ast_context, element_type.value(), false, declaration_database, clang_declaration_database);
+            if (!clang_element_type.has_value())
+                throw std::runtime_error{"Cannot create Simd type. Failed to create element type."};
+
+            std::uint64_t const element_bits = clang_ast_context.getTypeSize(*clang_element_type);
+            std::optional<std::uint64_t> const lane_count = iris::get_simd_lane_count(type_reference);
+            std::uint64_t const resolved_lane_count =
+                lane_count.has_value() ? lane_count.value() :
+                std::max<std::uint64_t>(clang_declaration_database.simd_target_info.preferred_vector_bits / std::max<std::uint64_t>(element_bits, 1), 1);
+
+            if (std::holds_alternative<iris::Simd_mask_type>(type_reference.data))
+                return clang_ast_context.getExtVectorType(clang_ast_context.BoolTy, static_cast<unsigned int>(resolved_lane_count));
+
+            return clang_ast_context.getVectorType(*clang_element_type, static_cast<unsigned int>(resolved_lane_count), clang::VectorKind::Generic);
+        }
         else if (std::holds_alternative<iris::Decimal_type>(type_reference.data))
         {
             iris::Decimal_type const decimal_type = std::get<iris::Decimal_type>(type_reference.data);
@@ -3255,7 +3310,9 @@ namespace iris::compiler
     Clang_data_pointer create_clang_data(
         llvm::LLVMContext& llvm_context,
         llvm::Triple const& llvm_triple,
-        unsigned int const optimization_level
+        unsigned int const optimization_level,
+        std::string_view const cpu,
+        std::string_view const features
     )
     {
         std::unique_ptr<clang::CompilerInstance> compiler_instance = std::make_unique<clang::CompilerInstance>();
@@ -3264,7 +3321,21 @@ namespace iris::compiler
 
         std::unique_ptr<clang::TargetOptions> target_options = std::make_unique<clang::TargetOptions>();
         target_options->Triple = llvm_triple.str();
+
+        // Clang writes "target-cpu" and "target-features" on every function it emits. Those
+        // attributes override the target machine, so they must name the same CPU.
+        if (!cpu.empty())
+            target_options->CPU = std::string{ cpu };
+
+        for (std::string_view const feature : std::views::split(features, ',') | std::views::transform([](auto&& range) -> std::string_view { return std::string_view{ range.begin(), range.end() }; }))
+        {
+            if (!feature.empty())
+                target_options->FeaturesAsWritten.push_back(std::string{ feature });
+        }
+
         clang::TargetInfo* target_info = clang::TargetInfo::CreateTargetInfo(compiler_instance->getDiagnostics(), *target_options.get());
+        if (target_info == nullptr)
+            throw std::runtime_error{ std::format("Clang does not support the target '{}' with CPU '{}' and features '{}'.", llvm_triple.str(), cpu, features) };
         compiler_instance->setTarget(target_info);
 
         compiler_instance->createVirtualFileSystem();

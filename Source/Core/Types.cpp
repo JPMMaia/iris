@@ -174,6 +174,328 @@ namespace iris
         return std::nullopt;
     }
 
+    Type_reference create_simd_type_reference(std::pmr::vector<Type_reference> element_type, std::optional<std::uint64_t> const lane_count)
+    {
+        return Type_reference
+        {
+            .data = Simd_type
+            {
+                .element_type = std::move(element_type),
+                .lane_count = lane_count,
+            }
+        };
+    }
+
+    Type_reference create_simd_mask_type_reference(std::pmr::vector<Type_reference> element_type, std::optional<std::uint64_t> const lane_count)
+    {
+        return Type_reference
+        {
+            .data = Simd_mask_type
+            {
+                .element_type = std::move(element_type),
+                .lane_count = lane_count,
+            }
+        };
+    }
+
+    bool is_simd_type_reference(Type_reference const& type)
+    {
+        return std::holds_alternative<Simd_type>(type.data);
+    }
+
+    bool is_simd_mask_type_reference(Type_reference const& type)
+    {
+        return std::holds_alternative<Simd_mask_type>(type.data);
+    }
+
+    std::optional<Type_reference> get_simd_element_type(Type_reference const& type)
+    {
+        std::pmr::vector<Type_reference> const* element_type = nullptr;
+        if (std::holds_alternative<Simd_type>(type.data))
+            element_type = &std::get<Simd_type>(type.data).element_type;
+        else if (std::holds_alternative<Simd_mask_type>(type.data))
+            element_type = &std::get<Simd_mask_type>(type.data).element_type;
+
+        if (element_type == nullptr || element_type->empty())
+            return std::nullopt;
+
+        return element_type->front();
+    }
+
+    std::optional<std::uint64_t> get_simd_lane_count(Type_reference const& type)
+    {
+        if (std::holds_alternative<Simd_type>(type.data))
+            return std::get<Simd_type>(type.data).lane_count;
+        if (std::holds_alternative<Simd_mask_type>(type.data))
+            return std::get<Simd_mask_type>(type.data).lane_count;
+        return std::nullopt;
+    }
+
+    Type_reference create_simd_mask_type_reference_for(Type_reference const& simd_type)
+    {
+        Simd_type const& data = std::get<Simd_type>(simd_type.data);
+        return create_simd_mask_type_reference(data.element_type, data.lane_count);
+    }
+
+    Type_reference create_simd_type_reference_for(Type_reference const& simd_mask_type)
+    {
+        Simd_mask_type const& data = std::get<Simd_mask_type>(simd_mask_type.data);
+        return create_simd_type_reference(data.element_type, data.lane_count);
+    }
+
+    bool is_valid_simd_element_type(Type_reference const& type)
+    {
+        if (is_floating_point(type))
+            return true;
+
+        if (std::holds_alternative<Integer_type>(type.data))
+        {
+            std::uint32_t const number_of_bits = std::get<Integer_type>(type.data).number_of_bits;
+            return number_of_bits == 8 || number_of_bits == 16 || number_of_bits == 32 || number_of_bits == 64;
+        }
+
+        return false;
+    }
+
+    bool is_valid_simd_lane_count(std::uint64_t const lane_count)
+    {
+        return lane_count >= 1 && lane_count <= 64 && std::has_single_bit(lane_count);
+    }
+
+    namespace
+    {
+        enum class Simd_deduction
+        {
+            // The lane type is deduced from a scalar argument, the width is native.
+            From_scalar,
+            // The lane type is deduced from an Array_slice argument, the width is native.
+            From_slice,
+            // Lane type and width come from a Simd argument.
+            From_simd,
+            // Lane type and width come from a Simd_mask argument.
+            From_simd_mask,
+            // Nothing to deduce from: type arguments are required.
+            None,
+        };
+
+        struct Simd_builtin_description
+        {
+            Simd_deduction deduction;
+            std::size_t deduction_argument_index;
+            std::size_t argument_count;
+        };
+
+        std::optional<Simd_builtin_description> get_simd_builtin_description(std::string_view const name)
+        {
+            if (name == "simd_splat")
+                return Simd_builtin_description{ Simd_deduction::From_scalar, 0, 1 };
+            if (name == "simd_load" || name == "simd_load_aligned")
+                return Simd_builtin_description{ Simd_deduction::From_slice, 0, 2 };
+            if (name == "simd_load_masked")
+                return Simd_builtin_description{ Simd_deduction::From_slice, 0, 4 };
+            if (name == "simd_store" || name == "simd_store_aligned")
+                return Simd_builtin_description{ Simd_deduction::From_simd, 2, 3 };
+            if (name == "simd_store_masked")
+                return Simd_builtin_description{ Simd_deduction::From_simd, 2, 4 };
+            if (name == "simd_select")
+                return Simd_builtin_description{ Simd_deduction::From_simd, 1, 3 };
+            if (name == "simd_any" || name == "simd_all")
+                return Simd_builtin_description{ Simd_deduction::From_simd_mask, 0, 1 };
+            if (name == "simd_mask_first_n")
+                return Simd_builtin_description{ Simd_deduction::None, 0, 1 };
+            if (name == "simd_reduce_add" || name == "simd_reduce_min" || name == "simd_reduce_max" || name == "simd_abs" || name == "simd_sqrt")
+                return Simd_builtin_description{ Simd_deduction::From_simd, 0, 1 };
+            if (name == "simd_min" || name == "simd_max")
+                return Simd_builtin_description{ Simd_deduction::From_simd, 0, 2 };
+            if (name == "simd_fma")
+                return Simd_builtin_description{ Simd_deduction::From_simd, 0, 3 };
+            return std::nullopt;
+        }
+    }
+
+    std::expected<Simd_builtin_signature, std::pmr::string> get_simd_builtin_signature(
+        std::string_view const name,
+        Simd_builtin_type_arguments const& type_arguments,
+        std::span<std::optional<Type_reference> const> const argument_types
+    )
+    {
+        std::optional<Simd_builtin_description> const description = get_simd_builtin_description(name);
+        if (!description.has_value())
+            return std::unexpected{ std::pmr::string{ std::format("'{}' is not a Simd builtin.", name) } };
+
+        std::optional<Type_reference> element_type;
+        std::optional<std::uint64_t> lane_count;
+
+        if (type_arguments.element_type.has_value())
+        {
+            element_type = type_arguments.element_type;
+            lane_count = type_arguments.lane_count;
+        }
+        else
+        {
+            std::optional<Type_reference> const deduction_argument =
+                description->deduction_argument_index < argument_types.size() ?
+                argument_types[description->deduction_argument_index] :
+                std::nullopt;
+
+            switch (description->deduction)
+            {
+            case Simd_deduction::From_scalar:
+                if (deduction_argument.has_value())
+                    element_type = deduction_argument;
+                break;
+            case Simd_deduction::From_slice:
+                if (deduction_argument.has_value() && std::holds_alternative<Array_slice_type>(deduction_argument->data))
+                {
+                    Array_slice_type const& slice_type = std::get<Array_slice_type>(deduction_argument->data);
+                    if (!slice_type.element_type.empty())
+                        element_type = slice_type.element_type.front();
+                }
+                else if (deduction_argument.has_value() && std::holds_alternative<Constant_array_type>(deduction_argument->data))
+                {
+                    Constant_array_type const& array_type = std::get<Constant_array_type>(deduction_argument->data);
+                    if (!array_type.value_type.empty())
+                        element_type = array_type.value_type.front();
+                }
+                break;
+            case Simd_deduction::From_simd:
+                if (deduction_argument.has_value() && is_simd_type_reference(deduction_argument.value()))
+                {
+                    element_type = get_simd_element_type(deduction_argument.value());
+                    lane_count = get_simd_lane_count(deduction_argument.value());
+                }
+                break;
+            case Simd_deduction::From_simd_mask:
+                if (deduction_argument.has_value() && is_simd_mask_type_reference(deduction_argument.value()))
+                {
+                    element_type = get_simd_element_type(deduction_argument.value());
+                    lane_count = get_simd_lane_count(deduction_argument.value());
+                }
+                break;
+            case Simd_deduction::None:
+                break;
+            }
+
+            if (!element_type.has_value())
+            {
+                switch (description->deduction)
+                {
+                case Simd_deduction::From_scalar:
+                    return std::unexpected{ std::pmr::string{ std::format("Cannot deduce the lane type of '{}' because the type of argument {} is unknown.", name, description->deduction_argument_index + 1) } };
+                case Simd_deduction::From_slice:
+                    return std::unexpected{ std::pmr::string{ std::format("'{}' expects an Array_slice as argument {}.", name, description->deduction_argument_index + 1) } };
+                case Simd_deduction::From_simd:
+                    return std::unexpected{ std::pmr::string{ std::format("'{}' expects a Simd value as argument {}.", name, description->deduction_argument_index + 1) } };
+                case Simd_deduction::From_simd_mask:
+                    return std::unexpected{ std::pmr::string{ std::format("'{}' expects a Simd_mask value as argument {}.", name, description->deduction_argument_index + 1) } };
+                case Simd_deduction::None:
+                default:
+                    return std::unexpected{ std::pmr::string{ std::format("Cannot deduce the lane type of '{0}'. Write it as a type argument, as in {0}::<Float32>(...).", name) } };
+                }
+            }
+        }
+
+        // Generic code checks the lane type once the function constructor is instantiated.
+        if (!std::holds_alternative<Parameter_type>(element_type->data) && !is_valid_simd_element_type(element_type.value()))
+            return std::unexpected{ std::pmr::string{ std::format("'{}': Simd lanes must be integers or floating point numbers.", name) } };
+
+        if (lane_count.has_value() && !is_valid_simd_lane_count(lane_count.value()))
+            return std::unexpected{ std::pmr::string{ std::format("'{}': Simd lane count must be a power of two between 1 and 64, but got {}.", name, lane_count.value()) } };
+
+        bool const is_float = is_floating_point(element_type.value());
+        if ((name == "simd_sqrt" || name == "simd_fma") && !is_float && !std::holds_alternative<Parameter_type>(element_type->data))
+            return std::unexpected{ std::pmr::string{ std::format("'{}' requires floating point lanes.", name) } };
+
+        std::pmr::vector<Type_reference> const element_type_vector{ element_type.value() };
+        Type_reference const vector_type = create_simd_type_reference(element_type_vector, lane_count);
+        Type_reference const mask_type = create_simd_mask_type_reference(element_type_vector, lane_count);
+        Type_reference const slice_type = create_array_slice_type_reference(element_type_vector, false);
+        Type_reference const mutable_slice_type = create_array_slice_type_reference(element_type_vector, true);
+        Type_reference const offset_type = create_integer_type_type_reference(64, false);
+
+        Simd_builtin_signature output;
+        auto const add_input = [&](Type_reference const& type, std::string_view const parameter_name) -> void
+        {
+            output.input_parameter_types.push_back(type);
+            output.input_parameter_names.push_back(std::pmr::string{ parameter_name });
+        };
+
+        if (name == "simd_splat")
+        {
+            add_input(element_type.value(), "value");
+            output.output_parameter_types.push_back(vector_type);
+        }
+        else if (name == "simd_load" || name == "simd_load_aligned")
+        {
+            add_input(slice_type, "values");
+            add_input(offset_type, "offset");
+            output.output_parameter_types.push_back(vector_type);
+        }
+        else if (name == "simd_load_masked")
+        {
+            add_input(slice_type, "values");
+            add_input(offset_type, "offset");
+            add_input(mask_type, "mask");
+            add_input(vector_type, "fallback");
+            output.output_parameter_types.push_back(vector_type);
+        }
+        else if (name == "simd_store" || name == "simd_store_aligned")
+        {
+            add_input(mutable_slice_type, "values");
+            add_input(offset_type, "offset");
+            add_input(vector_type, "value");
+        }
+        else if (name == "simd_store_masked")
+        {
+            add_input(mutable_slice_type, "values");
+            add_input(offset_type, "offset");
+            add_input(vector_type, "value");
+            add_input(mask_type, "mask");
+        }
+        else if (name == "simd_select")
+        {
+            add_input(mask_type, "mask");
+            add_input(vector_type, "if_true");
+            add_input(vector_type, "if_false");
+            output.output_parameter_types.push_back(vector_type);
+        }
+        else if (name == "simd_any" || name == "simd_all")
+        {
+            add_input(mask_type, "mask");
+            output.output_parameter_types.push_back(create_bool_type_reference());
+        }
+        else if (name == "simd_mask_first_n")
+        {
+            add_input(offset_type, "count");
+            output.output_parameter_types.push_back(mask_type);
+        }
+        else if (name == "simd_reduce_add" || name == "simd_reduce_min" || name == "simd_reduce_max")
+        {
+            add_input(vector_type, "value");
+            output.output_parameter_types.push_back(element_type.value());
+        }
+        else if (name == "simd_abs" || name == "simd_sqrt")
+        {
+            add_input(vector_type, "value");
+            output.output_parameter_types.push_back(vector_type);
+        }
+        else if (name == "simd_min" || name == "simd_max")
+        {
+            add_input(vector_type, "first");
+            add_input(vector_type, "second");
+            output.output_parameter_types.push_back(vector_type);
+        }
+        else if (name == "simd_fma")
+        {
+            add_input(vector_type, "first");
+            add_input(vector_type, "second");
+            add_input(vector_type, "addend");
+            output.output_parameter_types.push_back(vector_type);
+        }
+
+        return output;
+    }
+
     Type_reference create_soa_array_type_reference(std::pmr::vector<Type_reference> value_type, std::uint64_t const size)
     {
         return Type_reference
@@ -811,6 +1133,10 @@ namespace iris
         {
             return get_fixed_capacity_array_value_type(type);
         }
+        else if (std::holds_alternative<Simd_type>(type.data))
+        {
+            return get_simd_element_type(type);
+        }
         else if (std::holds_alternative<Soa_array_type>(type.data))
         {
             return get_soa_element_type(type);
@@ -997,6 +1323,20 @@ namespace iris
 
                 output += '_';
                 output += std::to_string(fixed_capacity_array_type.capacity);
+            }
+            else if (std::holds_alternative<Simd_type>(type.data) || std::holds_alternative<Simd_mask_type>(type.data))
+            {
+                output += std::holds_alternative<Simd_mask_type>(type.data) ? "Simd_mask_" : "Simd_";
+
+                std::optional<Type_reference> const element_type = get_simd_element_type(type);
+                if (element_type.has_value())
+                    append_mangled_type_name(output, element_type.value());
+                else
+                    output += "void";
+
+                output += '_';
+                std::optional<std::uint64_t> const lane_count = get_simd_lane_count(type);
+                output += lane_count.has_value() ? std::to_string(lane_count.value()) : std::string{"native"};
             }
             else if (std::holds_alternative<Optional_type>(type.data))
             {
@@ -1246,6 +1586,17 @@ namespace iris
             {
                 Fixed_capacity_array_type& fixed_capacity_array_type = std::get<Fixed_capacity_array_type>(type_reference.data);
                 for (Type_reference& value_type : fixed_capacity_array_type.value_type)
+                {
+                    if (!replace_parameter_types_by_instance_arguments_impl(value_type, constructor_parameters, instance_arguments))
+                        return false;
+                }
+            }
+            else if (std::holds_alternative<Simd_type>(type_reference.data) || std::holds_alternative<Simd_mask_type>(type_reference.data))
+            {
+                std::pmr::vector<Type_reference>& element_type = std::holds_alternative<Simd_type>(type_reference.data) ?
+                    std::get<Simd_type>(type_reference.data).element_type :
+                    std::get<Simd_mask_type>(type_reference.data).element_type;
+                for (Type_reference& value_type : element_type)
                 {
                     if (!replace_parameter_types_by_instance_arguments_impl(value_type, constructor_parameters, instance_arguments))
                         return false;

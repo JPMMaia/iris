@@ -76,6 +76,27 @@ namespace iris::parser
         test_convertor(input_file);
     }
 
+    TEST_CASE("Converts simd_type.iris", "[Convertor]")
+    {
+        std::string_view const input_file = "simd_type.iris";
+        test_convertor(input_file);
+    }
+
+    TEST_CASE("Converts simd_arithmetic.iris", "[Convertor]")
+    {
+        test_convertor("simd_arithmetic.iris");
+    }
+
+    TEST_CASE("Converts simd_builtins.iris", "[Convertor]")
+    {
+        test_convertor("simd_builtins.iris");
+    }
+
+    TEST_CASE("Converts simd_sum.iris", "[Convertor]")
+    {
+        test_convertor("simd_sum.iris");
+    }
+
     TEST_CASE("Converts fixed_capacity_array.iris", "[Convertor]")
     {
         std::string_view const input_file = "fixed_capacity_array.iris";

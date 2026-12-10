@@ -11580,4 +11580,182 @@ export function run(values: Array_slice::<Int32>, buffer: Array_slice::<mutable 
 
         test_validate_module(input, {}, expected_diagnostics);
     }
+
+    static iris::compiler::Diagnostic create_simd_error(
+        iris::Source_range const range,
+        std::string_view const message
+    )
+    {
+        return iris::compiler::Diagnostic
+        {
+            .range = range,
+            .source = Diagnostic_source::Compiler,
+            .severity = Diagnostic_severity::Error,
+            .message = std::pmr::string{ message },
+            .related_information = {},
+        };
+    }
+
+    TEST_CASE("Validates valid Simd code", "[Validation][Simd]")
+    {
+        std::string_view const input = R"(module Test;
+
+function sum(values: Array_slice::<Float32>, output: Array_slice::<mutable Float32>) -> (result: Float32)
+{
+    var lanes = @simd_lane_count::<Float32>();
+    var explicit_lanes = @simd_lane_count::<Simd::<Int32, 8>>();
+    mutable accumulator = simd_splat(0.0f32);
+    mutable index = 0u64;
+    while index + lanes <= values.length
+    {
+        accumulator += simd_load(values, index);
+        accumulator *= 2.0f32;
+        index += lanes;
+    }
+    var tail = simd_mask_first_n::<Float32>(values.length - index);
+    accumulator += simd_load_masked(values, index, tail, simd_splat(0.0f32));
+    var scaled = accumulator * 0.5f32 + 1.0f32 * accumulator - -accumulator;
+    var positive = scaled > simd_splat(0.0f32);
+    var negative = !positive & (scaled != scaled);
+    var any = simd_any(positive | negative);
+    var all = simd_all(positive ^ negative);
+    var chosen = simd_select(positive, scaled, simd_abs(scaled));
+    var limited = simd_fma(simd_min(chosen, scaled), simd_max(chosen, scaled), simd_sqrt(chosen));
+    simd_store(output, 0u64, limited);
+    simd_store_masked(output, 0u64, limited, tail);
+    simd_store_aligned(output, 0u64, simd_load_aligned(values, 0u64));
+    var first_lane = limited[0];
+    var fixed = simd_splat::<Int32, 4>(3);
+    var shifted = (fixed << 1) % simd_splat::<Int32, 4>(2) & ~fixed;
+    var total = simd_reduce_add(fixed) + simd_reduce_min(fixed) + simd_reduce_max(fixed);
+    var zero: Simd::<Float64> = {};
+    return simd_reduce_add(limited) + first_lane;
+}
+)";
+
+        test_validate_module(input, {}, {});
+    }
+
+    TEST_CASE("Validates Simd lane types and lane counts", "[Validation][Simd]")
+    {
+        std::string_view const input = R"(module Test;
+
+function f(a: Simd::<Bool>, b: Simd::<Float32, 3>, c: Simd_mask::<Int32, 128>) -> ()
+{
+}
+)";
+
+        std::pmr::vector<iris::compiler::Diagnostic> const expected_diagnostics =
+        {
+            create_simd_error(create_source_range(3, 22, 3, 26), "Simd lanes must be integers or floating point numbers, but got 'Bool'."),
+            create_simd_error(create_source_range(3, 32, 3, 50), "Simd lane count must be a power of two between 1 and 64, but got 3."),
+            create_simd_error(create_source_range(3, 55, 3, 78), "Simd_mask lane count must be a power of two between 1 and 64, but got 128."),
+        };
+
+        test_validate_module(input, {}, expected_diagnostics);
+    }
+
+    TEST_CASE("Validates that native and explicit Simd widths are different types", "[Validation][Simd]")
+    {
+        std::string_view const input = R"(module Test;
+
+function f(a: Simd::<Float32>, b: Simd::<Float32, 4>) -> ()
+{
+    var c = a + b;
+}
+)";
+
+        std::pmr::vector<iris::compiler::Diagnostic> const expected_diagnostics =
+        {
+            iris::compiler::Diagnostic
+            {
+                .range = create_source_range(5, 13, 5, 18),
+                .source = Diagnostic_source::Compiler,
+                .severity = Diagnostic_severity::Error,
+                .code = Diagnostic_code::Type_mismatch,
+                .message = "Binary expression requires both operands to be of the same type. Left side type 'Simd::<Float32>' does not match right hand side type 'Simd::<Float32, 4>'.",
+                .related_information = {},
+            },
+        };
+
+        test_validate_module(input, {}, expected_diagnostics);
+    }
+
+    TEST_CASE("Validates Simd binary operations", "[Validation][Simd]")
+    {
+        std::string_view const input = R"(module Test;
+
+function f(a: Simd::<Float32>, m: Simd_mask::<Float32>) -> ()
+{
+    var b = m && m;
+    var c = a % a;
+    var d = a + 1;
+    var e = m + m;
+    var f = m & true;
+}
+)";
+
+        std::pmr::vector<iris::compiler::Diagnostic> const expected_diagnostics =
+        {
+            create_simd_error(create_source_range(5, 13, 5, 19), "Binary operation '&&' cannot be applied to Simd or Simd_mask values. Use '&' or '|' to combine masks lane by lane."),
+            create_simd_error(create_source_range(6, 13, 6, 18), "Binary operation '%' can only be applied to Simd values with integer lanes."),
+            create_simd_error(create_source_range(7, 13, 7, 18), "Binary operation '+' between 'Simd::<Float32>' and 'Int32' requires the scalar to have the lane type 'Float32'."),
+            create_simd_error(create_source_range(8, 13, 8, 18), "Binary operation '+' cannot be applied to Simd_mask values. Masks support '&', '|', '^', '==' and '!='."),
+            create_simd_error(create_source_range(9, 13, 9, 21), "Binary operation '&' cannot combine a Simd_mask with a scalar."),
+        };
+
+        test_validate_module(input, {}, expected_diagnostics);
+    }
+
+    TEST_CASE("Validates Simd builtin calls", "[Validation][Simd]")
+    {
+        std::string_view const input = R"(module Test;
+
+function f(values: Array_slice::<Float32>, integers: Simd::<Int32>) -> ()
+{
+    var a = simd_mask_first_n(4u64);
+    var b = simd_sqrt(integers);
+    var c = simd_load::<Float32, 3>(values, 0u64);
+    var d = simd_reduce_add(values);
+    var e = simd_select(integers, integers, integers);
+    var f = simd_load(values, 0);
+}
+)";
+
+        std::pmr::vector<iris::compiler::Diagnostic> const expected_diagnostics =
+        {
+            create_simd_error(create_source_range(5, 13, 5, 36), "Cannot deduce the lane type of 'simd_mask_first_n'. Write it as a type argument, as in simd_mask_first_n::<Float32>(...)."),
+            create_simd_error(create_source_range(6, 13, 6, 32), "'simd_sqrt' requires floating point lanes."),
+            create_simd_error(create_source_range(7, 13, 7, 50), "'simd_load': Simd lane count must be a power of two between 1 and 64, but got 3."),
+            create_simd_error(create_source_range(8, 13, 8, 36), "'simd_reduce_add' expects a Simd value as argument 1."),
+            create_simd_error(create_source_range(9, 25, 9, 33), "Argument 'mask' of 'simd_select' expects type 'Simd_mask::<Int32>' but got 'Simd::<Int32>'."),
+            create_simd_error(create_source_range(10, 31, 10, 32), "Argument 'offset' of 'simd_load' expects type 'Uint64' but got 'Int32'."),
+        };
+
+        test_validate_module(input, {}, expected_diagnostics);
+    }
+
+    TEST_CASE("Validates Simd unary operations and lane count queries", "[Validation][Simd]")
+    {
+        std::string_view const input = R"(module Test;
+
+function f(a: Simd::<Float32>, b: Simd::<Uint32>) -> ()
+{
+    var c = !a;
+    var d = ~a;
+    var e = -b;
+    var g = @simd_lane_count::<Bool>();
+}
+)";
+
+        std::pmr::vector<iris::compiler::Diagnostic> const expected_diagnostics =
+        {
+            create_simd_error(create_source_range(5, 13, 5, 15), "Unary operation '!' can only be applied to Simd_mask values. Use '~' to flip the bits of integer lanes."),
+            create_simd_error(create_source_range(6, 13, 6, 15), "Unary operation '~' can only be applied to Simd values with integer lanes and to Simd_mask values."),
+            create_simd_error(create_source_range(7, 13, 7, 15), "Unary operation '-' can only be applied to Simd values with signed integer or floating point lanes."),
+            create_simd_error(create_source_range(8, 13, 8, 39), "@simd_lane_count expects a lane type (an integer or floating point type) or a Simd type, but got 'Bool'."),
+        };
+
+        test_validate_module(input, {}, expected_diagnostics);
+    }
 }

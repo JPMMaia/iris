@@ -48,6 +48,8 @@ module.exports = grammar({
       $.Soa_array_view_type,
       $.Array_slice_type,
       $.Optional_type,
+      $.Simd_type,
+      $.Simd_mask_type,
       $.Function_pointer_type,
       $.Type_instance_type
     ),
@@ -62,6 +64,9 @@ module.exports = grammar({
     Constant_array_length: $ => $.Number,
     Fixed_capacity_array_type: $ => seq("Fixed_capacity_array", "::<", $.Type, ",", $.Fixed_capacity_array_capacity, ">"),
     Fixed_capacity_array_capacity: $ => $.Number,
+    Simd_type: $ => seq("Simd", "::<", $.Type, optional(seq(",", $.Simd_lane_count)), ">"),
+    Simd_mask_type: $ => seq("Simd_mask", "::<", $.Type, optional(seq(",", $.Simd_lane_count)), ">"),
+    Simd_lane_count: $ => $.Number,
     Soa_array_type: $ => seq("Soa_array", "::<", $.Type, ",", $.Soa_array_length, ">"),
     Soa_array_length: $ => $.Number,
     Soa_array_view_type: $ => seq("Soa_array_view", "::<", optional("mutable"), $.Type, ">"),

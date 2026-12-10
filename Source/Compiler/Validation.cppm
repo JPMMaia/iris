@@ -34,6 +34,13 @@ namespace iris::compiler
         std::pmr::polymorphic_allocator<> const& temporaries_allocator
     );
 
+    std::pmr::vector<iris::compiler::Diagnostic> validate_simd_type(
+        iris::Module const& core_module,
+        iris::Type_reference const& type,
+        Declaration_database const& declaration_database,
+        std::pmr::polymorphic_allocator<> const& temporaries_allocator
+    );
+
     std::pmr::vector<iris::compiler::Diagnostic> validate_custom_type_reference(
         iris::Module const& core_module,
         iris::Type_reference const& type,

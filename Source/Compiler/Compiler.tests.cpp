@@ -171,6 +171,8 @@ namespace iris
   {
     bool debug = false;
     std::string_view target_triple = "x86_64-pc-linux-gnu";
+    std::optional<std::string_view> target_cpu = std::nullopt;
+    std::optional<std::string_view> target_features = std::nullopt;
     iris::compiler::Contract_options contract_options = iris::compiler::Contract_options::Log_error_and_abort;
     bool enable_bounds_checks = false;
     bool enable_decimal_overflow_checks = false;
@@ -222,6 +224,8 @@ namespace iris
     iris::compiler::Compilation_options const compilation_options
     {
       .target_triple = test_options.target_triple,
+      .target_cpu = test_options.target_cpu,
+      .target_features = test_options.target_features,
       .is_optimized = test_options.is_optimized,
       .debug = test_options.debug,
       .contract_options = test_options.contract_options,
@@ -469,6 +473,889 @@ namespace iris
     }
 
     return false;
+  }
+
+  static std::uint32_t get_simd_preferred_vector_bits(
+    std::string_view const target_triple,
+    std::optional<std::string_view> const target_cpu,
+    std::optional<std::string_view> const target_features = std::nullopt
+  )
+  {
+    iris::compiler::Compilation_options const compilation_options
+    {
+      .target_triple = target_triple,
+      .target_cpu = target_cpu,
+      .target_features = target_features,
+    };
+
+    iris::compiler::LLVM_data const llvm_data = iris::compiler::initialize_llvm(compilation_options);
+    return llvm_data.simd_target_info.preferred_vector_bits;
+  }
+
+  TEST_CASE("Simd preferred vector width follows the target CPU", "[Simd]")
+  {
+    // The default CPU stays generic: SSE2 on x86-64.
+    CHECK(get_simd_preferred_vector_bits("x86_64-pc-linux-gnu", std::nullopt) == 128);
+    CHECK(get_simd_preferred_vector_bits("x86_64-pc-windows-msvc", std::nullopt) == 128);
+    CHECK(get_simd_preferred_vector_bits("x86_64-pc-linux-gnu", "x86-64-v3") == 256);
+    CHECK(get_simd_preferred_vector_bits("x86_64-pc-linux-gnu", std::nullopt, "+avx2") == 256);
+    // Skylake prefers 256-bit vectors even though it has AVX-512 registers.
+    CHECK(get_simd_preferred_vector_bits("x86_64-pc-linux-gnu", "skylake-avx512") == 256);
+    CHECK(get_simd_preferred_vector_bits("x86_64-pc-linux-gnu", "znver4") == 512);
+  }
+
+  TEST_CASE("Compile Simd type", "[LLVM_IR][Simd]")
+  {
+    char const* const input_file = "simd_type.iris";
+
+    std::pmr::unordered_map<std::pmr::string, std::filesystem::path> const module_name_to_file_path_map
+    {
+    };
+
+    char const* const expected_llvm_ir = R"(
+; Function Attrs: convergent
+define <4 x float> @Simd_type_pass_through(<4 x float> noundef %"arguments[0].a", <4 x i32> noundef %"arguments[1].b", i8 noundef %"arguments[2].c", i8 noundef %"arguments[3].d") #0 {
+entry:
+  %a = alloca <4 x float>, align 16
+  %b = alloca <4 x i32>, align 16
+  %c = alloca <4 x i1>, align 1
+  %d = alloca <4 x i1>, align 1
+  %e = alloca <4 x float>, align 16
+  store <4 x float> %"arguments[0].a", ptr %a, align 16
+  store <4 x i32> %"arguments[1].b", ptr %b, align 16
+  %0 = trunc i8 %"arguments[2].c" to i4
+  %1 = bitcast i4 %0 to <4 x i1>
+  store <4 x i1> %1, ptr %c, align 1
+  %2 = trunc i8 %"arguments[3].d" to i4
+  %3 = bitcast i4 %2 to <4 x i1>
+  store <4 x i1> %3, ptr %d, align 1
+  %4 = load <4 x float>, ptr %a, align 16
+  store <4 x float> %4, ptr %e, align 16
+  %5 = load <4 x float>, ptr %e, align 16
+  ret <4 x float> %5
+}
+
+attributes #0 = { convergent "no-trapping-math"="true" "stack-protector-buffer-size"="0" "target-features"="+cx8,+mmx,+sse,+sse2,+x87" }
+)";
+
+    test_create_llvm_module(input_file, module_name_to_file_path_map, expected_llvm_ir);
+  }
+
+  TEST_CASE("Compile Simd arithmetic", "[LLVM_IR][Simd]")
+  {
+    char const* const input_file = "simd_arithmetic.iris";
+
+    std::pmr::unordered_map<std::pmr::string, std::filesystem::path> const module_name_to_file_path_map
+    {
+    };
+
+    char const* const expected_llvm_ir = R"(
+@iris_error_string = private unnamed_addr constant [87 x i8] c"simd_arithmetic.iris:36:5: Out-of-bounds Simd lane access in 'Simd_arithmetic.lanes'!\0A\00"
+@stderr = external global ptr
+@iris_error_string.1 = private unnamed_addr constant [88 x i8] c"simd_arithmetic.iris:36:12: Out-of-bounds Simd lane access in 'Simd_arithmetic.lanes'!\0A\00"
+@iris_error_string.2 = private unnamed_addr constant [88 x i8] c"simd_arithmetic.iris:37:12: Out-of-bounds Simd lane access in 'Simd_arithmetic.lanes'!\0A\00"
+
+; Function Attrs: convergent
+define <4 x float> @Simd_arithmetic_add(<4 x float> noundef %"arguments[0].a", <4 x float> noundef %"arguments[1].b") #0 {
+entry:
+  %a = alloca <4 x float>, align 16
+  %b = alloca <4 x float>, align 16
+  store <4 x float> %"arguments[0].a", ptr %a, align 16
+  store <4 x float> %"arguments[1].b", ptr %b, align 16
+  %0 = load <4 x float>, ptr %a, align 16
+  %1 = load <4 x float>, ptr %b, align 16
+  %2 = fadd <4 x float> %0, %1
+  ret <4 x float> %2
+}
+
+; Function Attrs: convergent
+define <4 x float> @Simd_arithmetic_scale_and_offset(<4 x float> noundef %"arguments[0].a", float noundef %"arguments[1].factor") #0 {
+entry:
+  %a = alloca <4 x float>, align 16
+  %factor = alloca float, align 4
+  store <4 x float> %"arguments[0].a", ptr %a, align 16
+  store float %"arguments[1].factor", ptr %factor, align 4
+  %0 = load <4 x float>, ptr %a, align 16
+  %1 = load float, ptr %factor, align 4
+  %.splatinsert = insertelement <4 x float> poison, float %1, i64 0
+  %.splat = shufflevector <4 x float> %.splatinsert, <4 x float> poison, <4 x i32> zeroinitializer
+  %2 = fmul <4 x float> %0, %.splat
+  %3 = fadd <4 x float> %2, splat (float 1.000000e+00)
+  %4 = load <4 x float>, ptr %a, align 16
+  %5 = fneg <4 x float> %4
+  %6 = fsub <4 x float> %3, %5
+  ret <4 x float> %6
+}
+
+; Function Attrs: convergent
+define <4 x i32> @Simd_arithmetic_integer_operations(<4 x i32> noundef %"arguments[0].a", <4 x i32> noundef %"arguments[1].b") #0 {
+entry:
+  %a = alloca <4 x i32>, align 16
+  %b = alloca <4 x i32>, align 16
+  %c = alloca <4 x i32>, align 16
+  store <4 x i32> %"arguments[0].a", ptr %a, align 16
+  store <4 x i32> %"arguments[1].b", ptr %b, align 16
+  %0 = load <4 x i32>, ptr %a, align 16
+  %1 = load <4 x i32>, ptr %b, align 16
+  %2 = sdiv <4 x i32> %0, %1
+  %3 = load <4 x i32>, ptr %b, align 16
+  %4 = srem <4 x i32> %2, %3
+  store <4 x i32> %4, ptr %c, align 16
+  %5 = load <4 x i32>, ptr %c, align 16
+  %6 = load <4 x i32>, ptr %a, align 16
+  %7 = shl <4 x i32> %6, splat (i32 1)
+  %8 = add <4 x i32> %5, %7
+  store <4 x i32> %8, ptr %c, align 16
+  %9 = load <4 x i32>, ptr %c, align 16
+  %10 = mul <4 x i32> %9, splat (i32 3)
+  store <4 x i32> %10, ptr %c, align 16
+  %11 = load <4 x i32>, ptr %c, align 16
+  %12 = ashr <4 x i32> %11, splat (i32 2)
+  %13 = load <4 x i32>, ptr %b, align 16
+  %14 = xor <4 x i32> %13, splat (i32 -1)
+  %15 = and <4 x i32> %12, %14
+  %16 = load <4 x i32>, ptr %a, align 16
+  %17 = load <4 x i32>, ptr %b, align 16
+  %18 = xor <4 x i32> %16, %17
+  %19 = or <4 x i32> %15, %18
+  ret <4 x i32> %19
+}
+
+; Function Attrs: convergent
+define <16 x i8> @Simd_arithmetic_unsigned_operations(<16 x i8> noundef %"arguments[0].a", <16 x i8> noundef %"arguments[1].b") #0 {
+entry:
+  %a = alloca <16 x i8>, align 16
+  %b = alloca <16 x i8>, align 16
+  store <16 x i8> %"arguments[0].a", ptr %a, align 16
+  store <16 x i8> %"arguments[1].b", ptr %b, align 16
+  %0 = load <16 x i8>, ptr %a, align 16
+  %1 = load <16 x i8>, ptr %b, align 16
+  %2 = udiv <16 x i8> %0, %1
+  %3 = lshr <16 x i8> %2, splat (i8 1)
+  ret <16 x i8> %3
+}
+
+; Function Attrs: convergent
+define i8 @Simd_arithmetic_compare(<4 x float> noundef %"arguments[0].a", <4 x float> noundef %"arguments[1].b") #0 {
+entry:
+  %a = alloca <4 x float>, align 16
+  %b = alloca <4 x float>, align 16
+  %less = alloca <4 x i1>, align 1
+  %equal = alloca <4 x i1>, align 1
+  store <4 x float> %"arguments[0].a", ptr %a, align 16
+  store <4 x float> %"arguments[1].b", ptr %b, align 16
+  %0 = load <4 x float>, ptr %a, align 16
+  %1 = load <4 x float>, ptr %b, align 16
+  %2 = fcmp olt <4 x float> %0, %1
+  store <4 x i1> %2, ptr %less, align 1
+  %3 = load <4 x float>, ptr %a, align 16
+  %4 = load <4 x float>, ptr %b, align 16
+  %5 = fcmp oeq <4 x float> %3, %4
+  store <4 x i1> %5, ptr %equal, align 1
+  %6 = load <4 x i1>, ptr %less, align 1
+  %7 = load <4 x i1>, ptr %equal, align 1
+  %8 = or <4 x i1> %6, %7
+  %9 = load <4 x float>, ptr %a, align 16
+  %10 = load <4 x float>, ptr %a, align 16
+  %11 = fcmp une <4 x float> %9, %10
+  %12 = xor <4 x i1> %11, splat (i1 true)
+  %13 = and <4 x i1> %8, %12
+  %14 = bitcast <4 x i1> %13 to i4
+  %15 = zext i4 %14 to i8
+  ret i8 %15
+}
+
+; Function Attrs: convergent
+define i32 @Simd_arithmetic_lanes(<4 x i32> noundef %"arguments[0].a") #0 {
+entry:
+  %a = alloca <4 x i32>, align 16
+  %b = alloca <4 x i32>, align 16
+  store <4 x i32> %"arguments[0].a", ptr %a, align 16
+  store <4 x i32> zeroinitializer, ptr %b, align 16
+  br i1 true, label %bounds_check_pass, label %bounds_check_fail
+
+bounds_check_pass:                                ; preds = %entry
+  %simd_lane_pointer = getelementptr i32, ptr %b, i32 2
+  br i1 true, label %bounds_check_pass1, label %bounds_check_fail2
+
+bounds_check_fail:                                ; preds = %entry
+  %stderr_pointer = load ptr, ptr @stderr, align 8
+  %0 = call i32 @fputs(ptr @iris_error_string, ptr %stderr_pointer)
+  %1 = call i32 @fflush(ptr null)
+  call void @abort()
+  unreachable
+
+bounds_check_pass1:                               ; preds = %bounds_check_pass
+  %simd_lane_pointer4 = getelementptr i32, ptr %a, i32 1
+  %2 = load i32, ptr %simd_lane_pointer4, align 4
+  %3 = add i32 %2, 5
+  store i32 %3, ptr %simd_lane_pointer, align 4
+  br i1 true, label %bounds_check_pass5, label %bounds_check_fail6
+
+bounds_check_fail2:                               ; preds = %bounds_check_pass
+  %stderr_pointer3 = load ptr, ptr @stderr, align 8
+  %4 = call i32 @fputs(ptr @iris_error_string.1, ptr %stderr_pointer3)
+  %5 = call i32 @fflush(ptr null)
+  call void @abort()
+  unreachable
+
+bounds_check_pass5:                               ; preds = %bounds_check_pass1
+  %simd_lane_pointer8 = getelementptr i32, ptr %b, i32 2
+  %6 = load i32, ptr %simd_lane_pointer8, align 4
+  ret i32 %6
+
+bounds_check_fail6:                               ; preds = %bounds_check_pass1
+  %stderr_pointer7 = load ptr, ptr @stderr, align 8
+  %7 = call i32 @fputs(ptr @iris_error_string.2, ptr %stderr_pointer7)
+  %8 = call i32 @fflush(ptr null)
+  call void @abort()
+  unreachable
+}
+
+declare i32 @fputs(ptr, ptr)
+
+declare i32 @fflush(ptr)
+
+declare void @abort()
+
+attributes #0 = { convergent "no-trapping-math"="true" "stack-protector-buffer-size"="0" "target-features"="+cx8,+mmx,+sse,+sse2,+x87" }
+)";
+
+    test_create_llvm_module(input_file, module_name_to_file_path_map, expected_llvm_ir, { .enable_bounds_checks = true });
+  }
+
+  TEST_CASE("Compile Simd builtins", "[LLVM_IR][Simd]")
+  {
+    char const* const input_file = "simd_builtins.iris";
+
+    std::pmr::unordered_map<std::pmr::string, std::filesystem::path> const module_name_to_file_path_map
+    {
+    };
+
+    char const* const expected_llvm_ir = R"(
+%struct.iris_builtin_Generic_array_slice = type { ptr, i64 }
+
+@iris_error_string = private unnamed_addr constant [86 x i8] c"simd_builtins.iris:10:13: Out-of-bounds Simd load in 'Simd_builtins.load_and_store'!\0A\00"
+@stderr = external global ptr
+@iris_error_string.1 = private unnamed_addr constant [86 x i8] c"simd_builtins.iris:11:13: Out-of-bounds Simd load in 'Simd_builtins.load_and_store'!\0A\00"
+@iris_error_string.2 = private unnamed_addr constant [86 x i8] c"simd_builtins.iris:12:5: Out-of-bounds Simd store in 'Simd_builtins.load_and_store'!\0A\00"
+@iris_error_string.3 = private unnamed_addr constant [86 x i8] c"simd_builtins.iris:13:5: Out-of-bounds Simd store in 'Simd_builtins.load_and_store'!\0A\00"
+@iris_error_string.4 = private unnamed_addr constant [100 x i8] c"simd_builtins.iris:19:13: Out-of-bounds Simd masked load in 'Simd_builtins.load_and_store_masked'!\0A\00"
+@iris_error_string.5 = private unnamed_addr constant [100 x i8] c"simd_builtins.iris:20:5: Out-of-bounds Simd masked store in 'Simd_builtins.load_and_store_masked'!\0A\00"
+@iris_error_string.6 = private unnamed_addr constant [86 x i8] c"simd_builtins.iris:25:12: Out-of-bounds Simd load in 'Simd_builtins.explicit_width'!\0A\00"
+
+; Function Attrs: convergent
+define i64 @Simd_builtins_lane_count() #0 {
+entry:
+  ret i64 20
+}
+
+; Function Attrs: convergent
+define void @Simd_builtins_load_and_store(ptr %"arguments[0].input_0", i64 %"arguments[0].input_1", ptr %"arguments[1].output_0", i64 %"arguments[1].output_1", i64 noundef %"arguments[2].offset") #0 {
+entry:
+  %input = alloca %struct.iris_builtin_Generic_array_slice, align 8
+  %output = alloca %struct.iris_builtin_Generic_array_slice, align 8
+  %offset = alloca i64, align 8
+  %a = alloca <4 x float>, align 16
+  %b = alloca <4 x float>, align 16
+  %0 = getelementptr inbounds { ptr, i64 }, ptr %input, i32 0, i32 0
+  store ptr %"arguments[0].input_0", ptr %0, align 8
+  %1 = getelementptr inbounds { ptr, i64 }, ptr %input, i32 0, i32 1
+  store i64 %"arguments[0].input_1", ptr %1, align 8
+  %2 = getelementptr inbounds { ptr, i64 }, ptr %output, i32 0, i32 0
+  store ptr %"arguments[1].output_0", ptr %2, align 8
+  %3 = getelementptr inbounds { ptr, i64 }, ptr %output, i32 0, i32 1
+  store i64 %"arguments[1].output_1", ptr %3, align 8
+  store i64 %"arguments[2].offset", ptr %offset, align 8
+  %4 = load i64, ptr %offset, align 8
+  %5 = load %struct.iris_builtin_Generic_array_slice, ptr %input, align 8
+  %6 = extractvalue %struct.iris_builtin_Generic_array_slice %5, 1
+  %7 = extractvalue %struct.iris_builtin_Generic_array_slice %5, 0
+  %8 = icmp ule i64 %4, %6
+  %9 = sub i64 %6, %4
+  %10 = select i1 %8, i64 %9, i64 0
+  %bounds_check_in_bounds = icmp ult i64 3, %10
+  br i1 %bounds_check_in_bounds, label %bounds_check_pass, label %bounds_check_fail
+
+bounds_check_pass:                                ; preds = %entry
+  %simd_pointer = getelementptr float, ptr %7, i64 %4
+  %simd_load = load <4 x float>, ptr %simd_pointer, align 4
+  store <4 x float> %simd_load, ptr %a, align 16
+  %11 = load %struct.iris_builtin_Generic_array_slice, ptr %input, align 8
+  %12 = extractvalue %struct.iris_builtin_Generic_array_slice %11, 1
+  %13 = extractvalue %struct.iris_builtin_Generic_array_slice %11, 0
+  %14 = icmp ule i64 0, %12
+  %15 = sub i64 %12, 0
+  %16 = select i1 %14, i64 %15, i64 0
+  %bounds_check_in_bounds1 = icmp ult i64 3, %16
+  br i1 %bounds_check_in_bounds1, label %bounds_check_pass2, label %bounds_check_fail3
+
+bounds_check_fail:                                ; preds = %entry
+  %stderr_pointer = load ptr, ptr @stderr, align 8
+  %17 = call i32 @fputs(ptr @iris_error_string, ptr %stderr_pointer)
+  %18 = call i32 @fflush(ptr null)
+  call void @abort()
+  unreachable
+
+bounds_check_pass2:                               ; preds = %bounds_check_pass
+  %simd_pointer5 = getelementptr float, ptr %13, i64 0
+  %simd_load6 = load <4 x float>, ptr %simd_pointer5, align 16
+  store <4 x float> %simd_load6, ptr %b, align 16
+  %19 = load <4 x float>, ptr %a, align 16
+  %20 = load i64, ptr %offset, align 8
+  %21 = load %struct.iris_builtin_Generic_array_slice, ptr %output, align 8
+  %22 = extractvalue %struct.iris_builtin_Generic_array_slice %21, 1
+  %23 = extractvalue %struct.iris_builtin_Generic_array_slice %21, 0
+  %24 = icmp ule i64 %20, %22
+  %25 = sub i64 %22, %20
+  %26 = select i1 %24, i64 %25, i64 0
+  %bounds_check_in_bounds7 = icmp ult i64 3, %26
+  br i1 %bounds_check_in_bounds7, label %bounds_check_pass8, label %bounds_check_fail9
+
+bounds_check_fail3:                               ; preds = %bounds_check_pass
+  %stderr_pointer4 = load ptr, ptr @stderr, align 8
+  %27 = call i32 @fputs(ptr @iris_error_string.1, ptr %stderr_pointer4)
+  %28 = call i32 @fflush(ptr null)
+  call void @abort()
+  unreachable
+
+bounds_check_pass8:                               ; preds = %bounds_check_pass2
+  %simd_pointer11 = getelementptr float, ptr %23, i64 %20
+  store <4 x float> %19, ptr %simd_pointer11, align 4
+  %29 = load <4 x float>, ptr %b, align 16
+  %30 = load %struct.iris_builtin_Generic_array_slice, ptr %output, align 8
+  %31 = extractvalue %struct.iris_builtin_Generic_array_slice %30, 1
+  %32 = extractvalue %struct.iris_builtin_Generic_array_slice %30, 0
+  %33 = icmp ule i64 0, %31
+  %34 = sub i64 %31, 0
+  %35 = select i1 %33, i64 %34, i64 0
+  %bounds_check_in_bounds12 = icmp ult i64 3, %35
+  br i1 %bounds_check_in_bounds12, label %bounds_check_pass13, label %bounds_check_fail14
+
+bounds_check_fail9:                               ; preds = %bounds_check_pass2
+  %stderr_pointer10 = load ptr, ptr @stderr, align 8
+  %36 = call i32 @fputs(ptr @iris_error_string.2, ptr %stderr_pointer10)
+  %37 = call i32 @fflush(ptr null)
+  call void @abort()
+  unreachable
+
+bounds_check_pass13:                              ; preds = %bounds_check_pass8
+  %simd_pointer16 = getelementptr float, ptr %32, i64 0
+  store <4 x float> %29, ptr %simd_pointer16, align 16
+  ret void
+
+bounds_check_fail14:                              ; preds = %bounds_check_pass8
+  %stderr_pointer15 = load ptr, ptr @stderr, align 8
+  %38 = call i32 @fputs(ptr @iris_error_string.3, ptr %stderr_pointer15)
+  %39 = call i32 @fflush(ptr null)
+  call void @abort()
+  unreachable
+}
+
+; Function Attrs: convergent
+define void @Simd_builtins_load_and_store_masked(ptr %"arguments[0].input_0", i64 %"arguments[0].input_1", ptr %"arguments[1].output_0", i64 %"arguments[1].output_1", i64 noundef %"arguments[2].offset") #0 {
+entry:
+  %input = alloca %struct.iris_builtin_Generic_array_slice, align 8
+  %output = alloca %struct.iris_builtin_Generic_array_slice, align 8
+  %offset = alloca i64, align 8
+  %mask = alloca <4 x i1>, align 1
+  %a = alloca <4 x float>, align 16
+  %0 = getelementptr inbounds { ptr, i64 }, ptr %input, i32 0, i32 0
+  store ptr %"arguments[0].input_0", ptr %0, align 8
+  %1 = getelementptr inbounds { ptr, i64 }, ptr %input, i32 0, i32 1
+  store i64 %"arguments[0].input_1", ptr %1, align 8
+  %2 = getelementptr inbounds { ptr, i64 }, ptr %output, i32 0, i32 0
+  store ptr %"arguments[1].output_0", ptr %2, align 8
+  %3 = getelementptr inbounds { ptr, i64 }, ptr %output, i32 0, i32 1
+  store i64 %"arguments[1].output_1", ptr %3, align 8
+  store i64 %"arguments[2].offset", ptr %offset, align 8
+  %4 = getelementptr inbounds %struct.iris_builtin_Generic_array_slice, ptr %input, i32 0, i32 1
+  %5 = load i64, ptr %4, align 8
+  %6 = load i64, ptr %offset, align 8
+  %7 = sub i64 %5, %6
+  %simd_mask = call <4 x i1> @llvm.get.active.lane.mask.v4i1.i64(i64 0, i64 %7)
+  store <4 x i1> %simd_mask, ptr %mask, align 1
+  %8 = load <4 x i1>, ptr %mask, align 1
+  %9 = bitcast <4 x i1> %8 to i4
+  %10 = icmp ne i4 %9, 0
+  %11 = call i4 @llvm.ctlz.i4(i4 %9, i1 false)
+  %12 = zext i4 %11 to i64
+  %13 = sub i64 3, %12
+  %14 = load i64, ptr %offset, align 8
+  %15 = load %struct.iris_builtin_Generic_array_slice, ptr %input, align 8
+  %16 = extractvalue %struct.iris_builtin_Generic_array_slice %15, 1
+  %17 = extractvalue %struct.iris_builtin_Generic_array_slice %15, 0
+  %18 = icmp ule i64 %14, %16
+  %19 = sub i64 %16, %14
+  %20 = select i1 %18, i64 %19, i64 0
+  %21 = select i1 %10, i64 %13, i64 0
+  %22 = select i1 %10, i64 %20, i64 1
+  %bounds_check_in_bounds = icmp ult i64 %21, %22
+  br i1 %bounds_check_in_bounds, label %bounds_check_pass, label %bounds_check_fail
+
+bounds_check_pass:                                ; preds = %entry
+  %simd_pointer = getelementptr float, ptr %17, i64 %14
+  %simd_masked_load = call <4 x float> @llvm.masked.load.v4f32.p0(ptr align 4 %simd_pointer, <4 x i1> %8, <4 x float> zeroinitializer)
+  store <4 x float> %simd_masked_load, ptr %a, align 16
+  %23 = load <4 x float>, ptr %a, align 16
+  %24 = load <4 x i1>, ptr %mask, align 1
+  %25 = bitcast <4 x i1> %24 to i4
+  %26 = icmp ne i4 %25, 0
+  %27 = call i4 @llvm.ctlz.i4(i4 %25, i1 false)
+  %28 = zext i4 %27 to i64
+  %29 = sub i64 3, %28
+  %30 = load i64, ptr %offset, align 8
+  %31 = load %struct.iris_builtin_Generic_array_slice, ptr %output, align 8
+  %32 = extractvalue %struct.iris_builtin_Generic_array_slice %31, 1
+  %33 = extractvalue %struct.iris_builtin_Generic_array_slice %31, 0
+  %34 = icmp ule i64 %30, %32
+  %35 = sub i64 %32, %30
+  %36 = select i1 %34, i64 %35, i64 0
+  %37 = select i1 %26, i64 %29, i64 0
+  %38 = select i1 %26, i64 %36, i64 1
+  %bounds_check_in_bounds1 = icmp ult i64 %37, %38
+  br i1 %bounds_check_in_bounds1, label %bounds_check_pass2, label %bounds_check_fail3
+
+bounds_check_fail:                                ; preds = %entry
+  %stderr_pointer = load ptr, ptr @stderr, align 8
+  %39 = call i32 @fputs(ptr @iris_error_string.4, ptr %stderr_pointer)
+  %40 = call i32 @fflush(ptr null)
+  call void @abort()
+  unreachable
+
+bounds_check_pass2:                               ; preds = %bounds_check_pass
+  %simd_pointer5 = getelementptr float, ptr %33, i64 %30
+  call void @llvm.masked.store.v4f32.p0(<4 x float> %23, ptr align 4 %simd_pointer5, <4 x i1> %24)
+  ret void
+
+bounds_check_fail3:                               ; preds = %bounds_check_pass
+  %stderr_pointer4 = load ptr, ptr @stderr, align 8
+  %41 = call i32 @fputs(ptr @iris_error_string.5, ptr %stderr_pointer4)
+  %42 = call i32 @fflush(ptr null)
+  call void @abort()
+  unreachable
+}
+
+; Function Attrs: convergent
+define <8 x i32> @Simd_builtins_explicit_width(ptr %"arguments[0].input_0", i64 %"arguments[0].input_1") #0 {
+entry:
+  %input = alloca %struct.iris_builtin_Generic_array_slice, align 8
+  %0 = getelementptr inbounds { ptr, i64 }, ptr %input, i32 0, i32 0
+  store ptr %"arguments[0].input_0", ptr %0, align 8
+  %1 = getelementptr inbounds { ptr, i64 }, ptr %input, i32 0, i32 1
+  store i64 %"arguments[0].input_1", ptr %1, align 8
+  %2 = load %struct.iris_builtin_Generic_array_slice, ptr %input, align 8
+  %3 = extractvalue %struct.iris_builtin_Generic_array_slice %2, 1
+  %4 = extractvalue %struct.iris_builtin_Generic_array_slice %2, 0
+  %5 = icmp ule i64 0, %3
+  %6 = sub i64 %3, 0
+  %7 = select i1 %5, i64 %6, i64 0
+  %bounds_check_in_bounds = icmp ult i64 7, %7
+  br i1 %bounds_check_in_bounds, label %bounds_check_pass, label %bounds_check_fail
+
+bounds_check_pass:                                ; preds = %entry
+  %simd_pointer = getelementptr i32, ptr %4, i64 0
+  %simd_load = load <8 x i32>, ptr %simd_pointer, align 4
+  %8 = add <8 x i32> %simd_load, splat (i32 1)
+  ret <8 x i32> %8
+
+bounds_check_fail:                                ; preds = %entry
+  %stderr_pointer = load ptr, ptr @stderr, align 8
+  %9 = call i32 @fputs(ptr @iris_error_string.6, ptr %stderr_pointer)
+  %10 = call i32 @fflush(ptr null)
+  call void @abort()
+  unreachable
+})"
+      R"(
+
+; Function Attrs: convergent
+define i1 @Simd_builtins_select_and_test(<4 x float> noundef %"arguments[0].a", <4 x float> noundef %"arguments[1].b") #0 {
+entry:
+  %a = alloca <4 x float>, align 16
+  %b = alloca <4 x float>, align 16
+  %mask = alloca <4 x i1>, align 1
+  %chosen = alloca <4 x float>, align 16
+  store <4 x float> %"arguments[0].a", ptr %a, align 16
+  store <4 x float> %"arguments[1].b", ptr %b, align 16
+  %0 = load <4 x float>, ptr %a, align 16
+  %1 = load <4 x float>, ptr %b, align 16
+  %2 = fcmp ogt <4 x float> %0, %1
+  store <4 x i1> %2, ptr %mask, align 1
+  %3 = load <4 x float>, ptr %b, align 16
+  %4 = load <4 x float>, ptr %a, align 16
+  %5 = load <4 x i1>, ptr %mask, align 1
+  %simd_select = select <4 x i1> %5, <4 x float> %4, <4 x float> %3
+  store <4 x float> %simd_select, ptr %chosen, align 16
+  %6 = load <4 x i1>, ptr %mask, align 1
+  %7 = call i1 @llvm.vector.reduce.or.v4i1(<4 x i1> %6)
+  %8 = zext i1 %7 to i8
+  %9 = trunc i8 %8 to i1
+  br i1 %9, label %logical_and_rhs, label %logical_and_end
+
+logical_and_rhs:                                  ; preds = %entry
+  %10 = load <4 x float>, ptr %chosen, align 16
+  %11 = load <4 x float>, ptr %chosen, align 16
+  %12 = fcmp oeq <4 x float> %10, %11
+  %13 = call i1 @llvm.vector.reduce.and.v4i1(<4 x i1> %12)
+  %14 = zext i1 %13 to i8
+  %15 = trunc i8 %14 to i1
+  br label %logical_and_end
+
+logical_and_end:                                  ; preds = %logical_and_rhs, %entry
+  %16 = phi i1 [ false, %entry ], [ %15, %logical_and_rhs ]
+  %17 = zext i1 %16 to i8
+  %18 = trunc i8 %17 to i1
+  ret i1 %18
+}
+
+; Function Attrs: convergent
+define float @Simd_builtins_reductions(<4 x float> noundef %"arguments[0].a", <4 x i32> noundef %"arguments[1].b", <8 x i16> noundef %"arguments[2].c") #0 {
+entry:
+  %a = alloca <4 x float>, align 16
+  %b = alloca <4 x i32>, align 16
+  %c = alloca <8 x i16>, align 16
+  %sum_of_integers = alloca i32, align 4
+  %unsigned_maximum = alloca i16, align 2
+  store <4 x float> %"arguments[0].a", ptr %a, align 16
+  store <4 x i32> %"arguments[1].b", ptr %b, align 16
+  store <8 x i16> %"arguments[2].c", ptr %c, align 16
+  %0 = load <4 x i32>, ptr %b, align 16
+  %1 = call i32 @llvm.vector.reduce.add.v4i32(<4 x i32> %0)
+  %2 = load <4 x i32>, ptr %b, align 16
+  %3 = call i32 @llvm.vector.reduce.smin.v4i32(<4 x i32> %2)
+  %4 = add i32 %1, %3
+  %5 = load <4 x i32>, ptr %b, align 16
+  %6 = call i32 @llvm.vector.reduce.smax.v4i32(<4 x i32> %5)
+  %7 = add i32 %4, %6
+  store i32 %7, ptr %sum_of_integers, align 4
+  %8 = load <8 x i16>, ptr %c, align 16
+  %9 = call i16 @llvm.vector.reduce.umax.v8i16(<8 x i16> %8)
+  store i16 %9, ptr %unsigned_maximum, align 2
+  %10 = load <4 x float>, ptr %a, align 16
+  %11 = call reassoc float @llvm.vector.reduce.fadd.v4f32(float -0.000000e+00, <4 x float> %10)
+  %12 = load <4 x float>, ptr %a, align 16
+  %13 = call float @llvm.vector.reduce.fmin.v4f32(<4 x float> %12)
+  %14 = fadd float %11, %13
+  %15 = load <4 x float>, ptr %a, align 16
+  %16 = call float @llvm.vector.reduce.fmax.v4f32(<4 x float> %15)
+  %17 = fadd float %14, %16
+  ret float %17
+}
+
+; Function Attrs: convergent
+define <4 x float> @Simd_builtins_math(<4 x float> noundef %"arguments[0].a", <4 x float> noundef %"arguments[1].b", <4 x i32> noundef %"arguments[2].c", <4 x i32> noundef %"arguments[3].d") #0 {
+entry:
+  %a = alloca <4 x float>, align 16
+  %b = alloca <4 x float>, align 16
+  %c = alloca <4 x i32>, align 16
+  %d = alloca <4 x i32>, align 16
+  %integer_result = alloca <4 x i32>, align 16
+  %unsigned_result = alloca <4 x i32>, align 16
+  store <4 x float> %"arguments[0].a", ptr %a, align 16
+  store <4 x float> %"arguments[1].b", ptr %b, align 16
+  store <4 x i32> %"arguments[2].c", ptr %c, align 16
+  store <4 x i32> %"arguments[3].d", ptr %d, align 16
+  %0 = load <4 x i32>, ptr %c, align 16
+  %1 = load <4 x i32>, ptr %c, align 16
+  %2 = call <4 x i32> @llvm.smin.v4i32(<4 x i32> %0, <4 x i32> %1)
+  %3 = call <4 x i32> @llvm.abs.v4i32(<4 x i32> %2, i1 false)
+  %4 = load <4 x i32>, ptr %c, align 16
+  %5 = load <4 x i32>, ptr %c, align 16
+  %6 = call <4 x i32> @llvm.smax.v4i32(<4 x i32> %4, <4 x i32> %5)
+  %7 = add <4 x i32> %3, %6
+  store <4 x i32> %7, ptr %integer_result, align 16
+  %8 = load <4 x i32>, ptr %d, align 16
+  %9 = load <4 x i32>, ptr %d, align 16
+  %10 = call <4 x i32> @llvm.umin.v4i32(<4 x i32> %8, <4 x i32> %9)
+  %11 = load <4 x i32>, ptr %d, align 16
+  %12 = load <4 x i32>, ptr %d, align 16
+  %13 = call <4 x i32> @llvm.umax.v4i32(<4 x i32> %11, <4 x i32> %12)
+  %14 = add <4 x i32> %10, %13
+  store <4 x i32> %14, ptr %unsigned_result, align 16
+  %15 = load <4 x float>, ptr %a, align 16
+  %16 = load <4 x float>, ptr %b, align 16
+  %17 = call <4 x float> @llvm.minnum.v4f32(<4 x float> %15, <4 x float> %16)
+  %18 = load <4 x float>, ptr %a, align 16
+  %19 = load <4 x float>, ptr %b, align 16
+  %20 = call <4 x float> @llvm.maxnum.v4f32(<4 x float> %18, <4 x float> %19)
+  %21 = load <4 x float>, ptr %a, align 16
+  %22 = call <4 x float> @llvm.fabs.v4f32(<4 x float> %21)
+  %23 = call <4 x float> @llvm.sqrt.v4f32(<4 x float> %22)
+  %24 = call <4 x float> @llvm.fma.v4f32(<4 x float> %17, <4 x float> %20, <4 x float> %23)
+  ret <4 x float> %24
+}
+
+declare i32 @fputs(ptr, ptr)
+
+declare i32 @fflush(ptr)
+
+declare void @abort()
+
+; Function Attrs: nocallback nofree nosync nounwind speculatable willreturn memory(none)
+declare <4 x i1> @llvm.get.active.lane.mask.v4i1.i64(i64, i64) #1
+
+; Function Attrs: nocallback nofree nosync nounwind speculatable willreturn memory(none)
+declare i4 @llvm.ctlz.i4(i4, i1 immarg) #1
+
+; Function Attrs: nocallback nofree nosync nounwind willreturn memory(argmem: read)
+declare <4 x float> @llvm.masked.load.v4f32.p0(ptr captures(none), <4 x i1>, <4 x float>) #2
+
+; Function Attrs: nocallback nofree nosync nounwind willreturn memory(argmem: write)
+declare void @llvm.masked.store.v4f32.p0(<4 x float>, ptr captures(none), <4 x i1>) #3
+
+; Function Attrs: nocallback nofree nosync nounwind speculatable willreturn memory(none)
+declare i1 @llvm.vector.reduce.or.v4i1(<4 x i1>) #1
+
+; Function Attrs: nocallback nofree nosync nounwind speculatable willreturn memory(none)
+declare i1 @llvm.vector.reduce.and.v4i1(<4 x i1>) #1
+
+; Function Attrs: nocallback nofree nosync nounwind speculatable willreturn memory(none)
+declare i32 @llvm.vector.reduce.add.v4i32(<4 x i32>) #1
+
+; Function Attrs: nocallback nofree nosync nounwind speculatable willreturn memory(none)
+declare i32 @llvm.vector.reduce.smin.v4i32(<4 x i32>) #1
+
+; Function Attrs: nocallback nofree nosync nounwind speculatable willreturn memory(none)
+declare i32 @llvm.vector.reduce.smax.v4i32(<4 x i32>) #1
+
+; Function Attrs: nocallback nofree nosync nounwind speculatable willreturn memory(none)
+declare i16 @llvm.vector.reduce.umax.v8i16(<8 x i16>) #1
+
+; Function Attrs: nocallback nofree nosync nounwind speculatable willreturn memory(none)
+declare float @llvm.vector.reduce.fadd.v4f32(float, <4 x float>) #1
+
+; Function Attrs: nocallback nofree nosync nounwind speculatable willreturn memory(none)
+declare float @llvm.vector.reduce.fmin.v4f32(<4 x float>) #1
+
+; Function Attrs: nocallback nofree nosync nounwind speculatable willreturn memory(none)
+declare float @llvm.vector.reduce.fmax.v4f32(<4 x float>) #1
+
+; Function Attrs: nocallback nocreateundeforpoison nofree nosync nounwind speculatable willreturn memory(none)
+declare <4 x i32> @llvm.smin.v4i32(<4 x i32>, <4 x i32>) #4
+
+; Function Attrs: nocallback nofree nosync nounwind speculatable willreturn memory(none)
+declare <4 x i32> @llvm.abs.v4i32(<4 x i32>, i1 immarg) #1
+
+; Function Attrs: nocallback nocreateundeforpoison nofree nosync nounwind speculatable willreturn memory(none)
+declare <4 x i32> @llvm.smax.v4i32(<4 x i32>, <4 x i32>) #4
+
+; Function Attrs: nocallback nocreateundeforpoison nofree nosync nounwind speculatable willreturn memory(none)
+declare <4 x i32> @llvm.umin.v4i32(<4 x i32>, <4 x i32>) #4
+
+; Function Attrs: nocallback nocreateundeforpoison nofree nosync nounwind speculatable willreturn memory(none)
+declare <4 x i32> @llvm.umax.v4i32(<4 x i32>, <4 x i32>) #4
+
+; Function Attrs: nocallback nocreateundeforpoison nofree nosync nounwind speculatable willreturn memory(none)
+declare <4 x float> @llvm.minnum.v4f32(<4 x float>, <4 x float>) #4
+
+; Function Attrs: nocallback nocreateundeforpoison nofree nosync nounwind speculatable willreturn memory(none)
+declare <4 x float> @llvm.maxnum.v4f32(<4 x float>, <4 x float>) #4
+
+; Function Attrs: nocallback nocreateundeforpoison nofree nosync nounwind speculatable willreturn memory(none)
+declare <4 x float> @llvm.fabs.v4f32(<4 x float>) #4
+
+; Function Attrs: nocallback nocreateundeforpoison nofree nosync nounwind speculatable willreturn memory(none)
+declare <4 x float> @llvm.sqrt.v4f32(<4 x float>) #4
+
+; Function Attrs: nocallback nocreateundeforpoison nofree nosync nounwind speculatable willreturn memory(none)
+declare <4 x float> @llvm.fma.v4f32(<4 x float>, <4 x float>, <4 x float>) #4
+
+attributes #0 = { convergent "no-trapping-math"="true" "stack-protector-buffer-size"="0" "target-features"="+cx8,+mmx,+sse,+sse2,+x87" }
+attributes #1 = { nocallback nofree nosync nounwind speculatable willreturn memory(none) }
+attributes #2 = { nocallback nofree nosync nounwind willreturn memory(argmem: read) }
+attributes #3 = { nocallback nofree nosync nounwind willreturn memory(argmem: write) }
+attributes #4 = { nocallback nocreateundeforpoison nofree nosync nounwind speculatable willreturn memory(none) }
+)";
+
+    test_create_llvm_module(input_file, module_name_to_file_path_map, expected_llvm_ir, { .enable_bounds_checks = true });
+  }
+
+  TEST_CASE("Compile Simd sum", "[LLVM_IR][Simd]")
+  {
+    char const* const input_file = "simd_sum.iris";
+
+    std::pmr::unordered_map<std::pmr::string, std::filesystem::path> const module_name_to_file_path_map
+    {
+    };
+
+    char const* const expected_llvm_ir = R"(
+%struct.iris_builtin_Generic_array_slice = type { ptr, i64 }
+
+; Function Attrs: convergent
+define float @Simd_sum_sum(ptr %"arguments[0].values_0", i64 %"arguments[0].values_1") #0 {
+entry:
+  %values = alloca %struct.iris_builtin_Generic_array_slice, align 8
+  %lanes = alloca i64, align 8
+  %accumulator = alloca <4 x float>, align 16
+  %index = alloca i64, align 8
+  %tail = alloca <4 x i1>, align 1
+  %0 = getelementptr inbounds { ptr, i64 }, ptr %values, i32 0, i32 0
+  store ptr %"arguments[0].values_0", ptr %0, align 8
+  %1 = getelementptr inbounds { ptr, i64 }, ptr %values, i32 0, i32 1
+  store i64 %"arguments[0].values_1", ptr %1, align 8
+  store i64 4, ptr %lanes, align 8
+  store <4 x float> zeroinitializer, ptr %accumulator, align 16
+  store i64 0, ptr %index, align 8
+  br label %while_loop_condition
+
+while_loop_condition:                             ; preds = %while_loop_then, %entry
+  %2 = load i64, ptr %index, align 8
+  %3 = load i64, ptr %lanes, align 8
+  %4 = add i64 %2, %3
+  %5 = getelementptr inbounds %struct.iris_builtin_Generic_array_slice, ptr %values, i32 0, i32 1
+  %6 = load i64, ptr %5, align 8
+  %7 = icmp ule i64 %4, %6
+  %8 = zext i1 %7 to i8
+  %9 = trunc i8 %8 to i1
+  br i1 %9, label %while_loop_then, label %while_loop_after
+
+while_loop_then:                                  ; preds = %while_loop_condition
+  %10 = load <4 x float>, ptr %accumulator, align 16
+  %11 = load i64, ptr %index, align 8
+  %12 = load %struct.iris_builtin_Generic_array_slice, ptr %values, align 8
+  %13 = extractvalue %struct.iris_builtin_Generic_array_slice %12, 1
+  %14 = extractvalue %struct.iris_builtin_Generic_array_slice %12, 0
+  %simd_pointer = getelementptr float, ptr %14, i64 %11
+  %simd_load = load <4 x float>, ptr %simd_pointer, align 4
+  %15 = fadd <4 x float> %10, %simd_load
+  store <4 x float> %15, ptr %accumulator, align 16
+  %16 = load i64, ptr %index, align 8
+  %17 = load i64, ptr %lanes, align 8
+  %18 = add i64 %16, %17
+  store i64 %18, ptr %index, align 8
+  br label %while_loop_condition
+
+while_loop_after:                                 ; preds = %while_loop_condition
+  %19 = getelementptr inbounds %struct.iris_builtin_Generic_array_slice, ptr %values, i32 0, i32 1
+  %20 = load i64, ptr %19, align 8
+  %21 = load i64, ptr %index, align 8
+  %22 = sub i64 %20, %21
+  %simd_mask = call <4 x i1> @llvm.get.active.lane.mask.v4i1.i64(i64 0, i64 %22)
+  store <4 x i1> %simd_mask, ptr %tail, align 1
+  %23 = load <4 x float>, ptr %accumulator, align 16
+  %24 = load <4 x i1>, ptr %tail, align 1
+  %25 = load i64, ptr %index, align 8
+  %26 = load %struct.iris_builtin_Generic_array_slice, ptr %values, align 8
+  %27 = extractvalue %struct.iris_builtin_Generic_array_slice %26, 1
+  %28 = extractvalue %struct.iris_builtin_Generic_array_slice %26, 0
+  %simd_pointer1 = getelementptr float, ptr %28, i64 %25
+  %simd_masked_load = call <4 x float> @llvm.masked.load.v4f32.p0(ptr align 4 %simd_pointer1, <4 x i1> %24, <4 x float> zeroinitializer)
+  %29 = fadd <4 x float> %23, %simd_masked_load
+  store <4 x float> %29, ptr %accumulator, align 16
+  %30 = load <4 x float>, ptr %accumulator, align 16
+  %31 = call reassoc float @llvm.vector.reduce.fadd.v4f32(float -0.000000e+00, <4 x float> %30)
+  ret float %31
+}
+
+; Function Attrs: nocallback nofree nosync nounwind speculatable willreturn memory(none)
+declare <4 x i1> @llvm.get.active.lane.mask.v4i1.i64(i64, i64) #1
+
+; Function Attrs: nocallback nofree nosync nounwind willreturn memory(argmem: read)
+declare <4 x float> @llvm.masked.load.v4f32.p0(ptr captures(none), <4 x i1>, <4 x float>) #2
+
+; Function Attrs: nocallback nofree nosync nounwind speculatable willreturn memory(none)
+declare float @llvm.vector.reduce.fadd.v4f32(float, <4 x float>) #1
+
+attributes #0 = { convergent "no-trapping-math"="true" "stack-protector-buffer-size"="0" "target-features"="+cx8,+mmx,+sse,+sse2,+x87" }
+attributes #1 = { nocallback nofree nosync nounwind speculatable willreturn memory(none) }
+attributes #2 = { nocallback nofree nosync nounwind willreturn memory(argmem: read) }
+)";
+
+    test_create_llvm_module(input_file, module_name_to_file_path_map, expected_llvm_ir);
+  }
+
+  TEST_CASE("Compile Simd sum for AVX2", "[LLVM_IR][Simd]")
+  {
+    char const* const input_file = "simd_sum.iris";
+
+    std::pmr::unordered_map<std::pmr::string, std::filesystem::path> const module_name_to_file_path_map
+    {
+    };
+
+    char const* const expected_llvm_ir = R"(
+%struct.iris_builtin_Generic_array_slice = type { ptr, i64 }
+
+; Function Attrs: convergent
+define float @Simd_sum_sum(ptr %"arguments[0].values_0", i64 %"arguments[0].values_1") #0 {
+entry:
+  %values = alloca %struct.iris_builtin_Generic_array_slice, align 8
+  %lanes = alloca i64, align 8
+  %accumulator = alloca <8 x float>, align 32
+  %index = alloca i64, align 8
+  %tail = alloca <8 x i1>, align 1
+  %0 = getelementptr inbounds { ptr, i64 }, ptr %values, i32 0, i32 0
+  store ptr %"arguments[0].values_0", ptr %0, align 8
+  %1 = getelementptr inbounds { ptr, i64 }, ptr %values, i32 0, i32 1
+  store i64 %"arguments[0].values_1", ptr %1, align 8
+  store i64 8, ptr %lanes, align 8
+  store <8 x float> zeroinitializer, ptr %accumulator, align 32
+  store i64 0, ptr %index, align 8
+  br label %while_loop_condition
+
+while_loop_condition:                             ; preds = %while_loop_then, %entry
+  %2 = load i64, ptr %index, align 8
+  %3 = load i64, ptr %lanes, align 8
+  %4 = add i64 %2, %3
+  %5 = getelementptr inbounds %struct.iris_builtin_Generic_array_slice, ptr %values, i32 0, i32 1
+  %6 = load i64, ptr %5, align 8
+  %7 = icmp ule i64 %4, %6
+  %8 = zext i1 %7 to i8
+  %9 = trunc i8 %8 to i1
+  br i1 %9, label %while_loop_then, label %while_loop_after
+
+while_loop_then:                                  ; preds = %while_loop_condition
+  %10 = load <8 x float>, ptr %accumulator, align 32
+  %11 = load i64, ptr %index, align 8
+  %12 = load %struct.iris_builtin_Generic_array_slice, ptr %values, align 8
+  %13 = extractvalue %struct.iris_builtin_Generic_array_slice %12, 1
+  %14 = extractvalue %struct.iris_builtin_Generic_array_slice %12, 0
+  %simd_pointer = getelementptr float, ptr %14, i64 %11
+  %simd_load = load <8 x float>, ptr %simd_pointer, align 4
+  %15 = fadd <8 x float> %10, %simd_load
+  store <8 x float> %15, ptr %accumulator, align 32
+  %16 = load i64, ptr %index, align 8
+  %17 = load i64, ptr %lanes, align 8
+  %18 = add i64 %16, %17
+  store i64 %18, ptr %index, align 8
+  br label %while_loop_condition
+
+while_loop_after:                                 ; preds = %while_loop_condition
+  %19 = getelementptr inbounds %struct.iris_builtin_Generic_array_slice, ptr %values, i32 0, i32 1
+  %20 = load i64, ptr %19, align 8
+  %21 = load i64, ptr %index, align 8
+  %22 = sub i64 %20, %21
+  %simd_mask = call <8 x i1> @llvm.get.active.lane.mask.v8i1.i64(i64 0, i64 %22)
+  store <8 x i1> %simd_mask, ptr %tail, align 1
+  %23 = load <8 x float>, ptr %accumulator, align 32
+  %24 = load <8 x i1>, ptr %tail, align 1
+  %25 = load i64, ptr %index, align 8
+  %26 = load %struct.iris_builtin_Generic_array_slice, ptr %values, align 8
+  %27 = extractvalue %struct.iris_builtin_Generic_array_slice %26, 1
+  %28 = extractvalue %struct.iris_builtin_Generic_array_slice %26, 0
+  %simd_pointer1 = getelementptr float, ptr %28, i64 %25
+  %simd_masked_load = call <8 x float> @llvm.masked.load.v8f32.p0(ptr align 4 %simd_pointer1, <8 x i1> %24, <8 x float> zeroinitializer)
+  %29 = fadd <8 x float> %23, %simd_masked_load
+  store <8 x float> %29, ptr %accumulator, align 32
+  %30 = load <8 x float>, ptr %accumulator, align 32
+  %31 = call reassoc float @llvm.vector.reduce.fadd.v8f32(float -0.000000e+00, <8 x float> %30)
+  ret float %31
+}
+
+; Function Attrs: nocallback nofree nosync nounwind speculatable willreturn memory(none)
+declare <8 x i1> @llvm.get.active.lane.mask.v8i1.i64(i64, i64) #1
+
+; Function Attrs: nocallback nofree nosync nounwind willreturn memory(argmem: read)
+declare <8 x float> @llvm.masked.load.v8f32.p0(ptr captures(none), <8 x i1>, <8 x float>) #2
+
+; Function Attrs: nocallback nofree nosync nounwind speculatable willreturn memory(none)
+declare float @llvm.vector.reduce.fadd.v8f32(float, <8 x float>) #1
+
+attributes #0 = { convergent "no-trapping-math"="true" "stack-protector-buffer-size"="0" "target-cpu"="x86-64-v3" "target-features"="+avx,+avx2,+bmi,+bmi2,+cmov,+crc32,+cx16,+cx8,+f16c,+fma,+fxsr,+lzcnt,+mmx,+movbe,+popcnt,+sahf,+sse,+sse2,+sse3,+sse4.1,+sse4.2,+ssse3,+x87,+xsave" }
+attributes #1 = { nocallback nofree nosync nounwind speculatable willreturn memory(none) }
+attributes #2 = { nocallback nofree nosync nounwind willreturn memory(argmem: read) }
+)";
+
+    test_create_llvm_module(input_file, module_name_to_file_path_map, expected_llvm_ir, { .target_cpu = "x86-64-v3" });
   }
 
   TEST_CASE("Compile Address Of", "[LLVM_IR]")

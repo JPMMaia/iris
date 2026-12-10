@@ -99,6 +99,18 @@ namespace iris::compiler
         return value.get<bool>();
     }
 
+    static std::optional<std::string> parse_optional_string(nlohmann::json const& root, std::string_view const key)
+    {
+        if (!root.contains(key))
+            return std::nullopt;
+
+        nlohmann::json const& value = root.at(key);
+        if (!value.is_string())
+            throw std::runtime_error(std::format("'{}' must be a string.", key));
+
+        return value.get<std::string>();
+    }
+
     static Environment_variables parse_environment_variables(nlohmann::json const& root)
     {
         if (!root.contains("environment_variables"))
@@ -144,6 +156,8 @@ namespace iris::compiler
             .header_search_paths = parse_path_array(root, "header_search_paths", presets_directory),
             .function_contract_options = parse_function_contract_options(root),
             .output_llvm_ir = parse_output_llvm_ir(root),
+            .target_cpu = parse_optional_string(root, "target_cpu"),
+            .target_features = parse_optional_string(root, "target_features"),
             .environment_variables = parse_environment_variables(root),
         };
 

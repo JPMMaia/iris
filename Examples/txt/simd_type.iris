@@ -1,0 +1,7 @@
+module Simd_type;
+
+export function pass_through(a: Simd::<Float32>, b: Simd::<Int32, 4>, c: Simd_mask::<Float32>, d: Simd_mask::<Int32, 4>) -> (result: Simd::<Float32>)
+{
+    var e: Simd::<Float32> = a;
+    return e;
+}

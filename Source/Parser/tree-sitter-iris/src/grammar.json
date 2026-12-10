@@ -252,6 +252,14 @@
         },
         {
           "type": "SYMBOL",
+          "name": "Simd_type"
+        },
+        {
+          "type": "SYMBOL",
+          "name": "Simd_mask_type"
+        },
+        {
+          "type": "SYMBOL",
           "name": "Function_pointer_type"
         },
         {
@@ -443,6 +451,94 @@
       ]
     },
     "Fixed_capacity_array_capacity": {
+      "type": "SYMBOL",
+      "name": "Number"
+    },
+    "Simd_type": {
+      "type": "SEQ",
+      "members": [
+        {
+          "type": "STRING",
+          "value": "Simd"
+        },
+        {
+          "type": "STRING",
+          "value": "::<"
+        },
+        {
+          "type": "SYMBOL",
+          "name": "Type"
+        },
+        {
+          "type": "CHOICE",
+          "members": [
+            {
+              "type": "SEQ",
+              "members": [
+                {
+                  "type": "STRING",
+                  "value": ","
+                },
+                {
+                  "type": "SYMBOL",
+                  "name": "Simd_lane_count"
+                }
+              ]
+            },
+            {
+              "type": "BLANK"
+            }
+          ]
+        },
+        {
+          "type": "STRING",
+          "value": ">"
+        }
+      ]
+    },
+    "Simd_mask_type": {
+      "type": "SEQ",
+      "members": [
+        {
+          "type": "STRING",
+          "value": "Simd_mask"
+        },
+        {
+          "type": "STRING",
+          "value": "::<"
+        },
+        {
+          "type": "SYMBOL",
+          "name": "Type"
+        },
+        {
+          "type": "CHOICE",
+          "members": [
+            {
+              "type": "SEQ",
+              "members": [
+                {
+                  "type": "STRING",
+                  "value": ","
+                },
+                {
+                  "type": "SYMBOL",
+                  "name": "Simd_lane_count"
+                }
+              ]
+            },
+            {
+              "type": "BLANK"
+            }
+          ]
+        },
+        {
+          "type": "STRING",
+          "value": ">"
+        }
+      ]
+    },
+    "Simd_lane_count": {
       "type": "SYMBOL",
       "name": "Number"
     },

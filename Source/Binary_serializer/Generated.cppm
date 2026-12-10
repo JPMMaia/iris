@@ -230,6 +230,34 @@ namespace iris::binary_serializer
     }
 
     template <>
+    void serialize(Serializer& serializer, Simd_type const& value)
+    {
+        serialize(serializer, value.element_type);
+        serialize(serializer, value.lane_count);
+    }
+
+    template <>
+    void deserialize(Deserializer& deserializer, Simd_type& value)
+    {
+        deserialize(deserializer, value.element_type);
+        deserialize(deserializer, value.lane_count);
+    }
+
+    template <>
+    void serialize(Serializer& serializer, Simd_mask_type const& value)
+    {
+        serialize(serializer, value.element_type);
+        serialize(serializer, value.lane_count);
+    }
+
+    template <>
+    void deserialize(Deserializer& deserializer, Simd_mask_type& value)
+    {
+        deserialize(deserializer, value.element_type);
+        deserialize(deserializer, value.lane_count);
+    }
+
+    template <>
     void serialize(Serializer& serializer, Soa_array_type const& value)
     {
         serialize(serializer, value.value_type);

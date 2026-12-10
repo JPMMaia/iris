@@ -1,0 +1,47 @@
+module Simd_builtins;
+
+export function lane_count() -> (result: Uint64)
+{
+    return @simd_lane_count::<Float32>() + @simd_lane_count::<Simd::<Int8, 16>>();
+}
+
+export function load_and_store(input: Array_slice::<Float32>, output: Array_slice::<mutable Float32>, offset: Uint64) -> ()
+{
+    var a = simd_load(input, offset);
+    var b = simd_load_aligned(input, 0u64);
+    simd_store(output, offset, a);
+    simd_store_aligned(output, 0u64, b);
+}
+
+export function load_and_store_masked(input: Array_slice::<Float32>, output: Array_slice::<mutable Float32>, offset: Uint64) -> ()
+{
+    var mask = simd_mask_first_n::<Float32>(input.length - offset);
+    var a = simd_load_masked(input, offset, mask, simd_splat(0.0f32));
+    simd_store_masked(output, offset, a, mask);
+}
+
+export function explicit_width(input: Array_slice::<Int32>) -> (result: Simd::<Int32, 8>)
+{
+    return simd_load::<Int32, 8>(input, 0u64) + simd_splat::<Int32, 8>(1);
+}
+
+export function select_and_test(a: Simd::<Float32>, b: Simd::<Float32>) -> (result: Bool)
+{
+    var mask = a > b;
+    var chosen = simd_select(mask, a, b);
+    return simd_any(mask) && simd_all(chosen == chosen);
+}
+
+export function reductions(a: Simd::<Float32>, b: Simd::<Int32, 4>, c: Simd::<Uint16, 8>) -> (result: Float32)
+{
+    var sum_of_integers = simd_reduce_add(b) + simd_reduce_min(b) + simd_reduce_max(b);
+    var unsigned_maximum = simd_reduce_max(c);
+    return simd_reduce_add(a) + simd_reduce_min(a) + simd_reduce_max(a);
+}
+
+export function math(a: Simd::<Float32>, b: Simd::<Float32>, c: Simd::<Int32, 4>, d: Simd::<Uint32, 4>) -> (result: Simd::<Float32>)
+{
+    var integer_result = simd_abs(simd_min(c, c)) + simd_max(c, c);
+    var unsigned_result = simd_abs(simd_min(d, d)) + simd_max(d, d);
+    return simd_fma(simd_min(a, b), simd_max(a, b), simd_sqrt(simd_abs(a)));
+}

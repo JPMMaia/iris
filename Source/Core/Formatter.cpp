@@ -1969,6 +1969,21 @@ namespace iris
             add_integer_text(buffer, value.capacity);
             add_text(buffer, ">");
         }
+        else if (std::holds_alternative<Simd_type>(type.data) || std::holds_alternative<Simd_mask_type>(type.data))
+        {
+            bool const is_mask = std::holds_alternative<Simd_mask_type>(type.data);
+            std::pmr::vector<Type_reference> const& element_type = is_mask ? std::get<Simd_mask_type>(type.data).element_type : std::get<Simd_type>(type.data).element_type;
+            std::optional<std::uint64_t> const lane_count = is_mask ? std::get<Simd_mask_type>(type.data).lane_count : std::get<Simd_type>(type.data).lane_count;
+
+            add_text(buffer, is_mask ? "Simd_mask::<" : "Simd::<");
+            add_format_type_name(buffer, element_type, options);
+            if (lane_count.has_value())
+            {
+                add_text(buffer, ", ");
+                add_integer_text(buffer, lane_count.value());
+            }
+            add_text(buffer, ">");
+        }
         else if (std::holds_alternative<Optional_type>(type.data))
         {
             Optional_type const& value = std::get<Optional_type>(type.data);

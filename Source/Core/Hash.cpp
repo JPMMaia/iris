@@ -186,6 +186,21 @@ namespace iris
 
             update_hash(state, &data.capacity, sizeof(data.capacity));
         }
+        else if (std::holds_alternative<iris::Simd_type>(type_reference.data) || std::holds_alternative<iris::Simd_mask_type>(type_reference.data))
+        {
+            bool const is_mask = std::holds_alternative<iris::Simd_mask_type>(type_reference.data);
+            std::pmr::vector<iris::Type_reference> const& element_type = is_mask ? std::get<iris::Simd_mask_type>(type_reference.data).element_type : std::get<iris::Simd_type>(type_reference.data).element_type;
+            std::optional<std::uint64_t> const lane_count = is_mask ? std::get<iris::Simd_mask_type>(type_reference.data).lane_count : std::get<iris::Simd_type>(type_reference.data).lane_count;
+
+            update_hash(state, &is_mask, sizeof(is_mask));
+
+            for (iris::Type_reference const& value_type : element_type)
+                update_hash(state, value_type);
+
+            // 0 stands for the native width, which is never a valid explicit lane count.
+            std::uint64_t const lane_count_value = lane_count.value_or(0);
+            update_hash(state, &lane_count_value, sizeof(lane_count_value));
+        }
         else if (std::holds_alternative<iris::Optional_type>(type_reference.data))
         {
             iris::Optional_type const& data = std::get<iris::Optional_type>(type_reference.data);

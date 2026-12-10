@@ -1,0 +1,80 @@
+=========
+Simd type
+=========
+
+module Simd_type;
+
+export function run(a: Simd::<Float32>, b: Simd::<Int32, 4>) -> (result: Simd_mask::<Float32>)
+{
+    var c: Simd_mask::<Int32, 4> = a == a;
+}
+
+---
+
+(Module
+  (Module_declaration
+    (Module_name
+      (Identifier_with_dots
+        (Identifier))))
+  (Declaration
+    (Function
+      (Function_declaration
+        (Function_name
+          (Identifier))
+        (Function_input_parameters
+          (Function_parameter
+            (Function_parameter_name
+              (Identifier))
+            (Function_parameter_type
+              (Type
+                (Simd_type
+                  (Type
+                    (Type_name
+                      (Identifier)))))))
+          (Function_parameter
+            (Function_parameter_name
+              (Identifier))
+            (Function_parameter_type
+              (Type
+                (Simd_type
+                  (Type
+                    (Type_name
+                      (Identifier)))
+                  (Simd_lane_count
+                    (Number)))))))
+        (Function_output_parameters
+          (Function_parameter
+            (Function_parameter_name
+              (Identifier))
+            (Function_parameter_type
+              (Type
+                (Simd_mask_type
+                  (Type
+                    (Type_name
+                      (Identifier)))))))))
+      (Function_definition
+        (Block
+          (Statement
+            (Expression_variable_declaration_with_type
+              (Expression_variable_mutability)
+              (Variable_name
+                (Identifier))
+              (Expression_variable_declaration_type
+                (Type
+                  (Simd_mask_type
+                    (Type
+                      (Type_name
+                        (Identifier)))
+                    (Simd_lane_count
+                      (Number)))))
+              (Generic_expression_or_instantiate
+                (Generic_expression
+                  (Expression_binary
+                    (Generic_expression
+                      (Expression_variable
+                        (Variable_name
+                          (Identifier))))
+                    (Generic_expression
+                      (Expression_variable
+                        (Variable_name
+                          (Identifier))))))))))))))

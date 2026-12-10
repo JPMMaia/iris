@@ -49,7 +49,8 @@ namespace iris::compiler
         llvm::DataLayout data_layout,
         std::unique_ptr<llvm::LLVMContext> context,
         Optimization_managers optimization_managers,
-        std::unique_ptr<Clang_data, void(*)(Clang_data*)> clang_data
+        std::unique_ptr<Clang_data, void(*)(Clang_data*)> clang_data,
+        Simd_target_info simd_target_info
     ) :
         target_triple(std::move(target_triple)),
         target(target),
@@ -57,7 +58,8 @@ namespace iris::compiler
         data_layout(std::move(data_layout)),
         context(std::move(context)),
         optimization_managers(std::move(optimization_managers)),
-        clang_data(std::move(clang_data))
+        clang_data(std::move(clang_data)),
+        simd_target_info(simd_target_info)
     {
     }
     LLVM_data::~LLVM_data() = default;
@@ -1100,6 +1102,7 @@ namespace iris::compiler
             llvm_data_layout,
             declaration_database
         );
+        debug_type_database.simd_target_info = type_database.simd_target_info;
 
         Debug_type_names_per_module const requested_debug_types = create_requested_dependency_debug_types(
             core_module,
@@ -1317,6 +1320,82 @@ namespace iris::compiler
         return read_core_module(path);
     }
 
+    struct Target_cpu_and_features
+    {
+        std::string cpu;
+        std::string features;
+    };
+
+    static Target_cpu_and_features resolve_target_cpu_and_features(
+        std::optional<std::string_view> const target_cpu,
+        std::optional<std::string_view> const target_features
+    )
+    {
+        Target_cpu_and_features output
+        {
+            .cpu = std::string{ target_cpu.value_or("generic") },
+            .features = {},
+        };
+
+        if (output.cpu == "native")
+        {
+            output.cpu = std::string{ llvm::sys::getHostCPUName() };
+
+            llvm::StringMap<bool> const host_features = llvm::sys::getHostCPUFeatures();
+
+            // Sorted so that the feature string, and with it the generated code, does not depend
+            // on the hash map's iteration order.
+            std::vector<std::string> sorted_features;
+            sorted_features.reserve(host_features.size());
+            for (llvm::StringMapEntry<bool> const& feature : host_features)
+                sorted_features.push_back(std::format("{}{}", feature.getValue() ? '+' : '-', feature.getKey().str()));
+            std::ranges::sort(sorted_features);
+
+            for (std::string const& feature : sorted_features)
+            {
+                if (!output.features.empty())
+                    output.features += ',';
+                output.features += feature;
+            }
+        }
+
+        if (target_features.has_value() && !target_features->empty())
+        {
+            if (!output.features.empty())
+                output.features += ',';
+            output.features += *target_features;
+        }
+
+        return output;
+    }
+
+    static Simd_target_info compute_simd_target_info(
+        llvm::TargetMachine const& target_machine,
+        llvm::DataLayout const& data_layout
+    )
+    {
+        // Target transform info is per function, because functions can carry their own CPU and
+        // features. A function without those attributes uses the target machine's.
+        llvm::LLVMContext context;
+        llvm::Module scratch_module{ "simd_target_info", context };
+        scratch_module.setDataLayout(data_layout);
+        llvm::Function* const scratch_function = llvm::Function::Create(
+            llvm::FunctionType::get(llvm::Type::getVoidTy(context), false),
+            llvm::Function::ExternalLinkage,
+            "simd_target_info",
+            scratch_module
+        );
+
+        llvm::TargetTransformInfo const target_transform_info = target_machine.getTargetTransformInfo(*scratch_function);
+        std::uint64_t const register_bits = target_transform_info.getRegisterBitWidth(llvm::TargetTransformInfo::RGK_FixedWidthVector).getFixedValue();
+
+        // Targets without vector registers still get 128-bit vectors, which LLVM splits into scalars.
+        return Simd_target_info
+        {
+            .preferred_vector_bits = static_cast<std::uint32_t>(std::max<std::uint64_t>(register_bits, 128)),
+        };
+    }
+
     LLVM_data initialize_llvm(
         Compilation_options const& options
     )
@@ -1351,12 +1430,13 @@ namespace iris::compiler
             return *target;
         }();
 
-        char const* const cpu = "generic";
-        char const* const features = "";
+        Target_cpu_and_features const cpu_and_features = resolve_target_cpu_and_features(options.target_cpu, options.target_features);
         llvm::TargetOptions const target_options;
         std::optional<llvm::Reloc::Model> const code_model;
         // TODO investigate JIT argument to createTargetMachine
-        std::unique_ptr<llvm::TargetMachine> target_machine{ target.createTargetMachine(target_triple, cpu, features, target_options, code_model) };
+        std::unique_ptr<llvm::TargetMachine> target_machine{ target.createTargetMachine(target_triple, cpu_and_features.cpu, cpu_and_features.features, target_options, code_model) };
+        if (target_machine == nullptr)
+            throw std::runtime_error{ std::format("Could not create a target machine for '{}' with CPU '{}'.", target_triple.str(), cpu_and_features.cpu) };
 
         // TODO set according to optimization level
         target_machine->setOptLevel(llvm::CodeGenOptLevel::Default);
@@ -1390,8 +1470,12 @@ namespace iris::compiler
         std::unique_ptr<Clang_data, void(*)(Clang_data*)> clang_data = create_clang_data(
             *llvm_context,
             llvm::Triple{ target_triple },
-            options.is_optimized ? 2 : 0
+            options.is_optimized ? 2 : 0,
+            cpu_and_features.cpu == "generic" ? std::string_view{} : std::string_view{ cpu_and_features.cpu },
+            cpu_and_features.features
         );
+
+        Simd_target_info const simd_target_info = compute_simd_target_info(*target_machine, llvm_data_layout);
 
         Optimization_managers opt_managers;
         opt_managers.pass_builder = std::move(pass_builder_pointer);
@@ -1408,7 +1492,8 @@ namespace iris::compiler
             std::move(llvm_data_layout),
             std::move(llvm_context),
             std::move(opt_managers),
-            std::move(clang_data)
+            std::move(clang_data),
+            simd_target_info
         );
     }
 
@@ -1746,12 +1831,14 @@ namespace iris::compiler
         Clang_module_data_pointer clang_module_data = create_clang_module_data(
             std::move(clang_context),
             sorted_modules,
-            declaration_database
+            declaration_database,
+            llvm_data.simd_target_info
         );
 
         add_additional_test_declarations_to_clang_database(*clang_module_data, declaration_database, temporaries_allocator);
 
         Type_database type_database = create_type_database(*llvm_data.context);
+        type_database.simd_target_info = llvm_data.simd_target_info;
         for (Module const* sorted_module : sorted_modules)
             add_module_types(type_database, *llvm_data.context, llvm_data.data_layout, *clang_module_data, *sorted_module);
 
@@ -2000,6 +2087,7 @@ namespace iris::compiler
                 .sorted_core_modules = sorted_so_far,
                 .llvm_context = *llvm_data.context,
                 .llvm_data_layout = llvm_data.data_layout,
+                .simd_target_info = llvm_data.simd_target_info,
                 .declaration_database = declaration_database,
                 .lambda_database = lambda_database,
                 .clang_context = *clang_context,

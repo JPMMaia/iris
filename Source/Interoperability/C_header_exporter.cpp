@@ -725,6 +725,27 @@ namespace iris::c
             if (variable_name.has_value())
                 stream << ' ' << variable_name.value();
         }
+        else if (std::holds_alternative<iris::Simd_type>(type_reference.data))
+        {
+            // A GCC/Clang vector, which the C ABI passes in vector registers like Iris does. MSVC
+            // has no portable equivalent. A native width depends on the target CPU, which a header
+            // cannot know, so only explicit widths are exported.
+            iris::Simd_type const& data = std::get<iris::Simd_type>(type_reference.data);
+            if (!data.lane_count.has_value())
+                throw std::runtime_error{"C Header Exporter: Simd types with the native width cannot be exported. Use an explicit width such as Simd::<Float32, 4>."};
+
+            write_c_type_name(stream, declaration_database, data.element_type, std::nullopt);
+            stream << " __attribute__((vector_size(" << data.lane_count.value() << " * sizeof(";
+            write_c_type_name(stream, declaration_database, data.element_type, std::nullopt);
+            stream << "))))";
+
+            if (variable_name.has_value())
+                stream << ' ' << variable_name.value();
+        }
+        else if (std::holds_alternative<iris::Simd_mask_type>(type_reference.data))
+        {
+            throw std::runtime_error{"C Header Exporter: Simd_mask types cannot be exported."};
+        }
         else if (std::holds_alternative<iris::Builtin_type_reference>(type_reference.data))
         {
             iris::Builtin_type_reference const& data = std::get<iris::Builtin_type_reference>(type_reference.data);

@@ -267,10 +267,14 @@ namespace iris::compiler
         Convertion_type const convertion_type
     );
 
+    // cpu and features use LLVM's names. Leave cpu empty for the target's default CPU; features is
+    // a comma separated list such as "+avx2,+fma".
     export std::unique_ptr<Clang_data, void(*)(Clang_data*)> create_clang_data(
         llvm::LLVMContext& llvm_context,
         llvm::Triple const& llvm_triple,
-        unsigned int const optimization_level
+        unsigned int const optimization_level,
+        std::string_view const cpu = {},
+        std::string_view const features = {}
     );
 
     export std::unique_ptr<Clang_context, void(*)(Clang_context*)> create_clang_context(
@@ -289,7 +293,8 @@ namespace iris::compiler
     export Clang_module_data_pointer create_clang_module_data(
         Clang_context_pointer&& clang_context,
         std::span<iris::Module const* const> const sorted_modules,
-        Declaration_database const& declaration_database
+        Declaration_database const& declaration_database,
+        Simd_target_info const simd_target_info = {}
     );
 
     export Clang_module_data_pointer create_clang_module_data(
@@ -297,7 +302,8 @@ namespace iris::compiler
         Clang_data const& clang_data,
         std::string_view const module_name,
         std::span<iris::Module const* const> const sorted_modules,
-        Declaration_database const& declaration_database
+        Declaration_database const& declaration_database,
+        Simd_target_info const simd_target_info = {}
     );
 
     export clang::CompilerInstance& get_compiler_instance(Clang_data const& clang_data);
