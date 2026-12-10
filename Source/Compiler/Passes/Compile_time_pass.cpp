@@ -1288,7 +1288,48 @@ namespace iris::compiler
         std::vector<Compile_time_local_variable> const& compile_time_local_variables
     )
     {
-        if (expression.name == "alignment_of")
+        if (expression.name == "simd_lane_count")
+        {
+            if (expression.type_arguments.size() != 1)
+                throw std::runtime_error{ "simd_lane_count() requires exactly one type argument!" };
+
+            // The argument is a lane type, for the native width, or a Simd or Simd_mask type.
+            Type_reference const& type_argument = expression.type_arguments[0];
+            std::optional<Type_reference> const underlying_type = get_underlying_type(parameters.declaration_database, type_argument);
+            bool const is_simd = underlying_type.has_value() && (is_simd_type_reference(underlying_type.value()) || is_simd_mask_type_reference(underlying_type.value()));
+
+            std::uint64_t lane_count = 0;
+            if (is_simd)
+            {
+                llvm::Type* const llvm_type = type_reference_to_llvm_type_on_demand(
+                    parameters.llvm_context,
+                    parameters.llvm_data_layout,
+                    underlying_type.value(),
+                    parameters.declaration_database,
+                    parameters.clang_context,
+                    parameters.simd_target_info
+                );
+                lane_count = llvm::cast<llvm::FixedVectorType>(llvm_type)->getNumElements();
+            }
+            else
+            {
+                llvm::Type* const llvm_element_type = type_reference_to_llvm_type_on_demand(
+                    parameters.llvm_context,
+                    parameters.llvm_data_layout,
+                    type_argument,
+                    parameters.declaration_database,
+                    parameters.clang_context,
+                    parameters.simd_target_info
+                );
+                lane_count = resolve_simd_lane_count(*llvm_element_type, std::nullopt, parameters.simd_target_info);
+            }
+
+            return create_value_and_type(create_constant_expression_statement(
+                create_integer_type_type_reference(64, false),
+                std::pmr::string{ std::to_string(lane_count) }
+            ));
+        }
+        else if (expression.name == "alignment_of")
         {
             if (expression.type_arguments.size() != 1)
                 throw std::runtime_error{ "alignment_of() requires exactly one type argument!" };
@@ -1299,7 +1340,8 @@ namespace iris::compiler
                 parameters.llvm_data_layout,
                 type_reference,
                 parameters.declaration_database,
-                parameters.clang_context
+                parameters.clang_context,
+                parameters.simd_target_info
             );
             llvm::Align const alignment = parameters.llvm_data_layout.getABITypeAlign(llvm_type);
             std::uint64_t const alignment_in_bytes = alignment.value();
@@ -1321,7 +1363,8 @@ namespace iris::compiler
                 parameters.llvm_data_layout,
                 type_reference,
                 parameters.declaration_database,
-                parameters.clang_context
+                parameters.clang_context,
+                parameters.simd_target_info
             );
             std::uint64_t const size_in_bytes = parameters.llvm_data_layout.getTypeAllocSize(llvm_type);
 
@@ -1461,7 +1504,8 @@ namespace iris::compiler
                     parameters.llvm_data_layout,
                     type_reference,
                     parameters.declaration_database,
-                    parameters.clang_context
+                    parameters.clang_context,
+                    parameters.simd_target_info
                 );
                 if (!llvm::StructType::classof(llvm_type))
                     throw std::runtime_error{ "member_offset() expected a StructType in LLVM!" };

@@ -79,6 +79,11 @@ namespace iris::compiler
         );
     }
 
+    static std::optional<Type_reference> get_underlying_simd_type(
+        Declaration_database const& declaration_database,
+        std::optional<Type_reference> const& type
+    );
+
     static Value_and_type create_bool_result(
         llvm::LLVMContext& llvm_context,
         llvm::IRBuilder<>& llvm_builder,
@@ -2032,6 +2037,41 @@ namespace iris::compiler
             };
         }
 
+        if (std::optional<Type_reference> const simd_type = get_underlying_simd_type(parameters.declaration_database, left_hand_side_expression_value.type))
+        {
+            // v[i] addresses lane i. In memory a vector of byte-sized lanes is laid out like an array.
+            llvm::FixedVectorType* const vector_llvm_type = llvm::cast<llvm::FixedVectorType>(type_reference_to_llvm_type(llvm_context, llvm_data_layout, simd_type.value(), type_database));
+
+            if (parameters.enable_bounds_checks)
+            {
+                llvm::Value* const lane_count = llvm_builder.getInt64(vector_llvm_type->getNumElements());
+                std::string const error_message = std::format("Out-of-bounds Simd lane access in '{}.{}'!", parameters.core_module.name, parameters.function_declaration.has_value() && *parameters.function_declaration ? (*parameters.function_declaration)->name : "?");
+                create_bounds_check_instructions(index_llvm_value, lane_count, error_message, parameters);
+            }
+
+            llvm::Value* vector_pointer = left_hand_side_expression_value.value;
+            if (!vector_pointer->getType()->isPointerTy())
+            {
+                llvm::AllocaInst* const temporary = create_alloca_instruction(llvm_builder, llvm_data_layout, *parameters.llvm_parent_function, vector_llvm_type, "simd_value");
+                create_store_instruction(llvm_builder, llvm_data_layout, vector_pointer, temporary);
+                vector_pointer = temporary;
+            }
+
+            llvm::Value* const lane_pointer = llvm_builder.CreateGEP(
+                vector_llvm_type->getElementType(),
+                vector_pointer,
+                llvm::ArrayRef<llvm::Value*>{index_llvm_value},
+                "simd_lane_pointer"
+            );
+
+            return Value_and_type
+            {
+                .name = "",
+                .value = lane_pointer,
+                .type = element_type
+            };
+        }
+
         bool const using_pointer = is_pointer(*left_hand_side_expression_value.type);
 
         if (parameters.enable_bounds_checks && !using_pointer)
@@ -2104,7 +2144,9 @@ namespace iris::compiler
             Value_and_type const left_hand_side_value = create_loaded_expression_value(left_hand_side.expression_index, statement, parameters);
 
             Expression_parameters right_hand_side_parameters = parameters;
-            right_hand_side_parameters.expression_type = left_hand_side_value.type;
+            // `vector *= scalar` broadcasts the scalar, so the right side is not necessarily a Simd.
+            bool const is_simd_left_hand_side = get_underlying_simd_type(parameters.declaration_database, left_hand_side_value.type).has_value();
+            right_hand_side_parameters.expression_type = is_simd_left_hand_side ? std::nullopt : left_hand_side_value.type;
             Value_and_type const right_hand_side_value = create_loaded_expression_value(right_hand_side.expression_index, statement, right_hand_side_parameters);
 
             Value_and_type const result = create_binary_operation_instruction(llvm_builder, left_hand_side_value, right_hand_side_value, operation, parameters.core_module, parameters.declaration_database, parameters.source_position, parameters);
@@ -3146,6 +3188,125 @@ namespace iris::compiler
         throw Compile_error{ std::format("Binary operation '{}' not implemented!", static_cast<std::uint32_t>(operation)), source_position };
     }
 
+    static std::optional<Type_reference> get_underlying_simd_type(
+        Declaration_database const& declaration_database,
+        std::optional<Type_reference> const& type
+    )
+    {
+        if (!type.has_value())
+            return std::nullopt;
+
+        std::optional<Type_reference> underlying_type = get_underlying_type(declaration_database, type.value());
+        if (!underlying_type.has_value() || (!is_simd_type_reference(underlying_type.value()) && !is_simd_mask_type_reference(underlying_type.value())))
+            return std::nullopt;
+
+        return underlying_type;
+    }
+
+    // Lane-wise operation on Simd or Simd_mask values. A scalar operand is broadcast to every lane.
+    // Comparisons produce a Simd_mask.
+    Value_and_type create_simd_binary_operation_instruction(
+        llvm::IRBuilder<>& llvm_builder,
+        Value_and_type const& left_hand_side,
+        Value_and_type const& right_hand_side,
+        Binary_operation const operation,
+        Declaration_database const& declaration_database,
+        std::optional<Source_position> const& source_position
+    )
+    {
+        std::optional<Type_reference> const left_simd_type = get_underlying_simd_type(declaration_database, left_hand_side.type);
+        std::optional<Type_reference> const right_simd_type = get_underlying_simd_type(declaration_database, right_hand_side.type);
+        Type_reference const& simd_type = left_simd_type.has_value() ? left_simd_type.value() : right_simd_type.value();
+        std::optional<Type_reference> const& result_simd_type = left_simd_type.has_value() ? left_hand_side.type : right_hand_side.type;
+
+        llvm::Value* left_value = left_hand_side.value;
+        llvm::Value* right_value = right_hand_side.value;
+
+        std::optional<Type_reference> const element_type_optional = get_simd_element_type(simd_type);
+        std::optional<Type_reference> const underlying_element_type = element_type_optional.has_value() ? get_underlying_type(declaration_database, element_type_optional.value()) : std::nullopt;
+        bool const is_mask = is_simd_mask_type_reference(simd_type);
+        bool const is_float = !is_mask && underlying_element_type.has_value() && is_floating_point(underlying_element_type.value());
+        bool const is_signed = !is_mask && underlying_element_type.has_value() && is_signed_integer(underlying_element_type.value());
+
+        // Broadcast the scalar side. An unsuffixed literal may have been created with a default
+        // width, so it is first converted to the lane type.
+        llvm::FixedVectorType* const vector_type = llvm::cast<llvm::FixedVectorType>(left_simd_type.has_value() ? left_value->getType() : right_value->getType());
+        llvm::ElementCount const element_count = llvm::ElementCount::getFixed(vector_type->getNumElements());
+        auto const broadcast = [&](llvm::Value* const scalar) -> llvm::Value*
+        {
+            llvm::Type* const lane_type = vector_type->getElementType();
+            llvm::Value* const lane_value =
+                scalar->getType() == lane_type ? scalar :
+                is_float ? llvm_builder.CreateFPCast(scalar, lane_type) :
+                llvm_builder.CreateIntCast(scalar, lane_type, is_signed);
+            return llvm_builder.CreateVectorSplat(element_count, lane_value);
+        };
+        if (!left_simd_type.has_value())
+            left_value = broadcast(left_value);
+        if (!right_simd_type.has_value())
+            right_value = broadcast(right_value);
+
+        auto const create_value = [&](llvm::Value* const value) -> Value_and_type
+        {
+            return Value_and_type
+            {
+                .name = "",
+                .value = value,
+                .type = result_simd_type,
+            };
+        };
+
+        auto const create_mask = [&](llvm::Value* const value) -> Value_and_type
+        {
+            return Value_and_type
+            {
+                .name = "",
+                .value = value,
+                .type = is_mask ? simd_type : create_simd_mask_type_reference_for(simd_type),
+            };
+        };
+
+        switch (operation)
+        {
+        case Binary_operation::Add:
+            return create_value(is_float ? llvm_builder.CreateFAdd(left_value, right_value) : llvm_builder.CreateAdd(left_value, right_value));
+        case Binary_operation::Subtract:
+            return create_value(is_float ? llvm_builder.CreateFSub(left_value, right_value) : llvm_builder.CreateSub(left_value, right_value));
+        case Binary_operation::Multiply:
+            return create_value(is_float ? llvm_builder.CreateFMul(left_value, right_value) : llvm_builder.CreateMul(left_value, right_value));
+        case Binary_operation::Divide:
+            return create_value(is_float ? llvm_builder.CreateFDiv(left_value, right_value) : is_signed ? llvm_builder.CreateSDiv(left_value, right_value) : llvm_builder.CreateUDiv(left_value, right_value));
+        case Binary_operation::Modulus:
+            return create_value(is_signed ? llvm_builder.CreateSRem(left_value, right_value) : llvm_builder.CreateURem(left_value, right_value));
+        case Binary_operation::Bitwise_and:
+            return create_value(llvm_builder.CreateAnd(left_value, right_value));
+        case Binary_operation::Bitwise_or:
+            return create_value(llvm_builder.CreateOr(left_value, right_value));
+        case Binary_operation::Bitwise_xor:
+            return create_value(llvm_builder.CreateXor(left_value, right_value));
+        case Binary_operation::Bit_shift_left:
+            return create_value(llvm_builder.CreateShl(left_value, right_value));
+        case Binary_operation::Bit_shift_right:
+            return create_value(is_signed ? llvm_builder.CreateAShr(left_value, right_value) : llvm_builder.CreateLShr(left_value, right_value));
+        case Binary_operation::Equal:
+            return create_mask(is_float ? llvm_builder.CreateFCmpOEQ(left_value, right_value) : llvm_builder.CreateICmpEQ(left_value, right_value));
+        case Binary_operation::Not_equal:
+            return create_mask(is_float ? llvm_builder.CreateFCmpUNE(left_value, right_value) : llvm_builder.CreateICmpNE(left_value, right_value));
+        case Binary_operation::Less_than:
+            return create_mask(is_float ? llvm_builder.CreateFCmpOLT(left_value, right_value) : is_signed ? llvm_builder.CreateICmpSLT(left_value, right_value) : llvm_builder.CreateICmpULT(left_value, right_value));
+        case Binary_operation::Less_than_or_equal_to:
+            return create_mask(is_float ? llvm_builder.CreateFCmpOLE(left_value, right_value) : is_signed ? llvm_builder.CreateICmpSLE(left_value, right_value) : llvm_builder.CreateICmpULE(left_value, right_value));
+        case Binary_operation::Greater_than:
+            return create_mask(is_float ? llvm_builder.CreateFCmpOGT(left_value, right_value) : is_signed ? llvm_builder.CreateICmpSGT(left_value, right_value) : llvm_builder.CreateICmpUGT(left_value, right_value));
+        case Binary_operation::Greater_than_or_equal_to:
+            return create_mask(is_float ? llvm_builder.CreateFCmpOGE(left_value, right_value) : is_signed ? llvm_builder.CreateICmpSGE(left_value, right_value) : llvm_builder.CreateICmpUGE(left_value, right_value));
+        default:
+            break;
+        }
+
+        throw Compile_error{ std::format("Binary operation '{}' is not supported on Simd values!", iris::binary_operation_symbol_to_string(operation)), source_position };
+    }
+
     Value_and_type create_binary_operation_instruction(
         llvm::IRBuilder<>& llvm_builder,
         Value_and_type const& left_hand_side,
@@ -3157,6 +3318,10 @@ namespace iris::compiler
         Expression_parameters const& parameters
     )
     {
+        if (get_underlying_simd_type(declaration_database, left_hand_side.type).has_value() ||
+            get_underlying_simd_type(declaration_database, right_hand_side.type).has_value())
+            return create_simd_binary_operation_instruction(llvm_builder, left_hand_side, right_hand_side, operation, declaration_database, source_position);
+
         // Operands are widened before the operation, not only afterwards: `icmp` requires both of
         // its operands to have the same LLVM type, and a `Bool` that is still in register form
         // would otherwise assert inside LLVM against one loaded from memory.
@@ -4878,6 +5043,248 @@ namespace iris::compiler
         };
     }
 
+    // simd_load, simd_splat, simd_reduce_add, ...: lowered straight to LLVM vector instructions and
+    // intrinsics. The lane type and width come from the same signature validation used.
+    Value_and_type create_simd_builtin_call_expression_value(
+        Call_expression const& expression,
+        Statement const& statement,
+        Simd_builtin_call const& simd_builtin_call,
+        Expression_parameters const& parameters
+    )
+    {
+        llvm::LLVMContext& llvm_context = parameters.llvm_context;
+        llvm::IRBuilder<>& llvm_builder = parameters.llvm_builder;
+        llvm::DataLayout const& llvm_data_layout = parameters.llvm_data_layout;
+        std::string_view const name = simd_builtin_call.name;
+
+        std::pmr::vector<Value_and_type> arguments{ parameters.temporaries_allocator };
+        std::pmr::vector<std::optional<Type_reference>> argument_types{ parameters.temporaries_allocator };
+        arguments.reserve(expression.arguments.size());
+        argument_types.reserve(expression.arguments.size());
+        for (Expression_index const argument : expression.arguments)
+        {
+            arguments.push_back(create_expression_value(argument.expression_index, statement, parameters));
+            argument_types.push_back(arguments.back().type.has_value() ? get_underlying_type(parameters.declaration_database, arguments.back().type.value()) : std::nullopt);
+        }
+
+        Simd_builtin_type_arguments type_arguments = simd_builtin_call.type_arguments;
+        if (type_arguments.element_type.has_value())
+            type_arguments.element_type = get_underlying_type(parameters.declaration_database, type_arguments.element_type.value());
+
+        std::expected<Simd_builtin_signature, std::pmr::string> const signature = get_simd_builtin_signature(name, type_arguments, argument_types);
+        if (!signature.has_value())
+            throw Compile_error{ std::string{ signature.error() }, parameters.source_position };
+
+        auto const get_loaded_argument = [&](std::size_t const index) -> llvm::Value*
+        {
+            return load_if_needed(arguments[index], expression.arguments[index].expression_index, statement, parameters).value;
+        };
+
+        // The vector type the call works on: its input or result Simd type.
+        Type_reference const simd_type = [&]() -> Type_reference
+        {
+            for (Type_reference const& type : signature->input_parameter_types)
+            {
+                if (is_simd_type_reference(type))
+                    return type;
+                if (is_simd_mask_type_reference(type))
+                    return create_simd_type_reference_for(type);
+            }
+            if (is_simd_mask_type_reference(signature->output_parameter_types.front()))
+                return create_simd_type_reference_for(signature->output_parameter_types.front());
+            return signature->output_parameter_types.front();
+        }();
+
+        Type_reference const& element_type = get_simd_element_type(simd_type).value();
+        bool const is_float = is_floating_point(element_type);
+        bool const is_signed = is_signed_integer(element_type);
+
+        llvm::FixedVectorType* const vector_llvm_type = llvm::cast<llvm::FixedVectorType>(type_reference_to_llvm_type(llvm_context, llvm_data_layout, simd_type, parameters.type_database));
+        llvm::Type* const element_llvm_type = vector_llvm_type->getElementType();
+        std::uint64_t const lane_count = vector_llvm_type->getNumElements();
+        llvm::Align const element_alignment = llvm_data_layout.getABITypeAlign(element_llvm_type);
+        llvm::Align const vector_alignment = llvm_data_layout.getABITypeAlign(vector_llvm_type);
+
+        auto const create_result = [&](llvm::Value* const value) -> Value_and_type
+        {
+            return Value_and_type
+            {
+                .name = "",
+                .value = value,
+                .type = signature->output_parameter_types.empty() ? std::nullopt : std::optional<Type_reference>{ signature->output_parameter_types.front() },
+            };
+        };
+
+        std::string const error_message_suffix = std::format("in '{}.{}'!", parameters.core_module.name, parameters.function_declaration.has_value() && *parameters.function_declaration ? (*parameters.function_declaration)->name : "?");
+
+        // Data pointer and length of the Array_slice (or Constant_array) argument.
+        auto const get_slice_data_and_length = [&](std::size_t const index) -> std::pair<llvm::Value*, llvm::Value*>
+        {
+            std::optional<Type_reference> const& type = argument_types[index];
+            if (type.has_value() && std::holds_alternative<Constant_array_type>(type->data))
+            {
+                Value_and_type const& array_value = arguments[index];
+                llvm::Value* array_pointer = array_value.value;
+                if (!array_pointer->getType()->isPointerTy())
+                {
+                    llvm::AllocaInst* const temporary = create_alloca_instruction(llvm_builder, llvm_data_layout, *parameters.llvm_parent_function, array_pointer->getType(), "array_value");
+                    create_store_instruction(llvm_builder, llvm_data_layout, array_pointer, temporary);
+                    array_pointer = temporary;
+                }
+                return { array_pointer, llvm_builder.getInt64(std::get<Constant_array_type>(type->data).size) };
+            }
+
+            llvm::Value* const slice = get_loaded_argument(index);
+            return { llvm_builder.CreateExtractValue(slice, { 0 }), llvm_builder.CreateExtractValue(slice, { 1 }) };
+        };
+
+        // Checks that lanes 0 to last_lane at offset are inside the slice, and returns the address of lane 0.
+        auto const create_lane_pointer = [&](std::size_t const slice_index, llvm::Value* const offset, llvm::Value* const last_lane, llvm::Value* const is_any_lane_accessed, std::string_view const operation) -> llvm::Value*
+        {
+            auto const [data, length] = get_slice_data_and_length(slice_index);
+            llvm::Value* const offset_i64 = llvm_builder.CreateIntCast(offset, llvm_builder.getInt64Ty(), false);
+
+            if (parameters.enable_bounds_checks)
+            {
+                // last_lane < length - offset, written so that a large offset cannot wrap around.
+                llvm::Value* const is_offset_in_range = llvm_builder.CreateICmpULE(offset_i64, length);
+                llvm::Value* const available_lanes = llvm_builder.CreateSelect(is_offset_in_range, llvm_builder.CreateSub(length, offset_i64), llvm_builder.getInt64(0));
+                llvm::Value* index = last_lane;
+                llvm::Value* size = available_lanes;
+                // A masked access with no active lane touches no memory.
+                if (is_any_lane_accessed != nullptr)
+                {
+                    index = llvm_builder.CreateSelect(is_any_lane_accessed, index, llvm_builder.getInt64(0));
+                    size = llvm_builder.CreateSelect(is_any_lane_accessed, size, llvm_builder.getInt64(1));
+                }
+                create_bounds_check_instructions(index, size, std::format("Out-of-bounds {} {}", operation, error_message_suffix), parameters);
+            }
+
+            return llvm_builder.CreateGEP(element_llvm_type, data, { offset_i64 }, "simd_pointer");
+        };
+
+        // The index of the last active lane of a mask, and whether any lane is active. Only the
+        // bounds check needs them.
+        auto const get_last_active_lane = [&](llvm::Value* const mask) -> std::pair<llvm::Value*, llvm::Value*>
+        {
+            if (!parameters.enable_bounds_checks)
+                return { nullptr, nullptr };
+
+            llvm::Type* const bits_type = llvm::IntegerType::get(llvm_context, static_cast<unsigned int>(lane_count));
+            llvm::Value* const bits = llvm_builder.CreateBitCast(mask, bits_type);
+            llvm::Value* const is_any_active = llvm_builder.CreateICmpNE(bits, llvm::ConstantInt::get(bits_type, 0));
+            // Lane i is bit i, so the last active lane is the most significant set bit.
+            llvm::Value* const leading_zeros = llvm_builder.CreateBinaryIntrinsic(llvm::Intrinsic::ctlz, bits, llvm_builder.getFalse());
+            llvm::Value* const last_lane = llvm_builder.CreateSub(llvm_builder.getInt64(lane_count - 1), llvm_builder.CreateZExtOrTrunc(leading_zeros, llvm_builder.getInt64Ty()));
+            return { last_lane, is_any_active };
+        };
+
+        llvm::Value* const last_lane = llvm_builder.getInt64(lane_count - 1);
+
+        if (name == "simd_splat")
+        {
+            return create_result(llvm_builder.CreateVectorSplat(static_cast<unsigned int>(lane_count), get_loaded_argument(0)));
+        }
+        else if (name == "simd_load" || name == "simd_load_aligned")
+        {
+            llvm::Value* const pointer = create_lane_pointer(0, get_loaded_argument(1), last_lane, nullptr, "Simd load");
+            llvm::Align const alignment = name == "simd_load_aligned" ? vector_alignment : element_alignment;
+            return create_result(llvm_builder.CreateAlignedLoad(vector_llvm_type, pointer, alignment, "simd_load"));
+        }
+        else if (name == "simd_load_masked")
+        {
+            llvm::Value* const mask = get_loaded_argument(2);
+            auto const [last_active_lane, is_any_active] = get_last_active_lane(mask);
+            llvm::Value* const pointer = create_lane_pointer(0, get_loaded_argument(1), last_active_lane, is_any_active, "Simd masked load");
+            return create_result(llvm_builder.CreateMaskedLoad(vector_llvm_type, pointer, element_alignment, mask, get_loaded_argument(3), "simd_masked_load"));
+        }
+        else if (name == "simd_store" || name == "simd_store_aligned")
+        {
+            llvm::Value* const value = get_loaded_argument(2);
+            llvm::Value* const pointer = create_lane_pointer(0, get_loaded_argument(1), last_lane, nullptr, "Simd store");
+            llvm::Align const alignment = name == "simd_store_aligned" ? vector_alignment : element_alignment;
+            llvm_builder.CreateAlignedStore(value, pointer, alignment);
+            return create_result(nullptr);
+        }
+        else if (name == "simd_store_masked")
+        {
+            llvm::Value* const value = get_loaded_argument(2);
+            llvm::Value* const mask = get_loaded_argument(3);
+            auto const [last_active_lane, is_any_active] = get_last_active_lane(mask);
+            llvm::Value* const pointer = create_lane_pointer(0, get_loaded_argument(1), last_active_lane, is_any_active, "Simd masked store");
+            llvm_builder.CreateMaskedStore(value, pointer, element_alignment, mask);
+            return create_result(nullptr);
+        }
+        else if (name == "simd_select")
+        {
+            return create_result(llvm_builder.CreateSelect(get_loaded_argument(0), get_loaded_argument(1), get_loaded_argument(2), "simd_select"));
+        }
+        else if (name == "simd_any" || name == "simd_all")
+        {
+            llvm::Value* const mask = get_loaded_argument(0);
+            llvm::Value* const result = name == "simd_any" ? llvm_builder.CreateOrReduce(mask) : llvm_builder.CreateAndReduce(mask);
+            return create_bool_result(llvm_context, llvm_builder, result);
+        }
+        else if (name == "simd_mask_first_n")
+        {
+            llvm::Value* const count = llvm_builder.CreateIntCast(get_loaded_argument(0), llvm_builder.getInt64Ty(), false);
+            llvm::Type* const mask_llvm_type = llvm::FixedVectorType::get(llvm_builder.getInt1Ty(), static_cast<unsigned int>(lane_count));
+            return create_result(llvm_builder.CreateIntrinsic(llvm::Intrinsic::get_active_lane_mask, { mask_llvm_type, llvm_builder.getInt64Ty() }, { llvm_builder.getInt64(0), count }, nullptr, "simd_mask"));
+        }
+        else if (name == "simd_reduce_add")
+        {
+            llvm::Value* const value = get_loaded_argument(0);
+            if (is_float)
+            {
+                // Lanes are added in any order, which lets the target use a tree of vector additions.
+                llvm::Value* const result = llvm_builder.CreateFAddReduce(llvm::ConstantFP::getNegativeZero(element_llvm_type), value);
+                llvm::cast<llvm::Instruction>(result)->setHasAllowReassoc(true);
+                return create_result(result);
+            }
+            return create_result(llvm_builder.CreateAddReduce(value));
+        }
+        else if (name == "simd_reduce_min" || name == "simd_reduce_max")
+        {
+            llvm::Value* const value = get_loaded_argument(0);
+            bool const is_min = name == "simd_reduce_min";
+            if (is_float)
+                return create_result(is_min ? llvm_builder.CreateFPMinReduce(value) : llvm_builder.CreateFPMaxReduce(value));
+            return create_result(is_min ? llvm_builder.CreateIntMinReduce(value, is_signed) : llvm_builder.CreateIntMaxReduce(value, is_signed));
+        }
+        else if (name == "simd_min" || name == "simd_max")
+        {
+            llvm::Value* const first = get_loaded_argument(0);
+            llvm::Value* const second = get_loaded_argument(1);
+            bool const is_min = name == "simd_min";
+            if (is_float)
+                return create_result(is_min ? llvm_builder.CreateMinNum(first, second) : llvm_builder.CreateMaxNum(first, second));
+
+            llvm::Intrinsic::ID const intrinsic =
+                is_min ? (is_signed ? llvm::Intrinsic::smin : llvm::Intrinsic::umin) :
+                (is_signed ? llvm::Intrinsic::smax : llvm::Intrinsic::umax);
+            return create_result(llvm_builder.CreateBinaryIntrinsic(intrinsic, first, second));
+        }
+        else if (name == "simd_abs")
+        {
+            llvm::Value* const value = get_loaded_argument(0);
+            if (is_float)
+                return create_result(llvm_builder.CreateUnaryIntrinsic(llvm::Intrinsic::fabs, value));
+            if (!is_signed)
+                return create_result(value);
+            return create_result(llvm_builder.CreateBinaryIntrinsic(llvm::Intrinsic::abs, value, llvm_builder.getFalse()));
+        }
+        else if (name == "simd_sqrt")
+        {
+            return create_result(llvm_builder.CreateUnaryIntrinsic(llvm::Intrinsic::sqrt, get_loaded_argument(0)));
+        }
+        else if (name == "simd_fma")
+        {
+            return create_result(llvm_builder.CreateIntrinsic(llvm::Intrinsic::fma, { vector_llvm_type }, { get_loaded_argument(0), get_loaded_argument(1), get_loaded_argument(2) }));
+        }
+
+        throw Compile_error{ std::format("Simd builtin '{}' is not implemented!", name), parameters.source_position };
+    }
+
     Value_and_type create_call_expression_value(
         Call_expression const& expression,
         Statement const& statement,
@@ -4904,6 +5311,9 @@ namespace iris::compiler
                 )
             };
         }
+
+        if (std::optional<Simd_builtin_call> const simd_builtin_call = find_simd_builtin_call(statement, expression))
+            return create_simd_builtin_call_expression_value(expression, statement, simd_builtin_call.value(), parameters);
 
         {
             std::optional<Value_and_type> const value = create_builtin_call_expression_value(expression, statement, parameters);
@@ -6906,6 +7316,25 @@ namespace iris::compiler
             );
         }
 
+        if (is_simd_type_reference(type_reference) || is_simd_mask_type_reference(type_reference))
+        {
+            if (parameters.llvm_parent_function == nullptr)
+                throw Compile_error{ "Simd instantiate expression is not supported as a global constant!", parameters.source_position };
+
+            // `{}` sets every lane to zero (false for masks).
+            llvm::Type* const llvm_type = type_reference_to_llvm_type(parameters.llvm_context, parameters.llvm_data_layout, type_reference, parameters.type_database);
+            llvm::AllocaInst* const alloca = create_alloca_instruction(parameters.llvm_builder, parameters.llvm_data_layout, *parameters.llvm_parent_function, llvm_type);
+            if (expression.type != Instantiate_expression_type::Uninitialized)
+                create_store_instruction(parameters.llvm_builder, parameters.llvm_data_layout, llvm::Constant::getNullValue(llvm_type), alloca);
+
+            return Value_and_type
+            {
+                .name = "",
+                .value = alloca,
+                .type = parameters.expression_type
+            };
+        }
+
         {
             std::optional<iris::Struct_declaration> const struct_declaration = iris::try_get_builtin_struct_declaration(type_reference);
 
@@ -7436,6 +7865,34 @@ namespace iris::compiler
         Unary_operation const operation = expression.operation;
 
         Type_reference const& type = value_expression.type.value();
+
+        if (std::optional<Type_reference> const simd_type = get_underlying_simd_type(parameters.declaration_database, type))
+        {
+            bool const is_lane_operation =
+                operation == Unary_operation::Not ||
+                operation == Unary_operation::Bitwise_not ||
+                operation == Unary_operation::Minus;
+
+            if (is_lane_operation)
+            {
+                llvm::Value* const loaded_value = load_if_needed(value_expression, expression.expression.expression_index, statement, parameters).value;
+
+                std::optional<Type_reference> const element_type = get_simd_element_type(simd_type.value());
+                std::optional<Type_reference> const underlying_element_type = element_type.has_value() ? get_underlying_type(parameters.declaration_database, element_type.value()) : std::nullopt;
+                bool const is_float = is_simd_type_reference(simd_type.value()) && underlying_element_type.has_value() && is_floating_point(underlying_element_type.value());
+
+                llvm::Value* const result =
+                    operation == Unary_operation::Minus ? (is_float ? llvm_builder.CreateFNeg(loaded_value) : llvm_builder.CreateNeg(loaded_value)) :
+                    llvm_builder.CreateNot(loaded_value);
+
+                return Value_and_type
+                {
+                    .name = "",
+                    .value = result,
+                    .type = type
+                };
+            }
+        }
 
         switch (operation)
         {

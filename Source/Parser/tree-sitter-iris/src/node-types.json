@@ -2463,6 +2463,59 @@
     }
   },
   {
+    "type": "Simd_lane_count",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": false,
+      "required": true,
+      "types": [
+        {
+          "type": "Number",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
+    "type": "Simd_mask_type",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": true,
+      "required": true,
+      "types": [
+        {
+          "type": "Simd_lane_count",
+          "named": true
+        },
+        {
+          "type": "Type",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
+    "type": "Simd_type",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": true,
+      "required": true,
+      "types": [
+        {
+          "type": "Simd_lane_count",
+          "named": true
+        },
+        {
+          "type": "Type",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
     "type": "Soa_array_length",
     "named": true,
     "fields": {},
@@ -2730,6 +2783,14 @@
         },
         {
           "type": "Pointer_type",
+          "named": true
+        },
+        {
+          "type": "Simd_mask_type",
+          "named": true
+        },
+        {
+          "type": "Simd_type",
           "named": true
         },
         {
@@ -3166,6 +3227,14 @@
   {
     "type": "Reflection_identifier",
     "named": true
+  },
+  {
+    "type": "Simd",
+    "named": false
+  },
+  {
+    "type": "Simd_mask",
+    "named": false
   },
   {
     "type": "Soa_array",

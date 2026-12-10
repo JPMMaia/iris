@@ -1090,6 +1090,69 @@ namespace iris::compiler
         return array_slice_type;
     }
 
+    std::uint64_t resolve_simd_lane_count(
+        llvm::Type const& llvm_element_type,
+        std::optional<std::uint64_t> const lane_count,
+        Simd_target_info const& simd_target_info
+    )
+    {
+        if (lane_count.has_value())
+            return lane_count.value();
+
+        std::uint64_t const element_bits = llvm_element_type.getScalarSizeInBits();
+        if (element_bits == 0)
+            return 1;
+
+        return std::max<std::uint64_t>(simd_target_info.preferred_vector_bits / element_bits, 1);
+    }
+
+    llvm::FixedVectorType* create_simd_llvm_type(
+        llvm::Type& llvm_element_type,
+        std::optional<std::uint64_t> const lane_count,
+        bool const is_mask,
+        Simd_target_info const& simd_target_info
+    )
+    {
+        std::uint64_t const resolved_lane_count = resolve_simd_lane_count(llvm_element_type, lane_count, simd_target_info);
+        llvm::Type* const llvm_lane_type = is_mask ? llvm::Type::getInt1Ty(llvm_element_type.getContext()) : &llvm_element_type;
+        return llvm::FixedVectorType::get(llvm_lane_type, static_cast<unsigned int>(resolved_lane_count));
+    }
+
+    llvm::DIType* simd_type_to_llvm_debug_type(
+        llvm::DIBuilder& llvm_debug_builder,
+        llvm::DIScope& llvm_debug_scope,
+        llvm::DataLayout const& llvm_data_layout,
+        iris::Module const& core_module,
+        Type_reference const& type,
+        Debug_type_database const& debug_type_database
+    )
+    {
+        std::optional<Type_reference> const element_type = get_simd_element_type(type);
+        bool const is_mask = is_simd_mask_type_reference(type);
+
+        llvm::DIType* const element_debug_type =
+            is_mask ? llvm_debug_builder.createBasicType("Bool", 8, llvm::dwarf::DW_ATE_boolean) :
+            element_type.has_value() ? type_reference_to_llvm_debug_type(llvm_debug_builder, llvm_debug_scope, llvm_data_layout, core_module, element_type.value(), debug_type_database) :
+            llvm_debug_builder.createUnspecifiedParameter();
+
+        std::uint64_t const element_bits = element_debug_type != nullptr ? element_debug_type->getSizeInBits() : 0;
+        std::optional<std::uint64_t> const lane_count = get_simd_lane_count(type);
+        std::uint64_t const resolved_lane_count =
+            lane_count.has_value() ? lane_count.value() :
+            element_bits > 0 ? std::max<std::uint64_t>(debug_type_database.simd_target_info.preferred_vector_bits / element_bits, 1) :
+            1;
+
+        llvm::Metadata* const subscript = llvm_debug_builder.getOrCreateSubrange(0, static_cast<std::int64_t>(resolved_lane_count));
+        std::uint64_t const size_in_bits = is_mask ? resolved_lane_count : resolved_lane_count * element_bits;
+
+        return llvm_debug_builder.createVectorType(
+            size_in_bits,
+            0,
+            element_debug_type,
+            llvm_debug_builder.getOrCreateArray({ subscript })
+        );
+    }
+
     llvm::DIType* constant_array_type_to_llvm_debug_type(
         llvm::DIBuilder& llvm_debug_builder,
         llvm::DIScope& llvm_debug_scope,
@@ -1685,6 +1748,15 @@ namespace iris::compiler
             llvm::ArrayType* const llvm_array_type = llvm::ArrayType::get(llvm_element_type, data.size);
             return llvm_array_type;
         }
+        else if (std::holds_alternative<Simd_type>(type_reference.data) || std::holds_alternative<Simd_mask_type>(type_reference.data))
+        {
+            std::optional<Type_reference> const element_type = get_simd_element_type(type_reference);
+            if (!element_type.has_value())
+                throw std::runtime_error{ std::format("Simd type without element type.{}", format_source_location(type_reference.source_range)) };
+
+            llvm::Type* const llvm_element_type = type_reference_to_llvm_type(llvm_context, llvm_data_layout, element_type.value(), type_database);
+            return create_simd_llvm_type(*llvm_element_type, get_simd_lane_count(type_reference), is_simd_mask_type_reference(type_reference), type_database.simd_target_info);
+        }
         else if (std::holds_alternative<Soa_array_type>(type_reference.data))
         {
             return create_soa_array_llvm_type(llvm_context);
@@ -1763,7 +1835,8 @@ namespace iris::compiler
         llvm::DataLayout const& llvm_data_layout,
         Type_reference const& type_reference,
         Declaration_database const& declaration_database,
-        Clang_context const& clang_context
+        Clang_context const& clang_context,
+        Simd_target_info const& simd_target_info
     )
     {
         if (std::holds_alternative<Array_slice_type>(type_reference.data))
@@ -1782,7 +1855,7 @@ namespace iris::compiler
             llvm::Type* const bool_llvm_type = llvm::Type::getInt8Ty(llvm_context);
 
             llvm::Type* const value_llvm_type = !data.value_type.empty()
-                ? type_reference_to_llvm_type_on_demand(llvm_context, llvm_data_layout, data.value_type[0], declaration_database, clang_context)
+                ? type_reference_to_llvm_type_on_demand(llvm_context, llvm_data_layout, data.value_type[0], declaration_database, clang_context, simd_target_info)
                 : bool_llvm_type;
 
             return llvm::StructType::create({ value_llvm_type, bool_llvm_type }, "__hl_optional");
@@ -1790,7 +1863,7 @@ namespace iris::compiler
         else if (std::holds_alternative<Fixed_capacity_array_type>(type_reference.data))
         {
             Fixed_capacity_array_type const& data = std::get<Fixed_capacity_array_type>(type_reference.data);
-            llvm::Type* const llvm_element_type = type_reference_to_llvm_type_on_demand(llvm_context, llvm_data_layout, data.value_type, declaration_database, clang_context);
+            llvm::Type* const llvm_element_type = type_reference_to_llvm_type_on_demand(llvm_context, llvm_data_layout, data.value_type, declaration_database, clang_context, simd_target_info);
             llvm::Type* const uint64_type = llvm::Type::getInt64Ty(llvm_context);
             return llvm::StructType::create({ llvm::ArrayType::get(llvm_element_type, data.capacity), uint64_type }, "__hl_fixed_capacity_array");
         }
@@ -1801,8 +1874,17 @@ namespace iris::compiler
         else if (std::holds_alternative<Constant_array_type>(type_reference.data))
         {
             Constant_array_type const& data = std::get<Constant_array_type>(type_reference.data);
-            llvm::Type* const llvm_element_type = type_reference_to_llvm_type_on_demand(llvm_context, llvm_data_layout, data.value_type, declaration_database, clang_context);
+            llvm::Type* const llvm_element_type = type_reference_to_llvm_type_on_demand(llvm_context, llvm_data_layout, data.value_type, declaration_database, clang_context, simd_target_info);
             return llvm::ArrayType::get(llvm_element_type, data.size);
+        }
+        else if (std::holds_alternative<Simd_type>(type_reference.data) || std::holds_alternative<Simd_mask_type>(type_reference.data))
+        {
+            std::optional<Type_reference> const element_type = get_simd_element_type(type_reference);
+            if (!element_type.has_value())
+                throw std::runtime_error{ std::format("Simd type without element type.{}", format_source_location(type_reference.source_range)) };
+
+            llvm::Type* const llvm_element_type = type_reference_to_llvm_type_on_demand(llvm_context, llvm_data_layout, element_type.value(), declaration_database, clang_context, simd_target_info);
+            return create_simd_llvm_type(*llvm_element_type, get_simd_lane_count(type_reference), is_simd_mask_type_reference(type_reference), simd_target_info);
         }
         else if (std::holds_alternative<Soa_array_type>(type_reference.data))
         {
@@ -1878,13 +1960,14 @@ namespace iris::compiler
         llvm::DataLayout const& llvm_data_layout,
         std::span<Type_reference const> const type_reference,
         Declaration_database const& declaration_database,
-        Clang_context const& clang_context
+        Clang_context const& clang_context,
+        Simd_target_info const& simd_target_info
     )
     {
         if (type_reference.empty())
             return llvm::Type::getVoidTy(llvm_context);
 
-        return type_reference_to_llvm_type_on_demand(llvm_context, llvm_data_layout, type_reference[0], declaration_database, clang_context);
+        return type_reference_to_llvm_type_on_demand(llvm_context, llvm_data_layout, type_reference[0], declaration_database, clang_context, simd_target_info);
     }
 
     std::pmr::vector<llvm::Type*> type_references_to_llvm_types(
@@ -1941,6 +2024,10 @@ namespace iris::compiler
         {
             Constant_array_type const& data = std::get<Constant_array_type>(type_reference.data);
             return constant_array_type_to_llvm_debug_type(llvm_debug_builder, llvm_debug_scope, llvm_data_layout, core_module, data, debug_type_database);
+        }
+        else if (std::holds_alternative<Simd_type>(type_reference.data) || std::holds_alternative<Simd_mask_type>(type_reference.data))
+        {
+            return simd_type_to_llvm_debug_type(llvm_debug_builder, llvm_debug_scope, llvm_data_layout, core_module, type_reference, debug_type_database);
         }
         else if (std::holds_alternative<Soa_array_type>(type_reference.data))
         {

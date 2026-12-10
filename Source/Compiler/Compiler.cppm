@@ -43,7 +43,8 @@ namespace iris::compiler
             llvm::DataLayout data_layout,
             std::unique_ptr<llvm::LLVMContext> context,
             Optimization_managers optimization_managers,
-            std::unique_ptr<Clang_data, void(*)(Clang_data*)> clang_data
+            std::unique_ptr<Clang_data, void(*)(Clang_data*)> clang_data,
+            Simd_target_info simd_target_info
         );
         LLVM_data(LLVM_data&&) = default;
         LLVM_data& operator=(LLVM_data&&) = default;
@@ -58,6 +59,7 @@ namespace iris::compiler
         std::unique_ptr<llvm::LLVMContext> context;
         Optimization_managers optimization_managers;
         std::unique_ptr<Clang_data, void(*)(Clang_data*)> clang_data;
+        Simd_target_info simd_target_info;
     };
 
     export struct LLVM_module_data
@@ -69,6 +71,11 @@ namespace iris::compiler
     export struct Compilation_options
     {
         std::optional<std::string_view> target_triple;
+        // LLVM CPU name, such as "x86-64-v3" or "znver4". "native" means the CPU of the machine
+        // running the compiler. When unset, the target's generic CPU is used.
+        std::optional<std::string_view> target_cpu;
+        // Comma separated LLVM feature list added on top of the CPU, such as "+avx2,+fma".
+        std::optional<std::string_view> target_features;
         bool is_optimized = false;
         bool debug = true;
         bool output_debug_code_view = false;

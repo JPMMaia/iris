@@ -191,6 +191,20 @@ namespace iris::compiler
                 return output;
             }
 
+            if (std::holds_alternative<Simd_type>(type_reference.data) || std::holds_alternative<Simd_mask_type>(type_reference.data))
+            {
+                std::optional<Type_reference> const element_type = get_simd_element_type(type_reference);
+                std::pmr::string element_type_name = element_type.has_value() ?
+                    format_debug_type_name_internal(core_module, element_type.value(), debug_type_database, output_allocator, temporaries_allocator) :
+                    std::pmr::string{ "Void", output_allocator };
+
+                std::string_view const name = is_simd_mask_type_reference(type_reference) ? "Simd_mask" : "Simd";
+                std::optional<std::uint64_t> const lane_count = get_simd_lane_count(type_reference);
+                if (lane_count.has_value())
+                    return std::pmr::string{ std::format("{}<{},{}>", name, element_type_name, lane_count.value()), output_allocator };
+                return std::pmr::string{ std::format("{}<{}>", name, element_type_name), output_allocator };
+            }
+
             if (std::holds_alternative<Fixed_capacity_array_type>(type_reference.data))
             {
                 Fixed_capacity_array_type const& value = std::get<Fixed_capacity_array_type>(type_reference.data);

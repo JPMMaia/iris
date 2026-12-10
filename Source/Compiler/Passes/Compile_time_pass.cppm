@@ -27,6 +27,7 @@ namespace iris::compiler
         std::pmr::polymorphic_allocator<> const& temporaries_allocator;
         llvm::LLVMContext& llvm_context;
         llvm::DataLayout const& llvm_data_layout;
+        Simd_target_info simd_target_info;
         iris::Declaration_database const& declaration_database;
         iris::compiler::Clang_context const& clang_context;
         bool is_test_mode;

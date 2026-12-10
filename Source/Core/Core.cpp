@@ -654,11 +654,37 @@ namespace iris
         return name == "Type_kind";
     }
 
+    bool is_simd_builtin_function_name(
+        std::string_view const name
+    )
+    {
+        return name == "simd_splat" ||
+               name == "simd_load" ||
+               name == "simd_load_aligned" ||
+               name == "simd_load_masked" ||
+               name == "simd_store" ||
+               name == "simd_store_aligned" ||
+               name == "simd_store_masked" ||
+               name == "simd_select" ||
+               name == "simd_any" ||
+               name == "simd_all" ||
+               name == "simd_mask_first_n" ||
+               name == "simd_reduce_add" ||
+               name == "simd_reduce_min" ||
+               name == "simd_reduce_max" ||
+               name == "simd_min" ||
+               name == "simd_max" ||
+               name == "simd_abs" ||
+               name == "simd_sqrt" ||
+               name == "simd_fma";
+    }
+
     bool is_builtin_function_name(
         std::string_view const name
     )
     {
-        return name == "check" ||
+        return is_simd_builtin_function_name(name) ||
+               name == "check" ||
                name == "create_array_slice_from_pointer" ||
                name == "create_optional" ||
                name == "create_stack_array_uninitialized" ||

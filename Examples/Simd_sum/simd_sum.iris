@@ -1,0 +1,76 @@
+module simd_sum;
+
+import c.stdio as stdio;
+
+// Adds the values a whole register at a time. The lane count is whatever the target CPU
+// prefers: 4 Float32 lanes on baseline x86-64, 8 with --target-cpu=x86-64-v3 (AVX2).
+function simd_sum(values: Array_slice::<Float32>) -> (result: Float32)
+{
+    var lanes = @simd_lane_count::<Float32>();
+    mutable accumulator = simd_splat(0.0f32);
+    mutable index = 0u64;
+    while index + lanes <= values.length
+    {
+        accumulator += simd_load(values, index);
+        index += lanes;
+    }
+
+    // The tail is shorter than a register: load only its lanes and add zero for the rest.
+    var tail = simd_mask_first_n::<Float32>(values.length - index);
+    accumulator += simd_load_masked(values, index, tail, simd_splat(0.0f32));
+    return simd_reduce_add(accumulator);
+}
+
+function scalar_sum(values: Array_slice::<Float32>) -> (result: Float32)
+{
+    mutable total = 0.0f32;
+    mutable index = 0u64;
+    while index < values.length
+    {
+        total += values[index];
+        index += 1u64;
+    }
+    return total;
+}
+
+// Clamps every value to [low, high] with an explicit width of 4 lanes, writing the result back.
+function simd_clamp(values: Array_slice::<mutable Float32>, low: Float32, high: Float32) -> ()
+{
+    mutable index = 0u64;
+    while index + 4u64 <= values.length
+    {
+        var value = simd_load::<Float32, 4>(values, index);
+        simd_store(values, index, simd_min(simd_max(value, simd_splat::<Float32, 4>(low)), simd_splat::<Float32, 4>(high)));
+        index += 4u64;
+    }
+}
+
+@unique_name("main")
+export function main() -> (result: Int32)
+{
+    // 1003 is not a multiple of any lane count, so the masked tail always runs. Small whole
+    // numbers keep every partial sum exact, so both orders of addition agree.
+    mutable values: Constant_array::<Float32, 1003> = zero_initialized {};
+    mutable index = 0u64;
+    while index < 1003u64
+    {
+        values[index] = (index % 7u64) as Float32;
+        index += 1u64;
+    }
+
+    var lanes = @simd_lane_count::<Float32>();
+    var simd_total = simd_sum(values);
+    var scalar_total = scalar_sum(values);
+    stdio.printf("lanes: %d, simd sum: %d, scalar sum: %d\n"c, lanes as Int32, simd_total as Int32, scalar_total as Int32);
+
+    simd_clamp(values, 1.0f32, 5.0f32);
+    var clamped_total = scalar_sum(values);
+    stdio.printf("clamped sum: %d\n"c, clamped_total as Int32);
+
+    if simd_total != scalar_total
+    {
+        stdio.puts("FAILED: simd and scalar sums differ"c);
+        return 1;
+    }
+    return 0;
+}

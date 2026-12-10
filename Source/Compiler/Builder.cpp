@@ -204,6 +204,8 @@ namespace iris::compiler
         add_key_token(codegen_key_builder, parse_identity);
         add_key_token(codegen_key_builder, std::string_view{builder.target.operating_system});
         add_key_token(codegen_key_builder, compilation_options.target_triple.value_or("<default>"));
+        add_key_token(codegen_key_builder, compilation_options.target_cpu.value_or("<default>"));
+        add_key_token(codegen_key_builder, compilation_options.target_features.value_or("<default>"));
         add_key_token(codegen_key_builder, compilation_options.is_optimized);
         add_key_token(codegen_key_builder, compilation_options.debug);
         add_key_token(codegen_key_builder, compilation_options.output_debug_code_view);
@@ -256,6 +258,8 @@ namespace iris::compiler
             json["operating_system"] = builder.target.operating_system;
             json["target_triple"] = compilation_options.target_triple.has_value() ? std::string{compilation_options.target_triple.value()} : std::string{"<default>"};
             json["compilation_options"] = {
+                {"target_cpu", std::string{compilation_options.target_cpu.value_or("<default>")}},
+                {"target_features", std::string{compilation_options.target_features.value_or("<default>")}},
                 {"is_optimized", compilation_options.is_optimized},
                 {"debug", compilation_options.debug},
                 {"output_debug_code_view", compilation_options.output_debug_code_view},
@@ -3153,10 +3157,12 @@ namespace iris::compiler
             *llvm_data.clang_data,
             "Iris_clang_module",
             core_modules,
-            declaration_database
+            declaration_database,
+            llvm_data.simd_target_info
         );
 
         iris::compiler::Type_database type_database = iris::compiler::create_type_database(*llvm_data.context);
+        type_database.simd_target_info = llvm_data.simd_target_info;
         iris::compiler::add_module_types(type_database, *llvm_data.context, llvm_data.data_layout, *clang_module_data, *core_module);
 
         std::optional<iris::Struct_layout> const struct_layout = iris::compiler::calculate_struct_layout(llvm_data.data_layout, type_database, core_module->name, struct_name);

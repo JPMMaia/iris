@@ -519,6 +519,38 @@ namespace iris::json
     }
 
     EXPORT template <>
+    JSON to_json(Simd_type const& value)
+    {
+        JSON data;
+        data["element_type"] = to_json(value.element_type);
+        if (value.lane_count.has_value()) data["lane_count"] = to_json(value.lane_count);
+        return data;
+    }
+
+    EXPORT template <>
+    void from_json(JSON const& data, Simd_type& value)
+    {
+        if (data.contains("element_type")) from_json(data.at("element_type"), value.element_type);
+        if (data.contains("lane_count")) from_json(data.at("lane_count"), value.lane_count);
+    }
+
+    EXPORT template <>
+    JSON to_json(Simd_mask_type const& value)
+    {
+        JSON data;
+        data["element_type"] = to_json(value.element_type);
+        if (value.lane_count.has_value()) data["lane_count"] = to_json(value.lane_count);
+        return data;
+    }
+
+    EXPORT template <>
+    void from_json(JSON const& data, Simd_mask_type& value)
+    {
+        if (data.contains("element_type")) from_json(data.at("element_type"), value.element_type);
+        if (data.contains("lane_count")) from_json(data.at("lane_count"), value.lane_count);
+    }
+
+    EXPORT template <>
     JSON to_json(Soa_array_type const& value)
     {
         JSON data;

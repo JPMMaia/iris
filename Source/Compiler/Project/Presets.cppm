@@ -15,6 +15,8 @@ namespace iris::compiler
         std::pmr::vector<std::filesystem::path> header_search_paths;
         std::optional<Contract_options> function_contract_options;
         std::optional<bool> output_llvm_ir;
+        std::optional<std::string> target_cpu;
+        std::optional<std::string> target_features;
         Environment_variables environment_variables;
     };
 

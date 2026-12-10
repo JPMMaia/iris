@@ -50,6 +50,110 @@ namespace iris::compiler
         };
     }
 
+    std::optional<Simd_builtin_call> find_simd_builtin_call(
+        iris::Statement const& statement,
+        iris::Call_expression const& expression
+    )
+    {
+        iris::Expression const& callable_expression = statement.expressions[expression.expression.expression_index];
+
+        if (std::holds_alternative<iris::Variable_expression>(callable_expression.data))
+        {
+            iris::Variable_expression const& variable_expression = std::get<iris::Variable_expression>(callable_expression.data);
+            if (!is_simd_builtin_function_name(variable_expression.name))
+                return std::nullopt;
+
+            return Simd_builtin_call
+            {
+                .name = variable_expression.name,
+                .type_arguments = {},
+            };
+        }
+
+        if (!std::holds_alternative<iris::Instance_call_expression>(callable_expression.data))
+            return std::nullopt;
+
+        iris::Instance_call_expression const& instance_call_expression = std::get<iris::Instance_call_expression>(callable_expression.data);
+        iris::Expression const& instance_call_left_expression = statement.expressions[instance_call_expression.left_hand_side.expression_index];
+        if (!std::holds_alternative<iris::Variable_expression>(instance_call_left_expression.data))
+            return std::nullopt;
+
+        iris::Variable_expression const& variable_expression = std::get<iris::Variable_expression>(instance_call_left_expression.data);
+        if (!is_simd_builtin_function_name(variable_expression.name))
+            return std::nullopt;
+
+        Simd_builtin_call output
+        {
+            .name = variable_expression.name,
+            .type_arguments = {},
+            .type_argument_count = instance_call_expression.arguments.size(),
+        };
+
+        // simd_load::<T> or simd_load::<T, N>, mirroring Simd::<T> and Simd::<T, N>.
+        if (instance_call_expression.arguments.size() > 2)
+            output.has_invalid_type_arguments = true;
+
+        if (instance_call_expression.arguments.size() >= 1)
+        {
+            iris::Statement const& argument = instance_call_expression.arguments[0];
+            if (!argument.expressions.empty() && std::holds_alternative<iris::Type_expression>(argument.expressions[0].data))
+                output.type_arguments.element_type = std::get<iris::Type_expression>(argument.expressions[0].data).type;
+            else
+                output.has_invalid_type_arguments = true;
+        }
+
+        if (instance_call_expression.arguments.size() >= 2)
+        {
+            iris::Statement const& argument = instance_call_expression.arguments[1];
+            bool is_valid = false;
+            if (!argument.expressions.empty() && std::holds_alternative<iris::Constant_expression>(argument.expressions[0].data))
+            {
+                iris::Constant_expression const& constant_expression = std::get<iris::Constant_expression>(argument.expressions[0].data);
+                std::uint64_t lane_count = 0;
+                std::from_chars_result const result = std::from_chars(constant_expression.data.data(), constant_expression.data.data() + constant_expression.data.size(), lane_count);
+                if (result.ec == std::errc{} && is_integer(constant_expression.type))
+                {
+                    output.type_arguments.lane_count = lane_count;
+                    is_valid = true;
+                }
+            }
+
+            if (!is_valid)
+                output.has_invalid_type_arguments = true;
+        }
+
+        return output;
+    }
+
+    std::expected<Simd_builtin_signature, std::pmr::string> get_simd_builtin_call_signature(
+        std::string_view const module_name,
+        Scope const& scope,
+        iris::Statement const& statement,
+        iris::Call_expression const& expression,
+        Simd_builtin_call const& simd_builtin_call,
+        Declaration_database const& declaration_database
+    )
+    {
+        std::pmr::vector<std::optional<iris::Type_reference>> argument_types;
+        argument_types.reserve(expression.arguments.size());
+
+        for (iris::Expression_index const argument : expression.arguments)
+        {
+            std::optional<iris::Type_reference> const argument_type = get_expression_type(module_name, nullptr, scope, statement, statement.expressions[argument.expression_index], std::nullopt, declaration_database);
+            argument_types.push_back(argument_type.has_value() ? get_underlying_type(declaration_database, argument_type.value()) : std::nullopt);
+        }
+
+        Simd_builtin_type_arguments type_arguments = simd_builtin_call.type_arguments;
+        if (type_arguments.element_type.has_value())
+        {
+            std::optional<iris::Type_reference> underlying_element_type = get_underlying_type(declaration_database, type_arguments.element_type.value());
+            if (underlying_element_type.has_value())
+                type_arguments.element_type = std::move(underlying_element_type);
+        }
+
+        return get_simd_builtin_signature(simd_builtin_call.name, type_arguments, argument_types);
+    }
+
     Analysis_result process_module(
         iris::Module& core_module,
         iris::Declaration_database& declaration_database,
@@ -2272,6 +2376,1791 @@ namespace iris::compiler
         return get_expression_type_info(module_name, nullptr, scope, statement, statement.expressions[range.begin.expression_index], std::nullopt, declaration_database);
     }
 
+    // v[i] reads or writes one lane.
+    static std::optional<Type_info> get_simd_lane_type_info(
+        iris::Type_reference const& simd_type,
+        bool const is_mutable
+    )
+    {
+        std::optional<iris::Type_reference> element_type = get_simd_element_type(simd_type);
+        if (!element_type.has_value())
+            return std::nullopt;
+
+        return Type_info
+        {
+            .type = std::move(element_type.value()),
+            .is_mutable = is_mutable,
+        };
+    }
+
+    static std::optional<Type_info> get_builtin_function_type_info(
+        std::pmr::string const& name
+    )
+    {
+        return Type_info
+        {
+            .type = create_builtin_type_reference(name),
+            .is_mutable = false,
+        };
+    }
+
+    // `type` when its underlying type is a Simd or a Simd_mask.
+    static std::optional<iris::Type_reference> get_simd_or_mask_type(
+        std::optional<iris::Type_reference> const& type,
+        iris::Declaration_database const& declaration_database
+    )
+    {
+        if (!type.has_value())
+            return std::nullopt;
+        std::optional<iris::Type_reference> const underlying_type = get_underlying_type(declaration_database, type.value());
+        if (!underlying_type.has_value() || (!is_simd_type_reference(underlying_type.value()) && !is_simd_mask_type_reference(underlying_type.value())))
+            return std::nullopt;
+        return type;
+    }
+
+    // Lane-wise operations on Simd values, where one side may be a scalar that is broadcast, else the
+    // scalar result. Each operand is typed at most once: typing it again would repeat the whole
+    // subtree for every level of a nested expression.
+    static std::optional<Type_info> get_binary_expression_type_info(
+        std::string_view const module_name,
+        Scope const& scope,
+        iris::Statement const& statement,
+        iris::Binary_expression const& data,
+        iris::Declaration_database const& declaration_database
+    )
+    {
+        bool const is_lane_comparison =
+            iris::is_equality_binary_operation(data.operation) ||
+            iris::is_comparison_binary_operation(data.operation);
+
+        bool const is_boolean_only =
+            data.operation == iris::Binary_operation::Logical_and ||
+            data.operation == iris::Binary_operation::Logical_or ||
+            data.operation == iris::Binary_operation::Has;
+
+        if (is_boolean_only)
+        {
+            return Type_info
+            {
+                .type = create_bool_type_reference(),
+                .is_mutable = false,
+            };
+        }
+
+        std::optional<iris::Type_reference> left_type = get_expression_type(module_name, nullptr, scope, statement, statement.expressions[data.left_hand_side.expression_index], std::nullopt, declaration_database);
+        std::optional<iris::Type_reference> simd_type = get_simd_or_mask_type(left_type, declaration_database);
+        if (!simd_type.has_value())
+        {
+            std::optional<iris::Type_reference> const right_type = get_expression_type(module_name, nullptr, scope, statement, statement.expressions[data.right_hand_side.expression_index], std::nullopt, declaration_database);
+            simd_type = get_simd_or_mask_type(right_type, declaration_database);
+        }
+
+        if (simd_type.has_value())
+        {
+            std::optional<iris::Type_reference> const underlying_simd_type = get_underlying_type(declaration_database, simd_type.value());
+            return Type_info
+            {
+                .type = (is_lane_comparison && is_simd_type_reference(underlying_simd_type.value())) ?
+                    create_simd_mask_type_reference_for(underlying_simd_type.value()) :
+                    simd_type.value(),
+                .is_mutable = false,
+            };
+        }
+
+        if (is_lane_comparison)
+        {
+            return Type_info
+            {
+                .type = create_bool_type_reference(),
+                .is_mutable = false,
+            };
+        }
+
+        if (!left_type.has_value())
+            return std::nullopt;
+
+        return Type_info
+        {
+            .type = std::move(left_type.value()),
+            .is_mutable = false,
+        };
+    }
+
+    static std::optional<Type_info> get_simd_builtin_call_type_info(
+        std::string_view const module_name,
+        Scope const& scope,
+        iris::Statement const& statement,
+        iris::Call_expression const& data,
+        Simd_builtin_call const& simd_builtin_call,
+        iris::Declaration_database const& declaration_database
+    )
+    {
+        std::expected<Simd_builtin_signature, std::pmr::string> const signature = get_simd_builtin_call_signature(module_name, scope, statement, data, simd_builtin_call, declaration_database);
+        if (!signature.has_value() || signature->output_parameter_types.empty())
+            return std::nullopt;
+
+        return Type_info
+        {
+            .type = signature->output_parameter_types.front(),
+            .is_mutable = false,
+        };
+    }
+
+    // `!mask` negates every lane; `!` on anything else is a Bool.
+    static std::optional<Type_info> get_not_expression_type_info(
+        std::string_view const module_name,
+        Scope const& scope,
+        iris::Statement const& statement,
+        iris::Unary_expression const& data,
+        iris::Declaration_database const& declaration_database
+    )
+    {
+        std::optional<iris::Type_reference> const operand_type = get_expression_type(module_name, nullptr, scope, statement, statement.expressions[data.expression.expression_index], std::nullopt, declaration_database);
+        std::optional<iris::Type_reference> const underlying_operand_type = operand_type.has_value() ? get_underlying_type(declaration_database, operand_type.value()) : std::nullopt;
+        if (underlying_operand_type.has_value() && is_simd_mask_type_reference(underlying_operand_type.value()))
+        {
+            return Type_info
+            {
+                .type = operand_type.value(),
+                .is_mutable = false,
+            };
+        }
+
+        return Type_info
+        {
+            .type = create_bool_type_reference(),
+            .is_mutable = false,
+        };
+    }
+
+    static std::optional<Type_info> get_access_expression_type_info(
+        std::string_view const module_name,
+        iris::Function_declaration const* const function_declaration,
+        Scope const& scope,
+        iris::Statement const& statement,
+        iris::Expression const& expression,
+        std::optional<iris::Type_reference> const& expected_expression_type,
+        iris::Declaration_database const& declaration_database
+    )
+    {
+        Access_expression const& data = std::get<iris::Access_expression>(expression.data);
+        
+        std::optional<Type_info> const type_info = get_expression_type_info(module_name, nullptr, scope, statement, statement.expressions[data.expression.expression_index], std::nullopt, declaration_database);
+        std::optional<iris::Type_reference> const type_reference = type_info.has_value() ? std::optional<iris::Type_reference>{type_info->type} : std::optional<iris::Type_reference>{std::nullopt};
+
+        bool const is_import_alias_or_enum_name = !type_reference.has_value();
+        if (is_import_alias_or_enum_name)
+        {
+            iris::Expression const& left_hand_side_expression = statement.expressions[data.expression.expression_index];
+            
+            if (std::holds_alternative<iris::Variable_expression>(left_hand_side_expression.data))
+            {
+                iris::Variable_expression const& variable_expression = std::get<iris::Variable_expression>(left_hand_side_expression.data);
+
+                // Try import alias:
+                {
+                    std::optional<Declaration> const declaration_optional = find_declaration_using_import_alias(
+                        declaration_database,
+                        module_name,
+                        variable_expression.name,
+                        data.member_name
+                    );
+
+                    if (declaration_optional.has_value())
+                    {
+                        std::optional<Declaration> const underling_declaration_optional = get_underlying_declaration(declaration_database, declaration_optional.value());
+                        if (underling_declaration_optional.has_value())
+                        {
+                            Declaration const& declaration = underling_declaration_optional.value();
+
+                            if (std::holds_alternative<Function_declaration const*>(declaration.data))
+                            {
+                                Function_declaration const& function_declaration = *std::get<Function_declaration const*>(declaration.data);
+                                return Type_info
+                                {
+                                    .type = create_function_type_type_reference(function_declaration.type, function_declaration.input_parameter_names, function_declaration.output_parameter_names),
+                                    .is_mutable = false,
+                                };
+                            }
+                            else if (std::holds_alternative<Global_variable_declaration const*>(declaration.data))
+                            {
+                                Global_variable_declaration const& global_variable_declaration = *std::get<Global_variable_declaration const*>(declaration.data);
+                                if (global_variable_declaration.type.has_value())
+                                {
+                                    return Type_info
+                                    {
+                                        .type = global_variable_declaration.type.value(),
+                                        .is_mutable = global_variable_declaration.global_type == Global_variable_type::Mutable,
+                                    };    
+                                }
+
+                                std::optional<iris::Type_reference> value_type = get_expression_type(declaration.module_name, nullptr, scope, global_variable_declaration.initial_value, std::nullopt, declaration_database);
+                                if (!value_type.has_value())
+                                    return std::nullopt;
+
+                                return Type_info
+                                {
+                                    .type = std::move(value_type.value()),
+                                    .is_mutable = global_variable_declaration.global_type == Global_variable_type::Mutable,
+                                };
+                            }
+
+                            Import_module_with_alias const* import_alias = find_import_module_with_alias(
+                                get_module_dependencies(declaration_database, module_name),
+                                variable_expression.name
+                            );
+                            assert(import_alias != nullptr);
+
+                            return Type_info
+                            {
+                                .type = create_custom_type_reference(import_alias->module_name, data.member_name),
+                                .is_mutable = false,
+                            };
+                        }
+                    }
+                }
+
+                // Try enum
+                {
+                    std::optional<Declaration> const declaration_optional = find_underlying_declaration(
+                        declaration_database,
+                        module_name,
+                        variable_expression.name
+                    );
+
+                    if (declaration_optional.has_value())
+                    {
+                        if (std::holds_alternative<Enum_declaration const*>(declaration_optional->data))
+                        {
+                            return Type_info
+                            {
+                                .type = create_custom_type_reference(module_name, variable_expression.name),
+                                .is_mutable = false,
+                            };
+                        }
+                    }
+                }
+            }
+
+            return std::nullopt;
+        }
+        else if (std::holds_alternative<iris::Array_slice_type>(type_reference.value().data))
+        {
+            iris::Array_slice_type const& array_slice_type = std::get<iris::Array_slice_type>(type_reference.value().data);
+
+            if (data.member_name == "data")
+            {
+                return Type_info
+                {
+                    .type = create_pointer_type_type_reference(array_slice_type.element_type, array_slice_type.is_mutable),
+                    .is_mutable = false,
+                };
+            }
+            else if (data.member_name == "length")
+            {
+                return Type_info
+                {
+                    .type = iris::create_integer_type_type_reference(64, false),
+                    .is_mutable = false,
+                };
+            }
+            else if (data.member_name == "view")
+            {
+                return get_view_member_type_info();
+            }
+
+            return std::nullopt;
+        }
+        else if (std::holds_alternative<iris::Fixed_capacity_array_type>(type_reference.value().data))
+        {
+            if (data.member_name == "length" || data.member_name == "capacity")
+            {
+                return Type_info
+                {
+                    .type = iris::create_integer_type_type_reference(64, false),
+                    .is_mutable = false,
+                };
+            }
+            else if (std::optional<std::string_view> const method_name = get_fixed_capacity_array_method_builtin_name(data.member_name); method_name.has_value())
+            {
+                return Type_info
+                {
+                    .type = create_builtin_type_reference(std::pmr::string{method_name.value()}),
+                    .is_mutable = false,
+                };
+            }
+
+            return std::nullopt;
+        }
+        else if (std::holds_alternative<iris::Optional_type>(type_reference.value().data))
+        {
+            iris::Optional_type const& optional_type = std::get<iris::Optional_type>(type_reference.value().data);
+
+            if (data.member_name == "value")
+            {
+                if (optional_type.value_type.empty())
+                    return std::nullopt;
+
+                return Type_info
+                {
+                    .type = optional_type.value_type.front(),
+                    .is_mutable = false,
+                };
+            }
+            else if (data.member_name == "has_value")
+            {
+                return Type_info
+                {
+                    .type = iris::create_bool_type_reference(),
+                    .is_mutable = false,
+                };
+            }
+
+            return std::nullopt;
+        }
+        else if (std::holds_alternative<iris::Soa_array_type>(type_reference.value().data))
+        {
+            if (data.member_name == "data")
+            {
+                return Type_info
+                {
+                    .type = create_pointer_type_type_reference({}, type_info->is_mutable),
+                    .is_mutable = false,
+                };
+            }
+            else if (data.member_name == "length")
+            {
+                return Type_info
+                {
+                    .type = iris::create_integer_type_type_reference(64, false),
+                    .is_mutable = false,
+                };
+            }
+            else if (data.member_name == "view")
+            {
+                return get_view_member_type_info();
+            }
+
+            return std::nullopt;
+        }
+        else if (std::holds_alternative<iris::Soa_array_view_type>(type_reference.value().data))
+        {
+            if (data.member_name == "data")
+            {
+                return Type_info
+                {
+                    .type = create_pointer_type_type_reference({}, type_info->is_mutable),
+                    .is_mutable = false,
+                };
+            }
+            else if (data.member_name == "length" || data.member_name == "start_index" || data.member_name == "end_index")
+            {
+                return Type_info
+                {
+                    .type = iris::create_integer_type_type_reference(64, false),
+                    .is_mutable = false,
+                };
+            }
+            else if (data.member_name == "view")
+            {
+                return get_view_member_type_info();
+            }
+
+            return std::nullopt;
+        }
+        else if (std::holds_alternative<iris::Custom_type_reference>(type_reference.value().data))
+        {
+            iris::Custom_type_reference const custom_type_reference = std::get<iris::Custom_type_reference>(type_reference.value().data);
+
+            std::optional<Type_reference> const underlying_type = get_underlying_type(
+                declaration_database,
+                type_reference.value()
+            );
+            if (underlying_type.has_value() && std::holds_alternative<iris::Type_instance>(underlying_type->data))
+            {
+                Type_instance const& type_instance = std::get<iris::Type_instance>(underlying_type->data);
+                Declaration_instance_storage const storage = instantiate_type_instance(declaration_database, type_instance);
+                if (std::holds_alternative<iris::Struct_declaration>(storage.data))
+                {
+                    Struct_declaration const& struct_declaration = std::get<iris::Struct_declaration>(storage.data);
+
+                    auto const location = std::find_if(
+                        struct_declaration.member_names.begin(),
+                        struct_declaration.member_names.end(),
+                        [&](std::pmr::string const& member_name) -> bool {
+                            return member_name == data.member_name;
+                        }
+                    );
+                    if (location != struct_declaration.member_names.end())
+                    {
+                        std::size_t const member_index = std::distance(struct_declaration.member_names.begin(), location);
+                        return Type_info
+                        {
+                            .type = struct_declaration.member_types[member_index],
+                            .is_mutable = type_info->is_mutable,
+                        };
+                    }
+                }
+            }
+            
+            std::optional<Declaration> const declaration = find_underlying_declaration(
+                declaration_database,
+                type_reference.value()
+            );
+            if (!declaration.has_value())
+                return std::nullopt;
+
+            std::optional<Type_reference> const member_type = get_declaration_member_type(
+                declaration.value(),
+                data.member_name
+            );
+            if (member_type.has_value())
+            {
+                return Type_info
+                {
+                    .type = member_type.value(),
+                    .is_mutable = type_info->is_mutable,
+                };
+            }
+
+            std::optional<Type_info> const implicit_function_type = get_implicit_function_type(
+                declaration_database,
+                module_name,
+                declaration->module_name,
+                data.member_name
+            );
+            if (implicit_function_type.has_value())
+                return implicit_function_type;
+
+            std::optional<iris::Custom_type_reference> const type_instance_name = unmangle_type_instance_name(custom_type_reference.name);
+            if (type_instance_name.has_value())
+            {
+                iris::Type_reference const& implicit_custom_type_reference = create_custom_type_reference(type_instance_name->module_reference.name, data.member_name);
+                std::optional<Declaration> const implicit_declaration = find_declaration(
+                    declaration_database,
+                    type_instance_name->module_reference.name,
+                    data.member_name
+                );
+                if (implicit_declaration.has_value())
+                {
+                    return Type_info
+                    {
+                        .type = implicit_custom_type_reference,
+                        .is_mutable = false,
+                    };
+                }
+            }
+
+            return std::nullopt;
+        }
+        else if (std::holds_alternative<iris::Type_instance>(type_reference.value().data))
+        {
+            Type_instance const& type_instance = std::get<iris::Type_instance>(type_reference.value().data);
+            Declaration_instance_storage const storage = instantiate_type_instance(declaration_database, type_instance);
+            if (std::holds_alternative<iris::Struct_declaration>(storage.data))
+            {
+                Struct_declaration const& struct_declaration = std::get<iris::Struct_declaration>(storage.data);
+                
+                auto const location = std::find_if(
+                    struct_declaration.member_names.begin(),
+                    struct_declaration.member_names.end(),
+                    [&](std::pmr::string const& member_name) -> bool {
+                        return member_name == data.member_name;
+                    }
+                );
+                if (location != struct_declaration.member_names.end())
+                {
+                    std::size_t const member_index = std::distance(struct_declaration.member_names.begin(), location);
+                    return Type_info
+                    {
+                        .type = struct_declaration.member_types[member_index],
+                        .is_mutable = type_info->is_mutable,
+                    };
+                }
+
+                // If member is not found, then try to find function in the module
+                iris::Type_reference const& custom_type_reference = create_custom_type_reference(type_instance.type_constructor.module_reference.name, data.member_name);
+                std::optional<Declaration> const declaration = find_declaration(
+                    declaration_database,
+                    custom_type_reference
+                );
+                if (!declaration.has_value())
+                    return std::nullopt;
+
+                return Type_info
+                {
+                    .type = custom_type_reference,
+                    .is_mutable = false,
+                };
+            }
+        }
+
+        return std::nullopt; // TODO@instances
+    }
+
+    static std::optional<Type_info> get_access_array_expression_type_info(
+        std::string_view const module_name,
+        iris::Function_declaration const* const function_declaration,
+        Scope const& scope,
+        iris::Statement const& statement,
+        iris::Expression const& expression,
+        std::optional<iris::Type_reference> const& expected_expression_type,
+        iris::Declaration_database const& declaration_database
+    )
+    {
+        iris::Access_array_expression const& data = std::get<iris::Access_array_expression>(expression.data);
+
+        iris::Expression const& left_hand_side_expression = statement.expressions[data.expression.expression_index];
+        if (std::holds_alternative<iris::Dereference_and_access_expression>(left_hand_side_expression.data))
+        {
+            iris::Dereference_and_access_expression const& dereference_and_access_expression = std::get<iris::Dereference_and_access_expression>(left_hand_side_expression.data);
+
+            std::optional<Type_info> const soa_type_info = get_expression_type_info(
+                module_name,
+                nullptr,
+                scope,
+                statement,
+                statement.expressions[dereference_and_access_expression.expression.expression_index],
+                std::nullopt,
+                declaration_database
+            );
+            if (
+                soa_type_info.has_value() &&
+                (
+                    std::holds_alternative<iris::Soa_array_type>(soa_type_info->type.data) ||
+                    std::holds_alternative<iris::Soa_array_view_type>(soa_type_info->type.data)
+                )
+            )
+            {
+                std::optional<iris::Type_reference> const element_type = iris::get_element_or_pointee_type(soa_type_info->type);
+                if (!element_type.has_value())
+                    return std::nullopt;
+
+                std::optional<Declaration> const declaration = find_underlying_declaration(
+                    declaration_database,
+                    element_type.value()
+                );
+                if (!declaration.has_value())
+                    return std::nullopt;
+
+                std::optional<iris::Type_reference> const member_type = get_declaration_member_type(
+                    declaration.value(),
+                    dereference_and_access_expression.member_name
+                );
+                if (!member_type.has_value())
+                    return std::nullopt;
+
+                bool const is_member_mutable =
+                    std::holds_alternative<iris::Soa_array_view_type>(soa_type_info->type.data) ?
+                    std::get<iris::Soa_array_view_type>(soa_type_info->type.data).is_mutable :
+                    soa_type_info->is_mutable;
+
+                return Type_info
+                {
+                    .type = member_type.value(),
+                    .is_mutable = is_member_mutable,
+                };
+            }
+        }
+
+        std::optional<Type_info> const lhs_type_info = get_expression_type_info(module_name, nullptr, scope, statement, statement.expressions[data.expression.expression_index], std::nullopt, declaration_database);;
+        std::optional<iris::Type_reference> const lhs_type_reference = lhs_type_info.has_value() ? std::optional<iris::Type_reference>{lhs_type_info->type} : std::optional<iris::Type_reference>{std::nullopt};
+        if (!lhs_type_reference.has_value())
+            return std::nullopt;
+
+        if (std::holds_alternative<iris::Array_slice_type>(lhs_type_reference->data))
+        {
+            iris::Array_slice_type const& array_type = std::get<iris::Array_slice_type>(lhs_type_reference->data);
+            if (array_type.element_type.empty())
+                return std::nullopt;
+
+            return Type_info
+            {
+                .type = array_type.element_type[0],
+                .is_mutable = array_type.is_mutable,
+            };
+        }
+        else if (std::holds_alternative<iris::Constant_array_type>(lhs_type_reference->data))
+        {
+            iris::Constant_array_type const& array_type = std::get<iris::Constant_array_type>(lhs_type_reference->data);
+            if (array_type.value_type.empty())
+                return std::nullopt;
+
+            return Type_info
+            {
+                .type = array_type.value_type[0],
+                .is_mutable = lhs_type_info->is_mutable,
+            };
+        }
+        else if (std::holds_alternative<iris::Fixed_capacity_array_type>(lhs_type_reference->data))
+        {
+            iris::Fixed_capacity_array_type const& array_type = std::get<iris::Fixed_capacity_array_type>(lhs_type_reference->data);
+            if (array_type.value_type.empty())
+                return std::nullopt;
+
+            return Type_info
+            {
+                .type = array_type.value_type[0],
+                .is_mutable = lhs_type_info->is_mutable,
+            };
+        }
+        else if (std::holds_alternative<iris::Simd_type>(lhs_type_reference->data))
+        {
+            return get_simd_lane_type_info(lhs_type_reference.value(), lhs_type_info->is_mutable);
+        }
+        else if (std::holds_alternative<iris::Soa_array_type>(lhs_type_reference->data))
+        {
+            iris::Soa_array_type const& array_type = std::get<iris::Soa_array_type>(lhs_type_reference->data);
+            if (array_type.value_type.empty())
+                return std::nullopt;
+
+            return Type_info
+            {
+                .type = array_type.value_type[0],
+                .is_mutable = lhs_type_info->is_mutable,
+            };
+        }
+        else if (std::holds_alternative<iris::Soa_array_view_type>(lhs_type_reference->data))
+        {
+            iris::Soa_array_view_type const& array_type = std::get<iris::Soa_array_view_type>(lhs_type_reference->data);
+            if (array_type.value_type.empty())
+                return std::nullopt;
+
+            return Type_info
+            {
+                .type = array_type.value_type[0],
+                .is_mutable = array_type.is_mutable,
+            };
+        }
+        else if (std::holds_alternative<iris::Pointer_type>(lhs_type_reference->data))
+        {
+            iris::Pointer_type const& pointer_type = std::get<iris::Pointer_type>(lhs_type_reference->data);
+            if (pointer_type.element_type.empty())
+                return std::nullopt;
+            
+            return Type_info
+            {
+                .type = pointer_type.element_type[0],
+                .is_mutable = pointer_type.is_mutable,
+            };
+        }
+
+        return std::nullopt;
+    }
+
+    static std::optional<Type_info> get_call_expression_type_info(
+        std::string_view const module_name,
+        iris::Function_declaration const* const function_declaration,
+        Scope const& scope,
+        iris::Statement const& statement,
+        iris::Expression const& expression,
+        std::optional<iris::Type_reference> const& expected_expression_type,
+        iris::Declaration_database const& declaration_database
+    )
+    {
+        Call_expression const& data = std::get<iris::Call_expression>(expression.data);
+
+        std::optional<Simd_builtin_call> const simd_builtin_call = find_simd_builtin_call(statement, data);
+        if (simd_builtin_call.has_value())
+            return get_simd_builtin_call_type_info(module_name, scope, statement, data, simd_builtin_call.value(), declaration_database);
+
+        std::optional<iris::Type_reference> const type_reference = get_expression_type(module_name, nullptr, scope, statement, statement.expressions[data.expression.expression_index], std::nullopt, declaration_database);
+
+        if (type_reference.has_value() && std::holds_alternative<iris::Builtin_type_reference>(type_reference.value().data))
+        {
+            iris::Builtin_type_reference const& builtin_type_reference = std::get<iris::Builtin_type_reference>(type_reference.value().data);
+            
+            if (builtin_type_reference.value == "check")
+            {
+                return std::nullopt;
+            }
+            else if (builtin_type_reference.value == "fixed_capacity_array_push" || builtin_type_reference.value == "fixed_capacity_array_clear")
+            {
+                return std::nullopt;
+            }
+            else if (builtin_type_reference.value == "fixed_capacity_array_pop")
+            {
+                // The receiver is `a` in `a.pop()`, or the pointer `p` in `p->pop()`.
+                iris::Expression const& callable_expression = statement.expressions[data.expression.expression_index];
+                std::optional<iris::Expression_index> receiver_index = std::nullopt;
+                if (std::holds_alternative<iris::Access_expression>(callable_expression.data))
+                    receiver_index = std::get<iris::Access_expression>(callable_expression.data).expression;
+                else if (std::holds_alternative<iris::Dereference_and_access_expression>(callable_expression.data))
+                    receiver_index = std::get<iris::Dereference_and_access_expression>(callable_expression.data).expression;
+                if (!receiver_index.has_value())
+                    return std::nullopt;
+
+                std::optional<iris::Type_reference> receiver_type = get_expression_type(module_name, nullptr, scope, statement, statement.expressions[receiver_index->expression_index], std::nullopt, declaration_database);
+                if (!receiver_type.has_value())
+                    return std::nullopt;
+
+                if (is_pointer(receiver_type.value()))
+                    receiver_type = remove_pointer(receiver_type.value());
+                if (!receiver_type.has_value())
+                    return std::nullopt;
+
+                std::optional<iris::Type_reference> value_type = iris::get_fixed_capacity_array_value_type(receiver_type.value());
+                if (!value_type.has_value())
+                    return std::nullopt;
+
+                return Type_info
+                {
+                    .type = std::move(value_type.value()),
+                    .is_mutable = false,
+                };
+            }
+            else if (builtin_type_reference.value == "create_array_slice_from_pointer")
+            {
+                std::pmr::vector<iris::Type_reference> element_type;
+                bool is_mutable = false;
+
+                if (data.arguments.size() > 0)
+                {
+                    std::optional<Type_info> const first_argument_type_info = get_expression_type_info(module_name, nullptr, scope, statement, statement.expressions[data.arguments[0].expression_index], std::nullopt, declaration_database);
+                    if (first_argument_type_info.has_value() && std::holds_alternative<Pointer_type>(first_argument_type_info->type.data))
+                    {
+                        Pointer_type const& pointer_type = std::get<Pointer_type>(first_argument_type_info->type.data);
+
+                        if (!pointer_type.element_type.empty())
+                            element_type.push_back(pointer_type.element_type[0]);
+
+                        is_mutable = pointer_type.is_mutable;
+                    }
+                }
+
+                return Type_info
+                {
+                    .type = create_array_slice_type_reference(element_type, is_mutable),
+                    .is_mutable = false,
+                };
+            }
+            else if (builtin_type_reference.value == "create_stack_array_uninitialized")
+            {
+                // This will generate a validation error as there is no element type.
+                return Type_info
+                {
+                    .type = create_array_slice_type_reference({}, true),
+                    .is_mutable = false,
+                };
+            }
+            else if (builtin_type_reference.value == "create_optional")
+            {
+                // create_optional(value) deduces Optional::<type_of(value)>.
+                // create_optional() without a type argument produces a validation error.
+                std::pmr::vector<iris::Type_reference> value_type;
+
+                if (data.arguments.size() > 0)
+                {
+                    std::optional<Type_info> const first_argument_type_info = get_expression_type_info(module_name, nullptr, scope, statement, statement.expressions[data.arguments[0].expression_index], std::nullopt, declaration_database);
+
+                    if (first_argument_type_info.has_value())
+                        value_type.push_back(first_argument_type_info->type);
+                }
+
+                return Type_info
+                {
+                    .type = create_optional_type_reference(std::move(value_type)),
+                    .is_mutable = false,
+                };
+            }
+            else if (builtin_type_reference.value == "offset_pointer")
+            {
+                if (data.arguments.size() == 0)
+                    return std::nullopt;
+                
+                std::optional<Type_info> const first_argument_type_info = get_expression_type_info(module_name, nullptr, scope, statement, statement.expressions[data.arguments[0].expression_index], std::nullopt, declaration_database);
+                return first_argument_type_info;
+            }
+            else if (builtin_type_reference.value == "reinterpret_as")
+            {
+                // This will generate a validation error as there is no element type.
+                return Type_info
+                {
+                    .type = {},
+                    .is_mutable = false,
+                };
+            }
+            else if (builtin_type_reference.value == "create_soa_array_view_from_pointer")
+            {
+                // This will generate a validation error as there is no element type.
+                return Type_info
+                {
+                    .type = {},
+                    .is_mutable = false,
+                };
+            }
+            else if (builtin_type_reference.value == "calculate_soa_array_size_bytes")
+            {
+                // This will generate a validation error as there is no element type.
+                return Type_info
+                {
+                    .type = {},
+                    .is_mutable = false,
+                };
+            }
+            else if (builtin_type_reference.value == "soa_array_view")
+            {
+                iris::Expression const& callable_expression = statement.expressions[data.expression.expression_index];
+
+                std::optional<Type_info> receiver_type_info = std::nullopt;
+                if (std::holds_alternative<iris::Access_expression>(callable_expression.data))
+                {
+                    iris::Access_expression const& access_expression = std::get<iris::Access_expression>(callable_expression.data);
+                    receiver_type_info = get_expression_type_info(
+                        module_name,
+                        nullptr,
+                        scope,
+                        statement,
+                        statement.expressions[access_expression.expression.expression_index],
+                        std::nullopt,
+                        declaration_database
+                    );
+                }
+                else if (std::holds_alternative<iris::Dereference_and_access_expression>(callable_expression.data))
+                {
+                    iris::Dereference_and_access_expression const& access_expression = std::get<iris::Dereference_and_access_expression>(callable_expression.data);
+                    receiver_type_info = get_expression_type_info(
+                        module_name,
+                        nullptr,
+                        scope,
+                        statement,
+                        statement.expressions[access_expression.expression.expression_index],
+                        std::nullopt,
+                        declaration_database
+                    );
+                }
+
+                if (!receiver_type_info.has_value())
+                    return std::nullopt;
+
+                std::optional<iris::Type_reference> const underlying_receiver_type = get_underlying_type(
+                    declaration_database,
+                    receiver_type_info->type
+                );
+                if (!underlying_receiver_type.has_value())
+                    return std::nullopt;
+
+                // A view of a view or of a slice has the receiver's own type.
+                if (std::holds_alternative<iris::Soa_array_view_type>(underlying_receiver_type->data) || std::holds_alternative<iris::Array_slice_type>(underlying_receiver_type->data))
+                    return get_sub_view_type_info(underlying_receiver_type.value());
+
+                if (!std::holds_alternative<iris::Soa_array_type>(underlying_receiver_type->data))
+                    return std::nullopt;
+
+                iris::Soa_array_type const& soa_array_type = std::get<iris::Soa_array_type>(underlying_receiver_type->data);
+                if (soa_array_type.value_type.empty())
+                    return std::nullopt;
+
+                iris::Type_reference const soa_array_view_type =
+                {
+                    .data = iris::Soa_array_view_type
+                    {
+                        .value_type = {soa_array_type.value_type[0]},
+                        .is_mutable = receiver_type_info->is_mutable,
+                    }
+                };
+
+                return Type_info
+                {
+                    .type = soa_array_view_type,
+                    .is_mutable = false,
+                };
+            }
+        }
+        else if (std::optional<iris::Lambda_type> const lambda_type = resolve_lambda_type(declaration_database, type_reference); lambda_type.has_value())
+        {
+            // Calling a lambda-typed value yields the lambda's output type.
+            if (lambda_type->output_parameter_types.empty())
+                return std::nullopt;
+
+            return Type_info
+            {
+                .type = lambda_type->output_parameter_types[0],
+                .is_mutable = false,
+            };
+        }
+        else if (!type_reference.has_value() || !std::holds_alternative<iris::Function_pointer_type>(type_reference.value().data))
+        {
+            std::optional<Deduced_instance_call> const deduced_instance_call = deduce_instance_call_arguments(
+                declaration_database,
+                module_name,
+                scope,
+                statement,
+                data,
+                {}
+            );
+            if (deduced_instance_call.has_value())
+            {
+                Instance_call_key const key = {
+                    .module_name = deduced_instance_call->custom_type_reference.module_reference.name,
+                    .function_constructor_name = deduced_instance_call->custom_type_reference.name,
+                    .arguments = deduced_instance_call->arguments
+                };
+
+                Function_expression const call_instance = create_instance_call_expression_value(
+                    deduced_instance_call->function_constructor,
+                    deduced_instance_call->arguments,
+                    key
+                );
+
+                if (!call_instance.declaration.type.output_parameter_types.empty())
+                {
+                    return Type_info
+                    {
+                        .type = call_instance.declaration.type.output_parameter_types[0],
+                        .is_mutable = false,
+                    };
+                }
+            }
+
+            return std::nullopt;
+        }
+
+        iris::Function_pointer_type const& function_pointer_type = std::get<iris::Function_pointer_type>(type_reference.value().data);
+
+        if (function_pointer_type.type.output_parameter_types.empty())
+            return std::nullopt;
+
+        return Type_info
+        {
+            .type = function_pointer_type.type.output_parameter_types[0],
+            .is_mutable = false,
+        };
+    }
+
+    static std::optional<Type_info> get_constant_array_expression_type_info(
+        std::string_view const module_name,
+        iris::Function_declaration const* const function_declaration,
+        Scope const& scope,
+        iris::Statement const& statement,
+        iris::Expression const& expression,
+        std::optional<iris::Type_reference> const& expected_expression_type,
+        iris::Declaration_database const& declaration_database
+    )
+    {
+        Constant_array_expression const& data = std::get<iris::Constant_array_expression>(expression.data);
+        if (data.array_data.empty())
+        {
+            if (expected_expression_type.has_value())
+            {
+                return Type_info
+                {
+                    .type = expected_expression_type.value(),
+                    .is_mutable = false,
+                };
+            }
+
+            // For empty array and no expected type, we assume it's an empty array of Int32:
+            return Type_info
+            {
+                .type = create_constant_array_type_reference({create_integer_type_type_reference(32, true)}, data.array_data.size()),
+                .is_mutable = false,
+            };
+        }
+
+        std::optional<iris::Type_reference> const element_type = get_expression_type(module_name, nullptr, scope, data.array_data[0], std::nullopt, declaration_database);
+        if (!element_type.has_value())
+            return std::nullopt;
+
+        return Type_info
+        {
+            .type = create_constant_array_type_reference({element_type.value()}, data.array_data.size()),
+            .is_mutable = false,
+        };
+    }
+
+    static std::optional<Type_info> get_dereference_and_access_expression_type_info(
+        std::string_view const module_name,
+        iris::Function_declaration const* const function_declaration,
+        Scope const& scope,
+        iris::Statement const& statement,
+        iris::Expression const& expression,
+        std::optional<iris::Type_reference> const& expected_expression_type,
+        iris::Declaration_database const& declaration_database
+    )
+    {
+        Dereference_and_access_expression const& data = std::get<iris::Dereference_and_access_expression>(expression.data);
+
+        std::optional<Type_reference> const left_side_type = get_expression_type(module_name, nullptr, scope, statement, statement.expressions[data.expression.expression_index], std::nullopt, declaration_database);
+        if (!left_side_type.has_value() || !is_non_void_pointer(left_side_type.value()) || !is_pointer(left_side_type.value()))
+            return std::nullopt;
+
+        iris::Pointer_type const& pointer_type = std::get<iris::Pointer_type>(left_side_type->data);
+
+        std::optional<Type_reference> const left_side_value_type = remove_pointer(left_side_type.value());
+        if (!left_side_value_type.has_value())
+            return std::nullopt;
+
+        // `p->length`, `p->capacity` and `p->push(...)` on a *Fixed_capacity_array. The methods
+        // can mutate only through a *mutable pointer, which validation checks.
+        if (std::holds_alternative<iris::Fixed_capacity_array_type>(left_side_value_type->data))
+        {
+            if (data.member_name == "length" || data.member_name == "capacity")
+            {
+                return Type_info
+                {
+                    .type = iris::create_integer_type_type_reference(64, false),
+                    .is_mutable = false,
+                };
+            }
+            else if (std::optional<std::string_view> const method_name = get_fixed_capacity_array_method_builtin_name(data.member_name); method_name.has_value())
+            {
+                return Type_info
+                {
+                    .type = create_builtin_type_reference(std::pmr::string{method_name.value()}),
+                    .is_mutable = false,
+                };
+            }
+
+            return std::nullopt;
+        }
+
+        std::optional<Type_reference> const underlying_type =
+            std::holds_alternative<iris::Custom_type_reference>(left_side_value_type->data) ?
+            get_underlying_type(declaration_database, left_side_value_type.value()) :
+            left_side_value_type;
+
+        if (underlying_type.has_value() && std::holds_alternative<iris::Type_instance>(underlying_type->data))
+        {
+            Type_instance const& type_instance = std::get<iris::Type_instance>(underlying_type->data);
+            Declaration_instance_storage const storage = instantiate_type_instance(declaration_database, type_instance);
+            if (std::holds_alternative<iris::Struct_declaration>(storage.data))
+            {
+                Struct_declaration const& struct_declaration = std::get<iris::Struct_declaration>(storage.data);
+                auto const location = std::find_if(
+                    struct_declaration.member_names.begin(),
+                    struct_declaration.member_names.end(),
+                    [&](std::pmr::string const& member_name) -> bool {
+                        return member_name == data.member_name;
+                    }
+                );
+                if (location != struct_declaration.member_names.end())
+                {
+                    std::size_t const member_index = std::distance(struct_declaration.member_names.begin(), location);
+                    return Type_info
+                    {
+                        .type = struct_declaration.member_types[member_index],
+                        .is_mutable = pointer_type.is_mutable,
+                    };
+                }
+            }
+        }
+
+        std::optional<Declaration> const declaration = find_underlying_declaration(declaration_database, left_side_value_type.value());
+        if (!declaration.has_value())
+            return std::nullopt;
+
+        std::optional<iris::Type_reference> member_type = get_declaration_member_type(
+            declaration.value(),
+            data.member_name
+        );
+        if (!member_type.has_value())
+        {
+            std::optional<Type_info> const implicit_function_type = get_implicit_function_type(
+                declaration_database,
+                module_name,
+                declaration->module_name,
+                data.member_name
+            );
+            return implicit_function_type;
+        }
+
+        return Type_info
+        {
+            .type = std::move(member_type.value()),
+            .is_mutable = pointer_type.is_mutable,
+        };
+    }
+
+    static std::optional<Type_info> get_instance_call_expression_type_info(
+        std::string_view const module_name,
+        iris::Function_declaration const* const function_declaration,
+        Scope const& scope,
+        iris::Statement const& statement,
+        iris::Expression const& expression,
+        std::optional<iris::Type_reference> const& expected_expression_type,
+        iris::Declaration_database const& declaration_database
+    )
+    {
+        Instance_call_expression const& data = std::get<iris::Instance_call_expression>(expression.data);
+
+        // Simd builtins are typed by the call around them, see find_simd_builtin_call.
+        {
+            iris::Expression const& left_hand_side = statement.expressions[data.left_hand_side.expression_index];
+            if (std::holds_alternative<iris::Variable_expression>(left_hand_side.data) && is_simd_builtin_function_name(std::get<iris::Variable_expression>(left_hand_side.data).name))
+                return get_builtin_function_type_info(std::get<iris::Variable_expression>(left_hand_side.data).name);
+        }
+
+        // Check builtin functions:
+        {
+            iris::Expression const& left_hand_side = statement.expressions[data.left_hand_side.expression_index];
+            if (std::holds_alternative<iris::Variable_expression>(left_hand_side.data))
+            {
+                iris::Variable_expression const& variable_expression = std::get<iris::Variable_expression>(left_hand_side.data);
+                
+                if (variable_expression.name == "create_stack_array_uninitialized")
+                {
+                    std::pmr::vector<iris::Type_reference> element_type;
+                    if (data.arguments.size() > 0)
+                    {
+                        iris::Statement const argument = data.arguments[0];
+                        if (!argument.expressions.empty() && std::holds_alternative<iris::Type_expression>(argument.expressions[0].data))
+                        {
+                            iris::Type_expression const& type_expression = std::get<iris::Type_expression>(argument.expressions[0].data);
+                            element_type.push_back(type_expression.type);
+                        }
+                    }
+
+                    iris::Function_type function_type
+                    {
+                        .input_parameter_types = {create_integer_type_type_reference(64, false)},
+                        .output_parameter_types = {create_array_slice_type_reference(element_type, true)},
+                        .is_variadic = false,
+                    };
+
+                    return Type_info
+                    {
+                        .type = create_function_type_type_reference(std::move(function_type), {"length"}, {"stack_array"}),
+                        .is_mutable = false,
+                    };
+                }
+                else if (variable_expression.name == "create_optional")
+                {
+                    std::pmr::vector<iris::Type_reference> value_type;
+                    if (data.arguments.size() > 0)
+                    {
+                        iris::Statement const argument = data.arguments[0];
+                        if (!argument.expressions.empty() && std::holds_alternative<iris::Type_expression>(argument.expressions[0].data))
+                        {
+                            iris::Type_expression const& type_expression = std::get<iris::Type_expression>(argument.expressions[0].data);
+                            value_type.push_back(type_expression.type);
+                        }
+                    }
+
+                    iris::Function_type function_type
+                    {
+                        .input_parameter_types = {},
+                        .output_parameter_types = {create_optional_type_reference(value_type)},
+                        .is_variadic = false,
+                    };
+
+                    return Type_info
+                    {
+                        .type = create_function_type_type_reference(std::move(function_type), {}, {"optional"}),
+                        .is_mutable = false,
+                    };
+                }
+                else if (variable_expression.name == "reinterpret_as")
+                {
+                    std::pmr::vector<iris::Type_reference> element_type;
+                    if (data.arguments.size() > 0)
+                    {
+                        iris::Statement const argument = data.arguments[0];
+                        if (!argument.expressions.empty())
+                        {
+                            if (std::holds_alternative<iris::Type_expression>(argument.expressions[0].data))
+                            {
+                                iris::Type_expression const& type_expression = std::get<iris::Type_expression>(argument.expressions[0].data);
+                                element_type.push_back(type_expression.type);
+                            }
+                            else if (std::holds_alternative<iris::Reflection_expression>(argument.expressions[0].data))
+                            {
+                                std::optional<iris::Type_reference> type = get_expression_type(module_name, nullptr, scope, argument, argument.expressions[0], std::nullopt, declaration_database);
+                                if (type.has_value())
+                                    element_type.push_back(type.value());
+                            }
+                        }
+                    }
+
+                    iris::Function_type function_type
+                    {
+                        .input_parameter_types = { create_fundamental_type_type_reference(Fundamental_type::Any_type) },
+                        .output_parameter_types = { element_type },
+                        .is_variadic = false,
+                    };
+
+                    return Type_info
+                    {
+                        .type = create_function_type_type_reference(std::move(function_type), {"value"}, {"result"}),
+                        .is_mutable = false,
+                    };
+                }
+                else if (variable_expression.name == "create_soa_array_view_from_pointer")
+                {
+                    std::pmr::vector<iris::Type_reference> element_type;
+                    if (data.arguments.size() > 0)
+                    {
+                        iris::Statement const argument = data.arguments[0];
+                        if (!argument.expressions.empty() && std::holds_alternative<iris::Type_expression>(argument.expressions[0].data))
+                        {
+                            iris::Type_expression const& type_expression = std::get<iris::Type_expression>(argument.expressions[0].data);
+                            element_type.push_back(type_expression.type);
+                        }
+                    }
+
+                    bool const is_mutable = !data.arguments_mutability.empty() ? data.arguments_mutability.front() : false;
+
+                    iris::Type_reference const output_type
+                    {
+                        .data = iris::Soa_array_view_type
+                        {
+                            .value_type = element_type,
+                            .is_mutable = is_mutable,
+                        }
+                    };
+
+                    iris::Function_type function_type
+                    {
+                        .input_parameter_types = {
+                            create_pointer_type_type_reference({}, false),
+                            create_integer_type_type_reference(64, false)
+                        },
+                        .output_parameter_types = {output_type},
+                        .is_variadic = false,
+                    };
+
+                    return Type_info
+                    {
+                        .type = create_function_type_type_reference(std::move(function_type), {"data", "length"}, {"result"}),
+                        .is_mutable = false,
+                    };
+                }
+                else if (variable_expression.name == "calculate_soa_array_size_bytes")
+                {
+                    iris::Function_type function_type
+                    {
+                        .input_parameter_types = { create_integer_type_type_reference(64, false) },
+                        .output_parameter_types = { create_integer_type_type_reference(64, false) },
+                        .is_variadic = false,
+                    };
+
+                    return Type_info
+                    {
+                        .type = create_function_type_type_reference(std::move(function_type), {"capacity"}, {"result"}),
+                        .is_mutable = false,
+                    };
+                }
+            }
+        }
+
+        std::optional<Custom_type_reference> custom_type_reference = get_function_constructor_type_reference(
+            declaration_database,
+            module_name,
+            statement.expressions[data.left_hand_side.expression_index],
+            statement
+        );
+        if (!custom_type_reference.has_value())
+            return std::nullopt;
+
+        Instance_call_key const key = {
+            .module_name = custom_type_reference->module_reference.name,
+            .function_constructor_name = custom_type_reference->name,
+            .arguments = data.arguments
+        };
+
+        return get_instanced_function_type(declaration_database, key);
+    }
+
+    static std::optional<Type_info> get_lambda_expression_type_info(
+        std::string_view const module_name,
+        iris::Function_declaration const* const function_declaration,
+        Scope const& scope,
+        iris::Statement const& statement,
+        iris::Expression const& expression,
+        std::optional<iris::Type_reference> const& expected_expression_type,
+        iris::Declaration_database const& declaration_database
+    )
+    {
+        iris::Lambda_expression const& lambda_expression = std::get<iris::Lambda_expression>(expression.data);
+
+        // The expected type supplies whatever the literal left out.
+        std::optional<iris::Lambda_type> const expected_lambda_type = resolve_lambda_type(declaration_database, expected_expression_type);
+
+        std::pmr::vector<iris::Type_reference> input_parameter_types;
+        input_parameter_types.reserve(lambda_expression.parameter_names.size());
+
+        for (std::size_t index = 0; index < lambda_expression.parameter_names.size(); ++index)
+        {
+            // An explicitly written parameter type always wins over the expected one.
+            if (index < lambda_expression.parameter_types.size() && lambda_expression.parameter_types[index].has_value())
+            {
+                input_parameter_types.push_back(lambda_expression.parameter_types[index].value());
+                continue;
+            }
+
+            if (expected_lambda_type.has_value() && index < expected_lambda_type->input_parameter_types.size())
+            {
+                input_parameter_types.push_back(expected_lambda_type->input_parameter_types[index]);
+                continue;
+            }
+
+            // Nothing to infer this parameter from.
+            return std::nullopt;
+        }
+
+        std::pmr::vector<iris::Type_reference> output_parameter_types;
+
+        if (lambda_expression.return_type.has_value())
+        {
+            output_parameter_types.push_back(lambda_expression.return_type.value());
+        }
+        else if (expected_lambda_type.has_value())
+        {
+            output_parameter_types = expected_lambda_type->output_parameter_types;
+        }
+        else
+        {
+            // Infer the return type from the body, with the resolved parameters in scope.
+            Scope body_scope = scope;
+            for (std::size_t index = 0; index < lambda_expression.parameter_names.size(); ++index)
+            {
+                body_scope.variables.push_back(
+                    create_variable(
+                        lambda_expression.parameter_names[index],
+                        input_parameter_types[index],
+                        false,
+                        false,
+                        std::optional<iris::Source_position>{std::nullopt}
+                    )
+                );
+            }
+
+            std::optional<iris::Type_reference> body_type = get_expression_type(
+                module_name,
+                function_declaration,
+                body_scope,
+                lambda_expression.body,
+                std::nullopt,
+                declaration_database
+            );
+
+            // A block body has no value of its own; its type comes from its returns.
+            if (!body_type.has_value())
+            {
+                body_type = get_block_body_return_type(
+                    module_name,
+                    function_declaration,
+                    body_scope,
+                    lambda_expression.body,
+                    declaration_database
+                );
+            }
+
+            if (body_type.has_value())
+                output_parameter_types.push_back(body_type.value());
+        }
+
+        return Type_info
+        {
+            .type = create_lambda_type_type_reference(std::move(input_parameter_types), std::move(output_parameter_types)),
+            .is_mutable = false,
+        };
+    }
+
+    static std::optional<Type_info> get_instantiate_expression_type_info(
+        std::string_view const module_name,
+        iris::Function_declaration const* const function_declaration,
+        Scope const& scope,
+        iris::Statement const& statement,
+        iris::Expression const& expression,
+        std::optional<iris::Type_reference> const& expected_expression_type,
+        iris::Declaration_database const& declaration_database
+    )
+    {
+        iris::Instantiate_expression const& instantiate_expression = std::get<iris::Instantiate_expression>(expression.data);
+
+        std::optional<iris::Type_reference> const type_to_instantiate =
+            expected_expression_type.has_value() ?
+            expected_expression_type.value() :            
+            get_type_to_instantiate(
+                module_name,
+                function_declaration,
+                scope,
+                statement,
+                expression,
+                instantiate_expression,
+                declaration_database
+            );
+
+        if (!type_to_instantiate.has_value())
+            return std::nullopt;
+
+        if (std::holds_alternative<iris::Array_slice_type>(type_to_instantiate->data))
+        {
+            return Type_info
+            {
+                .type = type_to_instantiate.value(),
+                .is_mutable = false,
+            };
+        }
+
+        if (std::holds_alternative<iris::Optional_type>(type_to_instantiate->data) ||
+            std::holds_alternative<iris::Fixed_capacity_array_type>(type_to_instantiate->data) ||
+            std::holds_alternative<iris::Simd_type>(type_to_instantiate->data) ||
+            std::holds_alternative<iris::Simd_mask_type>(type_to_instantiate->data))
+        {
+            return Type_info
+            {
+                .type = type_to_instantiate.value(),
+                .is_mutable = false,
+            };
+        }
+
+        if (std::holds_alternative<iris::Soa_array_type>(type_to_instantiate->data))
+        {
+            return Type_info
+            {
+                .type = type_to_instantiate.value(),
+                .is_mutable = false,
+            };
+        }
+
+        if (std::holds_alternative<iris::Soa_array_view_type>(type_to_instantiate->data))
+        {
+            return Type_info
+            {
+                .type = type_to_instantiate.value(),
+                .is_mutable = false,
+            };
+        }
+
+        if (is_primitive_type(type_to_instantiate.value()) || is_constant_array_type_reference(type_to_instantiate.value()))
+        {
+            return Type_info
+            {
+                .type = type_to_instantiate.value(),
+                .is_mutable = false,
+            };
+        }
+
+        std::optional<Declaration> const declaration = find_underlying_declaration(
+            declaration_database,
+            type_to_instantiate.value()
+        );
+        if (!declaration.has_value())
+            return std::nullopt;
+
+        if (std::holds_alternative<iris::Struct_declaration const*>(declaration->data) || std::holds_alternative<iris::Union_declaration const*>(declaration->data) || std::holds_alternative<iris::Type_constructor const*>(declaration->data) || std::holds_alternative<iris::Enum_declaration const*>(declaration->data))
+        {
+            return Type_info
+            {
+                .type = type_to_instantiate.value(),
+                .is_mutable = false,
+            };
+        }
+
+        return std::nullopt;
+    }
+
+    static std::optional<Type_info> get_reflection_expression_type_info(
+        std::string_view const module_name,
+        iris::Function_declaration const* const function_declaration,
+        Scope const& scope,
+        iris::Statement const& statement,
+        iris::Expression const& expression,
+        std::optional<iris::Type_reference> const& expected_expression_type,
+        iris::Declaration_database const& declaration_database
+    )
+    {
+        Reflection_expression const& data = std::get<iris::Reflection_expression>(expression.data);
+
+        if (data.name == "size_of" || data.name == "alignment_of" || data.name == "simd_lane_count")
+        {
+            return Type_info
+            {
+                .type = iris::create_integer_type_type_reference(64, false),
+                .is_mutable = false,
+            };   
+        }
+        else if (data.name == "member_count" || data.name == "member_offset" || data.name == "member_type" || data.name == "enum_count")
+        {
+            return Type_info
+            {
+                .type = iris::create_integer_type_type_reference(64, false),
+                .is_mutable = false,
+            };
+        }
+        else if (data.name == "enum_value")
+        {
+            return Type_info
+            {
+                .type = iris::create_integer_type_type_reference(32, true),
+                .is_mutable = false,
+            };
+        }
+        else if (data.name == "member_access")
+        {
+            if (data.type_arguments.size() != 1 || data.arguments.size() != 2)
+                return std::nullopt;
+
+            std::optional<Declaration> const declaration = find_underlying_declaration(declaration_database, data.type_arguments[0]);
+            if (!declaration.has_value())
+                return std::nullopt;
+
+            std::optional<std::uint64_t> const member_index = get_constant_integer_value(statement, statement.expressions[data.arguments[1].expression_index]);
+            if (!member_index.has_value())
+                return std::nullopt;
+
+            std::optional<iris::Type_reference> member_type = std::nullopt;
+            if (std::holds_alternative<Struct_declaration const*>(declaration.value().data))
+            {
+                Struct_declaration const& struct_declaration = *std::get<Struct_declaration const*>(declaration.value().data);
+                if (*member_index >= struct_declaration.member_types.size())
+                    return std::nullopt;
+
+                member_type = struct_declaration.member_types[*member_index];
+            }
+            else if (std::holds_alternative<Union_declaration const*>(declaration.value().data))
+            {
+                Union_declaration const& union_declaration = *std::get<Union_declaration const*>(declaration.value().data);
+                if (*member_index >= union_declaration.member_types.size())
+                    return std::nullopt;
+
+                member_type = union_declaration.member_types[*member_index];
+            }
+
+            if (!member_type.has_value())
+                return std::nullopt;
+
+            std::optional<Type_info> const value_type_info = get_expression_type_info(module_name, nullptr, scope, statement, statement.expressions[data.arguments[0].expression_index], std::nullopt, declaration_database);
+            bool const is_mutable = [&]() -> bool
+            {
+                if (!value_type_info.has_value())
+                    return false;
+
+                if (std::holds_alternative<iris::Pointer_type>(value_type_info->type.data))
+                    return std::get<iris::Pointer_type>(value_type_info->type.data).is_mutable;
+
+                return value_type_info->is_mutable;
+            }();
+
+            return Type_info
+            {
+                .type = std::move(member_type.value()),
+                .is_mutable = is_mutable,
+            };
+        }
+        else if (data.name == "member_name" || data.name == "type_name" || data.name == "enum_name")
+        {
+            return Type_info
+            {
+                .type = create_c_string_type_reference(false),
+                .is_mutable = false,
+            };
+        }
+        else if (data.name == "get_type_kind")
+        {
+            return Type_info
+            {
+                .type = create_custom_type_reference("iris.builtin", "Type_kind"),
+                .is_mutable = false,
+            };
+        }
+        else if (data.name == "type_of")
+        {
+            if (data.arguments.empty())
+                return std::nullopt;
+            
+            return get_expression_type_info(module_name, nullptr, scope, statement, statement.expressions[data.arguments[0].expression_index], std::nullopt, declaration_database);
+        }
+
+        return std::nullopt;
+    }
+
+    static std::optional<Type_info> get_unary_expression_type_info(
+        std::string_view const module_name,
+        iris::Function_declaration const* const function_declaration,
+        Scope const& scope,
+        iris::Statement const& statement,
+        iris::Expression const& expression,
+        std::optional<iris::Type_reference> const& expected_expression_type,
+        iris::Declaration_database const& declaration_database
+    )
+    {
+        Unary_expression const& data = std::get<iris::Unary_expression>(expression.data);
+
+        switch (data.operation)
+        {
+            case iris::Unary_operation::Not:
+                return get_not_expression_type_info(module_name, scope, statement, data, declaration_database);
+            case iris::Unary_operation::Bitwise_not:
+            case iris::Unary_operation::Minus:
+            case iris::Unary_operation::Pre_increment:
+            case iris::Unary_operation::Post_increment:
+            case iris::Unary_operation::Pre_decrement:
+            case iris::Unary_operation::Post_decrement:
+            {
+                std::optional<iris::Type_reference> type = get_expression_type(module_name, nullptr, scope, statement, statement.expressions[data.expression.expression_index], std::nullopt, declaration_database);
+                if (!type.has_value())
+                    return std::nullopt;
+
+                return Type_info
+                {
+                    .type = std::move(type.value()),
+                    .is_mutable = false,
+                };
+            }
+            case iris::Unary_operation::Indirection:
+            {
+                std::optional<iris::Type_reference> const expression_type = get_expression_type(module_name, nullptr, scope, statement, statement.expressions[data.expression.expression_index], std::nullopt, declaration_database);
+                if (!expression_type.has_value())
+                    return std::nullopt;
+
+                if (is_pointer(expression_type.value()))
+                {
+                    Pointer_type const& pointer_type = std::get<Pointer_type>(expression_type.value().data);
+                    if (pointer_type.element_type.empty())
+                        return std::nullopt;
+
+                    return Type_info
+                    {
+                        .type = pointer_type.element_type[0],
+                        .is_mutable = pointer_type.is_mutable,
+                    };
+                }
+                else
+                {
+                    return std::nullopt;
+                }
+            }
+            case iris::Unary_operation::Address_of:
+            {
+                std::optional<Type_info> const expression_type_info = get_expression_type_info(module_name, nullptr, scope, statement, statement.expressions[data.expression.expression_index], std::nullopt, declaration_database);
+                if (!expression_type_info.has_value())
+                {
+                    return Type_info
+                    {
+                        .type = create_pointer_type_type_reference({}, true),
+                        .is_mutable = false,
+                    };
+                }
+
+                return Type_info
+                {
+                    .type = create_pointer_type_type_reference({expression_type_info->type}, expression_type_info->is_mutable),
+                    .is_mutable = false,
+                };
+            }
+        }
+
+        return std::nullopt;
+    }
+
+    static std::optional<Type_info> get_variable_expression_type_info(
+        std::string_view const module_name,
+        iris::Function_declaration const* const function_declaration,
+        Scope const& scope,
+        iris::Statement const& statement,
+        iris::Expression const& expression,
+        std::optional<iris::Type_reference> const& expected_expression_type,
+        iris::Declaration_database const& declaration_database
+    )
+    {
+        Variable_expression const& data = std::get<iris::Variable_expression>(expression.data);
+
+        // Try variable:
+        {
+            auto const location = std::find_if(
+                scope.variables.begin(),
+                scope.variables.end(),
+                [&](Variable const& variable) -> bool {
+                    return variable.name == data.name;
+                }
+            );
+            if (location != scope.variables.end())
+            {
+                return Type_info
+                {
+                    .type = location->type,
+                    .is_mutable = location->is_mutable,
+                };
+            }
+        }
+
+        // Try declarations:
+        {
+            std::optional<Declaration> const declaration_optional = find_declaration(
+                declaration_database,
+                module_name,
+                data.name
+            );
+            if (declaration_optional.has_value())
+            {
+                if (std::holds_alternative<Global_variable_declaration const*>(declaration_optional->data))
+                {
+                    Global_variable_declaration const& global_variable_declaration = *std::get<Global_variable_declaration const*>(declaration_optional->data);
+                    if (global_variable_declaration.type.has_value())
+                    {
+                        return Type_info
+                        {
+                            .type = global_variable_declaration.type.value(),
+                            .is_mutable = global_variable_declaration.global_type == Global_variable_type::Mutable,
+                        };
+                    }
+
+                    std::optional<iris::Type_reference> type = get_expression_type(module_name, nullptr, scope, global_variable_declaration.initial_value, std::nullopt, declaration_database);
+                    if (!type.has_value())
+                        return std::nullopt;
+                
+                    return Type_info
+                    {
+                        .type = std::move(type.value()),
+                        .is_mutable = global_variable_declaration.global_type == Global_variable_type::Mutable,
+                    };
+                }
+                else if (std::holds_alternative<Function_declaration const*>(declaration_optional->data))
+                {
+                    Function_declaration const& function_declaration = *std::get<Function_declaration const*>(declaration_optional->data);
+                    
+                    return Type_info
+                    {
+                        .type = create_function_type_type_reference(
+                            function_declaration.type,
+                            function_declaration.input_parameter_names,
+                            function_declaration.output_parameter_names
+                        ),
+                        .is_mutable = false,
+                    };
+                }
+            }
+        }
+
+        // Try builtins:
+        {
+            if (is_builtin_function_name(data.name))
+            {
+                return Type_info
+                {
+                    .type = create_builtin_type_reference(data.name),
+                    .is_mutable = false,
+                };
+            }
+
+            if (data.name == "Type_kind")
+            {
+                std::optional<Declaration> const declaration_optional = find_underlying_declaration(
+                    declaration_database,
+                    "iris.builtin",
+                    "Type_kind"
+                );
+
+                if (declaration_optional.has_value())
+                {
+                    if (std::holds_alternative<Enum_declaration const*>(declaration_optional->data))
+                    {
+                        return Type_info
+                        {
+                            .type = create_custom_type_reference("iris.builtin", "Type_kind"),
+                            .is_mutable = false,
+                        };
+                    }
+                }
+            }
+        }
+
+        return std::nullopt;
+    }
+
     std::optional<Type_info> get_expression_type_info(
         std::string_view const module_name,
         iris::Function_declaration const* const function_declaration,
@@ -2290,807 +4179,19 @@ namespace iris::compiler
 
         if (std::holds_alternative<iris::Access_expression>(expression.data))
         {
-            Access_expression const& data = std::get<iris::Access_expression>(expression.data);
-            
-            std::optional<Type_info> const type_info = get_expression_type_info(module_name, nullptr, scope, statement, statement.expressions[data.expression.expression_index], std::nullopt, declaration_database);
-            std::optional<iris::Type_reference> const type_reference = type_info.has_value() ? std::optional<iris::Type_reference>{type_info->type} : std::optional<iris::Type_reference>{std::nullopt};
-
-            bool const is_import_alias_or_enum_name = !type_reference.has_value();
-            if (is_import_alias_or_enum_name)
-            {
-                iris::Expression const& left_hand_side_expression = statement.expressions[data.expression.expression_index];
-                
-                if (std::holds_alternative<iris::Variable_expression>(left_hand_side_expression.data))
-                {
-                    iris::Variable_expression const& variable_expression = std::get<iris::Variable_expression>(left_hand_side_expression.data);
-
-                    // Try import alias:
-                    {
-                        std::optional<Declaration> const declaration_optional = find_declaration_using_import_alias(
-                            declaration_database,
-                            module_name,
-                            variable_expression.name,
-                            data.member_name
-                        );
-
-                        if (declaration_optional.has_value())
-                        {
-                            std::optional<Declaration> const underling_declaration_optional = get_underlying_declaration(declaration_database, declaration_optional.value());
-                            if (underling_declaration_optional.has_value())
-                            {
-                                Declaration const& declaration = underling_declaration_optional.value();
-
-                                if (std::holds_alternative<Function_declaration const*>(declaration.data))
-                                {
-                                    Function_declaration const& function_declaration = *std::get<Function_declaration const*>(declaration.data);
-                                    return Type_info
-                                    {
-                                        .type = create_function_type_type_reference(function_declaration.type, function_declaration.input_parameter_names, function_declaration.output_parameter_names),
-                                        .is_mutable = false,
-                                    };
-                                }
-                                else if (std::holds_alternative<Global_variable_declaration const*>(declaration.data))
-                                {
-                                    Global_variable_declaration const& global_variable_declaration = *std::get<Global_variable_declaration const*>(declaration.data);
-                                    if (global_variable_declaration.type.has_value())
-                                    {
-                                        return Type_info
-                                        {
-                                            .type = global_variable_declaration.type.value(),
-                                            .is_mutable = global_variable_declaration.global_type == Global_variable_type::Mutable,
-                                        };    
-                                    }
-
-                                    std::optional<iris::Type_reference> value_type = get_expression_type(declaration.module_name, nullptr, scope, global_variable_declaration.initial_value, std::nullopt, declaration_database);
-                                    if (!value_type.has_value())
-                                        return std::nullopt;
-
-                                    return Type_info
-                                    {
-                                        .type = std::move(value_type.value()),
-                                        .is_mutable = global_variable_declaration.global_type == Global_variable_type::Mutable,
-                                    };
-                                }
-
-                                Import_module_with_alias const* import_alias = find_import_module_with_alias(
-                                    get_module_dependencies(declaration_database, module_name),
-                                    variable_expression.name
-                                );
-                                assert(import_alias != nullptr);
-
-                                return Type_info
-                                {
-                                    .type = create_custom_type_reference(import_alias->module_name, data.member_name),
-                                    .is_mutable = false,
-                                };
-                            }
-                        }
-                    }
-
-                    // Try enum
-                    {
-                        std::optional<Declaration> const declaration_optional = find_underlying_declaration(
-                            declaration_database,
-                            module_name,
-                            variable_expression.name
-                        );
-
-                        if (declaration_optional.has_value())
-                        {
-                            if (std::holds_alternative<Enum_declaration const*>(declaration_optional->data))
-                            {
-                                return Type_info
-                                {
-                                    .type = create_custom_type_reference(module_name, variable_expression.name),
-                                    .is_mutable = false,
-                                };
-                            }
-                        }
-                    }
-                }
-
-                return std::nullopt;
-            }
-            else if (std::holds_alternative<iris::Array_slice_type>(type_reference.value().data))
-            {
-                iris::Array_slice_type const& array_slice_type = std::get<iris::Array_slice_type>(type_reference.value().data);
-
-                if (data.member_name == "data")
-                {
-                    return Type_info
-                    {
-                        .type = create_pointer_type_type_reference(array_slice_type.element_type, array_slice_type.is_mutable),
-                        .is_mutable = false,
-                    };
-                }
-                else if (data.member_name == "length")
-                {
-                    return Type_info
-                    {
-                        .type = iris::create_integer_type_type_reference(64, false),
-                        .is_mutable = false,
-                    };
-                }
-                else if (data.member_name == "view")
-                {
-                    return get_view_member_type_info();
-                }
-
-                return std::nullopt;
-            }
-            else if (std::holds_alternative<iris::Fixed_capacity_array_type>(type_reference.value().data))
-            {
-                if (data.member_name == "length" || data.member_name == "capacity")
-                {
-                    return Type_info
-                    {
-                        .type = iris::create_integer_type_type_reference(64, false),
-                        .is_mutable = false,
-                    };
-                }
-                else if (std::optional<std::string_view> const method_name = get_fixed_capacity_array_method_builtin_name(data.member_name); method_name.has_value())
-                {
-                    return Type_info
-                    {
-                        .type = create_builtin_type_reference(std::pmr::string{method_name.value()}),
-                        .is_mutable = false,
-                    };
-                }
-
-                return std::nullopt;
-            }
-            else if (std::holds_alternative<iris::Optional_type>(type_reference.value().data))
-            {
-                iris::Optional_type const& optional_type = std::get<iris::Optional_type>(type_reference.value().data);
-
-                if (data.member_name == "value")
-                {
-                    if (optional_type.value_type.empty())
-                        return std::nullopt;
-
-                    return Type_info
-                    {
-                        .type = optional_type.value_type.front(),
-                        .is_mutable = false,
-                    };
-                }
-                else if (data.member_name == "has_value")
-                {
-                    return Type_info
-                    {
-                        .type = iris::create_bool_type_reference(),
-                        .is_mutable = false,
-                    };
-                }
-
-                return std::nullopt;
-            }
-            else if (std::holds_alternative<iris::Soa_array_type>(type_reference.value().data))
-            {
-                if (data.member_name == "data")
-                {
-                    return Type_info
-                    {
-                        .type = create_pointer_type_type_reference({}, type_info->is_mutable),
-                        .is_mutable = false,
-                    };
-                }
-                else if (data.member_name == "length")
-                {
-                    return Type_info
-                    {
-                        .type = iris::create_integer_type_type_reference(64, false),
-                        .is_mutable = false,
-                    };
-                }
-                else if (data.member_name == "view")
-                {
-                    return get_view_member_type_info();
-                }
-
-                return std::nullopt;
-            }
-            else if (std::holds_alternative<iris::Soa_array_view_type>(type_reference.value().data))
-            {
-                if (data.member_name == "data")
-                {
-                    return Type_info
-                    {
-                        .type = create_pointer_type_type_reference({}, type_info->is_mutable),
-                        .is_mutable = false,
-                    };
-                }
-                else if (data.member_name == "length" || data.member_name == "start_index" || data.member_name == "end_index")
-                {
-                    return Type_info
-                    {
-                        .type = iris::create_integer_type_type_reference(64, false),
-                        .is_mutable = false,
-                    };
-                }
-                else if (data.member_name == "view")
-                {
-                    return get_view_member_type_info();
-                }
-
-                return std::nullopt;
-            }
-            else if (std::holds_alternative<iris::Custom_type_reference>(type_reference.value().data))
-            {
-                iris::Custom_type_reference const custom_type_reference = std::get<iris::Custom_type_reference>(type_reference.value().data);
-
-                std::optional<Type_reference> const underlying_type = get_underlying_type(
-                    declaration_database,
-                    type_reference.value()
-                );
-                if (underlying_type.has_value() && std::holds_alternative<iris::Type_instance>(underlying_type->data))
-                {
-                    Type_instance const& type_instance = std::get<iris::Type_instance>(underlying_type->data);
-                    Declaration_instance_storage const storage = instantiate_type_instance(declaration_database, type_instance);
-                    if (std::holds_alternative<iris::Struct_declaration>(storage.data))
-                    {
-                        Struct_declaration const& struct_declaration = std::get<iris::Struct_declaration>(storage.data);
-
-                        auto const location = std::find_if(
-                            struct_declaration.member_names.begin(),
-                            struct_declaration.member_names.end(),
-                            [&](std::pmr::string const& member_name) -> bool {
-                                return member_name == data.member_name;
-                            }
-                        );
-                        if (location != struct_declaration.member_names.end())
-                        {
-                            std::size_t const member_index = std::distance(struct_declaration.member_names.begin(), location);
-                            return Type_info
-                            {
-                                .type = struct_declaration.member_types[member_index],
-                                .is_mutable = type_info->is_mutable,
-                            };
-                        }
-                    }
-                }
-                
-                std::optional<Declaration> const declaration = find_underlying_declaration(
-                    declaration_database,
-                    type_reference.value()
-                );
-                if (!declaration.has_value())
-                    return std::nullopt;
-
-                std::optional<Type_reference> const member_type = get_declaration_member_type(
-                    declaration.value(),
-                    data.member_name
-                );
-                if (member_type.has_value())
-                {
-                    return Type_info
-                    {
-                        .type = member_type.value(),
-                        .is_mutable = type_info->is_mutable,
-                    };
-                }
-
-                std::optional<Type_info> const implicit_function_type = get_implicit_function_type(
-                    declaration_database,
-                    module_name,
-                    declaration->module_name,
-                    data.member_name
-                );
-                if (implicit_function_type.has_value())
-                    return implicit_function_type;
-
-                std::optional<iris::Custom_type_reference> const type_instance_name = unmangle_type_instance_name(custom_type_reference.name);
-                if (type_instance_name.has_value())
-                {
-                    iris::Type_reference const& implicit_custom_type_reference = create_custom_type_reference(type_instance_name->module_reference.name, data.member_name);
-                    std::optional<Declaration> const implicit_declaration = find_declaration(
-                        declaration_database,
-                        type_instance_name->module_reference.name,
-                        data.member_name
-                    );
-                    if (implicit_declaration.has_value())
-                    {
-                        return Type_info
-                        {
-                            .type = implicit_custom_type_reference,
-                            .is_mutable = false,
-                        };
-                    }
-                }
-
-                return std::nullopt;
-            }
-            else if (std::holds_alternative<iris::Type_instance>(type_reference.value().data))
-            {
-                Type_instance const& type_instance = std::get<iris::Type_instance>(type_reference.value().data);
-                Declaration_instance_storage const storage = instantiate_type_instance(declaration_database, type_instance);
-                if (std::holds_alternative<iris::Struct_declaration>(storage.data))
-                {
-                    Struct_declaration const& struct_declaration = std::get<iris::Struct_declaration>(storage.data);
-                    
-                    auto const location = std::find_if(
-                        struct_declaration.member_names.begin(),
-                        struct_declaration.member_names.end(),
-                        [&](std::pmr::string const& member_name) -> bool {
-                            return member_name == data.member_name;
-                        }
-                    );
-                    if (location != struct_declaration.member_names.end())
-                    {
-                        std::size_t const member_index = std::distance(struct_declaration.member_names.begin(), location);
-                        return Type_info
-                        {
-                            .type = struct_declaration.member_types[member_index],
-                            .is_mutable = type_info->is_mutable,
-                        };
-                    }
-
-                    // If member is not found, then try to find function in the module
-                    iris::Type_reference const& custom_type_reference = create_custom_type_reference(type_instance.type_constructor.module_reference.name, data.member_name);
-                    std::optional<Declaration> const declaration = find_declaration(
-                        declaration_database,
-                        custom_type_reference
-                    );
-                    if (!declaration.has_value())
-                        return std::nullopt;
-
-                    return Type_info
-                    {
-                        .type = custom_type_reference,
-                        .is_mutable = false,
-                    };
-                }
-            }
-
-            return std::nullopt; // TODO@instances
+            return get_access_expression_type_info(module_name, function_declaration, scope, statement, expression, expected_expression_type, declaration_database);
         }
         else if (std::holds_alternative<iris::Access_array_expression>(expression.data))
         {
-            iris::Access_array_expression const& data = std::get<iris::Access_array_expression>(expression.data);
-
-            iris::Expression const& left_hand_side_expression = statement.expressions[data.expression.expression_index];
-            if (std::holds_alternative<iris::Dereference_and_access_expression>(left_hand_side_expression.data))
-            {
-                iris::Dereference_and_access_expression const& dereference_and_access_expression = std::get<iris::Dereference_and_access_expression>(left_hand_side_expression.data);
-
-                std::optional<Type_info> const soa_type_info = get_expression_type_info(
-                    module_name,
-                    nullptr,
-                    scope,
-                    statement,
-                    statement.expressions[dereference_and_access_expression.expression.expression_index],
-                    std::nullopt,
-                    declaration_database
-                );
-                if (
-                    soa_type_info.has_value() &&
-                    (
-                        std::holds_alternative<iris::Soa_array_type>(soa_type_info->type.data) ||
-                        std::holds_alternative<iris::Soa_array_view_type>(soa_type_info->type.data)
-                    )
-                )
-                {
-                    std::optional<iris::Type_reference> const element_type = iris::get_element_or_pointee_type(soa_type_info->type);
-                    if (!element_type.has_value())
-                        return std::nullopt;
-
-                    std::optional<Declaration> const declaration = find_underlying_declaration(
-                        declaration_database,
-                        element_type.value()
-                    );
-                    if (!declaration.has_value())
-                        return std::nullopt;
-
-                    std::optional<iris::Type_reference> const member_type = get_declaration_member_type(
-                        declaration.value(),
-                        dereference_and_access_expression.member_name
-                    );
-                    if (!member_type.has_value())
-                        return std::nullopt;
-
-                    bool const is_member_mutable =
-                        std::holds_alternative<iris::Soa_array_view_type>(soa_type_info->type.data) ?
-                        std::get<iris::Soa_array_view_type>(soa_type_info->type.data).is_mutable :
-                        soa_type_info->is_mutable;
-
-                    return Type_info
-                    {
-                        .type = member_type.value(),
-                        .is_mutable = is_member_mutable,
-                    };
-                }
-            }
-
-            std::optional<Type_info> const lhs_type_info = get_expression_type_info(module_name, nullptr, scope, statement, statement.expressions[data.expression.expression_index], std::nullopt, declaration_database);;
-            std::optional<iris::Type_reference> const lhs_type_reference = lhs_type_info.has_value() ? std::optional<iris::Type_reference>{lhs_type_info->type} : std::optional<iris::Type_reference>{std::nullopt};
-            if (!lhs_type_reference.has_value())
-                return std::nullopt;
-
-            if (std::holds_alternative<iris::Array_slice_type>(lhs_type_reference->data))
-            {
-                iris::Array_slice_type const& array_type = std::get<iris::Array_slice_type>(lhs_type_reference->data);
-                if (array_type.element_type.empty())
-                    return std::nullopt;
-
-                return Type_info
-                {
-                    .type = array_type.element_type[0],
-                    .is_mutable = array_type.is_mutable,
-                };
-            }
-            else if (std::holds_alternative<iris::Constant_array_type>(lhs_type_reference->data))
-            {
-                iris::Constant_array_type const& array_type = std::get<iris::Constant_array_type>(lhs_type_reference->data);
-                if (array_type.value_type.empty())
-                    return std::nullopt;
-
-                return Type_info
-                {
-                    .type = array_type.value_type[0],
-                    .is_mutable = lhs_type_info->is_mutable,
-                };
-            }
-            else if (std::holds_alternative<iris::Fixed_capacity_array_type>(lhs_type_reference->data))
-            {
-                iris::Fixed_capacity_array_type const& array_type = std::get<iris::Fixed_capacity_array_type>(lhs_type_reference->data);
-                if (array_type.value_type.empty())
-                    return std::nullopt;
-
-                return Type_info
-                {
-                    .type = array_type.value_type[0],
-                    .is_mutable = lhs_type_info->is_mutable,
-                };
-            }
-            else if (std::holds_alternative<iris::Soa_array_type>(lhs_type_reference->data))
-            {
-                iris::Soa_array_type const& array_type = std::get<iris::Soa_array_type>(lhs_type_reference->data);
-                if (array_type.value_type.empty())
-                    return std::nullopt;
-
-                return Type_info
-                {
-                    .type = array_type.value_type[0],
-                    .is_mutable = lhs_type_info->is_mutable,
-                };
-            }
-            else if (std::holds_alternative<iris::Soa_array_view_type>(lhs_type_reference->data))
-            {
-                iris::Soa_array_view_type const& array_type = std::get<iris::Soa_array_view_type>(lhs_type_reference->data);
-                if (array_type.value_type.empty())
-                    return std::nullopt;
-
-                return Type_info
-                {
-                    .type = array_type.value_type[0],
-                    .is_mutable = array_type.is_mutable,
-                };
-            }
-            else if (std::holds_alternative<iris::Pointer_type>(lhs_type_reference->data))
-            {
-                iris::Pointer_type const& pointer_type = std::get<iris::Pointer_type>(lhs_type_reference->data);
-                if (pointer_type.element_type.empty())
-                    return std::nullopt;
-                
-                return Type_info
-                {
-                    .type = pointer_type.element_type[0],
-                    .is_mutable = pointer_type.is_mutable,
-                };
-            }
-
-            return std::nullopt;
+            return get_access_array_expression_type_info(module_name, function_declaration, scope, statement, expression, expected_expression_type, declaration_database);
         }
         else if (std::holds_alternative<iris::Binary_expression>(expression.data))
         {
-            Binary_expression const& data = std::get<iris::Binary_expression>(expression.data);
-
-            switch (data.operation)
-            {
-                case iris::Binary_operation::Equal:
-                case iris::Binary_operation::Not_equal:
-                case iris::Binary_operation::Less_than:
-                case iris::Binary_operation::Less_than_or_equal_to:
-                case iris::Binary_operation::Greater_than:
-                case iris::Binary_operation::Greater_than_or_equal_to:
-                case iris::Binary_operation::Logical_and:
-                case iris::Binary_operation::Logical_or:
-                case iris::Binary_operation::Has: {
-                    return Type_info
-                    {
-                        .type = create_bool_type_reference(),
-                        .is_mutable = false,
-                    };
-                }
-                case iris::Binary_operation::Add:
-                case iris::Binary_operation::Subtract:
-                case iris::Binary_operation::Multiply:
-                case iris::Binary_operation::Divide:
-                case iris::Binary_operation::Modulus:
-                case iris::Binary_operation::Bitwise_and:
-                case iris::Binary_operation::Bitwise_or:
-                case iris::Binary_operation::Bitwise_xor:
-                case iris::Binary_operation::Bit_shift_left:
-                case iris::Binary_operation::Bit_shift_right:
-                default: {
-                    std::optional<iris::Type_reference> type = get_expression_type(module_name, nullptr, scope, statement, statement.expressions[data.left_hand_side.expression_index], std::nullopt, declaration_database);
-                    if (!type.has_value())
-                        return std::nullopt;
-
-                    return Type_info
-                    {
-                        .type = std::move(type.value()),
-                        .is_mutable = false,
-                    };
-                }
-            }
+            return get_binary_expression_type_info(module_name, scope, statement, std::get<iris::Binary_expression>(expression.data), declaration_database);
         }
         else if (std::holds_alternative<iris::Call_expression>(expression.data))
         {
-            Call_expression const& data = std::get<iris::Call_expression>(expression.data);
-
-            std::optional<iris::Type_reference> const type_reference = get_expression_type(module_name, nullptr, scope, statement, statement.expressions[data.expression.expression_index], std::nullopt, declaration_database);
-
-            if (type_reference.has_value() && std::holds_alternative<iris::Builtin_type_reference>(type_reference.value().data))
-            {
-                iris::Builtin_type_reference const& builtin_type_reference = std::get<iris::Builtin_type_reference>(type_reference.value().data);
-                
-                if (builtin_type_reference.value == "check")
-                {
-                    return std::nullopt;
-                }
-                else if (builtin_type_reference.value == "fixed_capacity_array_push" || builtin_type_reference.value == "fixed_capacity_array_clear")
-                {
-                    return std::nullopt;
-                }
-                else if (builtin_type_reference.value == "fixed_capacity_array_pop")
-                {
-                    // The receiver is `a` in `a.pop()`, or the pointer `p` in `p->pop()`.
-                    iris::Expression const& callable_expression = statement.expressions[data.expression.expression_index];
-                    std::optional<iris::Expression_index> receiver_index = std::nullopt;
-                    if (std::holds_alternative<iris::Access_expression>(callable_expression.data))
-                        receiver_index = std::get<iris::Access_expression>(callable_expression.data).expression;
-                    else if (std::holds_alternative<iris::Dereference_and_access_expression>(callable_expression.data))
-                        receiver_index = std::get<iris::Dereference_and_access_expression>(callable_expression.data).expression;
-                    if (!receiver_index.has_value())
-                        return std::nullopt;
-
-                    std::optional<iris::Type_reference> receiver_type = get_expression_type(module_name, nullptr, scope, statement, statement.expressions[receiver_index->expression_index], std::nullopt, declaration_database);
-                    if (!receiver_type.has_value())
-                        return std::nullopt;
-
-                    if (is_pointer(receiver_type.value()))
-                        receiver_type = remove_pointer(receiver_type.value());
-                    if (!receiver_type.has_value())
-                        return std::nullopt;
-
-                    std::optional<iris::Type_reference> value_type = iris::get_fixed_capacity_array_value_type(receiver_type.value());
-                    if (!value_type.has_value())
-                        return std::nullopt;
-
-                    return Type_info
-                    {
-                        .type = std::move(value_type.value()),
-                        .is_mutable = false,
-                    };
-                }
-                else if (builtin_type_reference.value == "create_array_slice_from_pointer")
-                {
-                    std::pmr::vector<iris::Type_reference> element_type;
-                    bool is_mutable = false;
-
-                    if (data.arguments.size() > 0)
-                    {
-                        std::optional<Type_info> const first_argument_type_info = get_expression_type_info(module_name, nullptr, scope, statement, statement.expressions[data.arguments[0].expression_index], std::nullopt, declaration_database);
-                        if (first_argument_type_info.has_value() && std::holds_alternative<Pointer_type>(first_argument_type_info->type.data))
-                        {
-                            Pointer_type const& pointer_type = std::get<Pointer_type>(first_argument_type_info->type.data);
-
-                            if (!pointer_type.element_type.empty())
-                                element_type.push_back(pointer_type.element_type[0]);
-
-                            is_mutable = pointer_type.is_mutable;
-                        }
-                    }
-
-                    return Type_info
-                    {
-                        .type = create_array_slice_type_reference(element_type, is_mutable),
-                        .is_mutable = false,
-                    };
-                }
-                else if (builtin_type_reference.value == "create_stack_array_uninitialized")
-                {
-                    // This will generate a validation error as there is no element type.
-                    return Type_info
-                    {
-                        .type = create_array_slice_type_reference({}, true),
-                        .is_mutable = false,
-                    };
-                }
-                else if (builtin_type_reference.value == "create_optional")
-                {
-                    // create_optional(value) deduces Optional::<type_of(value)>.
-                    // create_optional() without a type argument produces a validation error.
-                    std::pmr::vector<iris::Type_reference> value_type;
-
-                    if (data.arguments.size() > 0)
-                    {
-                        std::optional<Type_info> const first_argument_type_info = get_expression_type_info(module_name, nullptr, scope, statement, statement.expressions[data.arguments[0].expression_index], std::nullopt, declaration_database);
-
-                        if (first_argument_type_info.has_value())
-                            value_type.push_back(first_argument_type_info->type);
-                    }
-
-                    return Type_info
-                    {
-                        .type = create_optional_type_reference(std::move(value_type)),
-                        .is_mutable = false,
-                    };
-                }
-                else if (builtin_type_reference.value == "offset_pointer")
-                {
-                    if (data.arguments.size() == 0)
-                        return std::nullopt;
-                    
-                    std::optional<Type_info> const first_argument_type_info = get_expression_type_info(module_name, nullptr, scope, statement, statement.expressions[data.arguments[0].expression_index], std::nullopt, declaration_database);
-                    return first_argument_type_info;
-                }
-                else if (builtin_type_reference.value == "reinterpret_as")
-                {
-                    // This will generate a validation error as there is no element type.
-                    return Type_info
-                    {
-                        .type = {},
-                        .is_mutable = false,
-                    };
-                }
-                else if (builtin_type_reference.value == "create_soa_array_view_from_pointer")
-                {
-                    // This will generate a validation error as there is no element type.
-                    return Type_info
-                    {
-                        .type = {},
-                        .is_mutable = false,
-                    };
-                }
-                else if (builtin_type_reference.value == "calculate_soa_array_size_bytes")
-                {
-                    // This will generate a validation error as there is no element type.
-                    return Type_info
-                    {
-                        .type = {},
-                        .is_mutable = false,
-                    };
-                }
-                else if (builtin_type_reference.value == "soa_array_view")
-                {
-                    iris::Expression const& callable_expression = statement.expressions[data.expression.expression_index];
-
-                    std::optional<Type_info> receiver_type_info = std::nullopt;
-                    if (std::holds_alternative<iris::Access_expression>(callable_expression.data))
-                    {
-                        iris::Access_expression const& access_expression = std::get<iris::Access_expression>(callable_expression.data);
-                        receiver_type_info = get_expression_type_info(
-                            module_name,
-                            nullptr,
-                            scope,
-                            statement,
-                            statement.expressions[access_expression.expression.expression_index],
-                            std::nullopt,
-                            declaration_database
-                        );
-                    }
-                    else if (std::holds_alternative<iris::Dereference_and_access_expression>(callable_expression.data))
-                    {
-                        iris::Dereference_and_access_expression const& access_expression = std::get<iris::Dereference_and_access_expression>(callable_expression.data);
-                        receiver_type_info = get_expression_type_info(
-                            module_name,
-                            nullptr,
-                            scope,
-                            statement,
-                            statement.expressions[access_expression.expression.expression_index],
-                            std::nullopt,
-                            declaration_database
-                        );
-                    }
-
-                    if (!receiver_type_info.has_value())
-                        return std::nullopt;
-
-                    std::optional<iris::Type_reference> const underlying_receiver_type = get_underlying_type(
-                        declaration_database,
-                        receiver_type_info->type
-                    );
-                    if (!underlying_receiver_type.has_value())
-                        return std::nullopt;
-
-                    // A view of a view or of a slice has the receiver's own type.
-                    if (std::holds_alternative<iris::Soa_array_view_type>(underlying_receiver_type->data) || std::holds_alternative<iris::Array_slice_type>(underlying_receiver_type->data))
-                        return get_sub_view_type_info(underlying_receiver_type.value());
-
-                    if (!std::holds_alternative<iris::Soa_array_type>(underlying_receiver_type->data))
-                        return std::nullopt;
-
-                    iris::Soa_array_type const& soa_array_type = std::get<iris::Soa_array_type>(underlying_receiver_type->data);
-                    if (soa_array_type.value_type.empty())
-                        return std::nullopt;
-
-                    iris::Type_reference const soa_array_view_type =
-                    {
-                        .data = iris::Soa_array_view_type
-                        {
-                            .value_type = {soa_array_type.value_type[0]},
-                            .is_mutable = receiver_type_info->is_mutable,
-                        }
-                    };
-
-                    return Type_info
-                    {
-                        .type = soa_array_view_type,
-                        .is_mutable = false,
-                    };
-                }
-            }
-            else if (std::optional<iris::Lambda_type> const lambda_type = resolve_lambda_type(declaration_database, type_reference); lambda_type.has_value())
-            {
-                // Calling a lambda-typed value yields the lambda's output type.
-                if (lambda_type->output_parameter_types.empty())
-                    return std::nullopt;
-
-                return Type_info
-                {
-                    .type = lambda_type->output_parameter_types[0],
-                    .is_mutable = false,
-                };
-            }
-            else if (!type_reference.has_value() || !std::holds_alternative<iris::Function_pointer_type>(type_reference.value().data))
-            {
-                std::optional<Deduced_instance_call> const deduced_instance_call = deduce_instance_call_arguments(
-                    declaration_database,
-                    module_name,
-                    scope,
-                    statement,
-                    data,
-                    {}
-                );
-                if (deduced_instance_call.has_value())
-                {
-                    Instance_call_key const key = {
-                        .module_name = deduced_instance_call->custom_type_reference.module_reference.name,
-                        .function_constructor_name = deduced_instance_call->custom_type_reference.name,
-                        .arguments = deduced_instance_call->arguments
-                    };
-
-                    Function_expression const call_instance = create_instance_call_expression_value(
-                        deduced_instance_call->function_constructor,
-                        deduced_instance_call->arguments,
-                        key
-                    );
-
-                    if (!call_instance.declaration.type.output_parameter_types.empty())
-                    {
-                        return Type_info
-                        {
-                            .type = call_instance.declaration.type.output_parameter_types[0],
-                            .is_mutable = false,
-                        };
-                    }
-                }
-
-                return std::nullopt;
-            }
-
-            iris::Function_pointer_type const& function_pointer_type = std::get<iris::Function_pointer_type>(type_reference.value().data);
-
-            if (function_pointer_type.type.output_parameter_types.empty())
-                return std::nullopt;
-
-            return Type_info
-            {
-                .type = function_pointer_type.type.output_parameter_types[0],
-                .is_mutable = false,
-            };
+            return get_call_expression_type_info(module_name, function_declaration, scope, statement, expression, expected_expression_type, declaration_database);
         }
         else if (std::holds_alternative<iris::Cast_expression>(expression.data))
         {
@@ -3112,35 +4213,7 @@ namespace iris::compiler
         }
         else if (std::holds_alternative<iris::Constant_array_expression>(expression.data))
         {
-            Constant_array_expression const& data = std::get<iris::Constant_array_expression>(expression.data);
-            if (data.array_data.empty())
-            {
-                if (expected_expression_type.has_value())
-                {
-                    return Type_info
-                    {
-                        .type = expected_expression_type.value(),
-                        .is_mutable = false,
-                    };
-                }
-
-                // For empty array and no expected type, we assume it's an empty array of Int32:
-                return Type_info
-                {
-                    .type = create_constant_array_type_reference({create_integer_type_type_reference(32, true)}, data.array_data.size()),
-                    .is_mutable = false,
-                };
-            }
-
-            std::optional<iris::Type_reference> const element_type = get_expression_type(module_name, nullptr, scope, data.array_data[0], std::nullopt, declaration_database);
-            if (!element_type.has_value())
-                return std::nullopt;
-
-            return Type_info
-            {
-                .type = create_constant_array_type_reference({element_type.value()}, data.array_data.size()),
-                .is_mutable = false,
-            };
+            return get_constant_array_expression_type_info(module_name, function_declaration, scope, statement, expression, expected_expression_type, declaration_database);
         }
         else if (std::holds_alternative<iris::Defer_expression>(expression.data))
         {
@@ -3157,440 +4230,19 @@ namespace iris::compiler
         }
         else if (std::holds_alternative<iris::Dereference_and_access_expression>(expression.data))
         {
-            Dereference_and_access_expression const& data = std::get<iris::Dereference_and_access_expression>(expression.data);
-
-            std::optional<Type_reference> const left_side_type = get_expression_type(module_name, nullptr, scope, statement, statement.expressions[data.expression.expression_index], std::nullopt, declaration_database);
-            if (!left_side_type.has_value() || !is_non_void_pointer(left_side_type.value()) || !is_pointer(left_side_type.value()))
-                return std::nullopt;
-
-            iris::Pointer_type const& pointer_type = std::get<iris::Pointer_type>(left_side_type->data);
-
-            std::optional<Type_reference> const left_side_value_type = remove_pointer(left_side_type.value());
-            if (!left_side_value_type.has_value())
-                return std::nullopt;
-
-            // `p->length`, `p->capacity` and `p->push(...)` on a *Fixed_capacity_array. The methods
-            // can mutate only through a *mutable pointer, which validation checks.
-            if (std::holds_alternative<iris::Fixed_capacity_array_type>(left_side_value_type->data))
-            {
-                if (data.member_name == "length" || data.member_name == "capacity")
-                {
-                    return Type_info
-                    {
-                        .type = iris::create_integer_type_type_reference(64, false),
-                        .is_mutable = false,
-                    };
-                }
-                else if (std::optional<std::string_view> const method_name = get_fixed_capacity_array_method_builtin_name(data.member_name); method_name.has_value())
-                {
-                    return Type_info
-                    {
-                        .type = create_builtin_type_reference(std::pmr::string{method_name.value()}),
-                        .is_mutable = false,
-                    };
-                }
-
-                return std::nullopt;
-            }
-
-            std::optional<Type_reference> const underlying_type =
-                std::holds_alternative<iris::Custom_type_reference>(left_side_value_type->data) ?
-                get_underlying_type(declaration_database, left_side_value_type.value()) :
-                left_side_value_type;
-
-            if (underlying_type.has_value() && std::holds_alternative<iris::Type_instance>(underlying_type->data))
-            {
-                Type_instance const& type_instance = std::get<iris::Type_instance>(underlying_type->data);
-                Declaration_instance_storage const storage = instantiate_type_instance(declaration_database, type_instance);
-                if (std::holds_alternative<iris::Struct_declaration>(storage.data))
-                {
-                    Struct_declaration const& struct_declaration = std::get<iris::Struct_declaration>(storage.data);
-                    auto const location = std::find_if(
-                        struct_declaration.member_names.begin(),
-                        struct_declaration.member_names.end(),
-                        [&](std::pmr::string const& member_name) -> bool {
-                            return member_name == data.member_name;
-                        }
-                    );
-                    if (location != struct_declaration.member_names.end())
-                    {
-                        std::size_t const member_index = std::distance(struct_declaration.member_names.begin(), location);
-                        return Type_info
-                        {
-                            .type = struct_declaration.member_types[member_index],
-                            .is_mutable = pointer_type.is_mutable,
-                        };
-                    }
-                }
-            }
-
-            std::optional<Declaration> const declaration = find_underlying_declaration(declaration_database, left_side_value_type.value());
-            if (!declaration.has_value())
-                return std::nullopt;
-
-            std::optional<iris::Type_reference> member_type = get_declaration_member_type(
-                declaration.value(),
-                data.member_name
-            );
-            if (!member_type.has_value())
-            {
-                std::optional<Type_info> const implicit_function_type = get_implicit_function_type(
-                    declaration_database,
-                    module_name,
-                    declaration->module_name,
-                    data.member_name
-                );
-                return implicit_function_type;
-            }
-
-            return Type_info
-            {
-                .type = std::move(member_type.value()),
-                .is_mutable = pointer_type.is_mutable,
-            };
+            return get_dereference_and_access_expression_type_info(module_name, function_declaration, scope, statement, expression, expected_expression_type, declaration_database);
         }
         else if (std::holds_alternative<iris::Instance_call_expression>(expression.data))
         {
-            Instance_call_expression const& data = std::get<iris::Instance_call_expression>(expression.data);
-
-            // Check builtin functions:
-            {
-                iris::Expression const& left_hand_side = statement.expressions[data.left_hand_side.expression_index];
-                if (std::holds_alternative<iris::Variable_expression>(left_hand_side.data))
-                {
-                    iris::Variable_expression const& variable_expression = std::get<iris::Variable_expression>(left_hand_side.data);
-                    
-                    if (variable_expression.name == "create_stack_array_uninitialized")
-                    {
-                        std::pmr::vector<iris::Type_reference> element_type;
-                        if (data.arguments.size() > 0)
-                        {
-                            iris::Statement const argument = data.arguments[0];
-                            if (!argument.expressions.empty() && std::holds_alternative<iris::Type_expression>(argument.expressions[0].data))
-                            {
-                                iris::Type_expression const& type_expression = std::get<iris::Type_expression>(argument.expressions[0].data);
-                                element_type.push_back(type_expression.type);
-                            }
-                        }
-
-                        iris::Function_type function_type
-                        {
-                            .input_parameter_types = {create_integer_type_type_reference(64, false)},
-                            .output_parameter_types = {create_array_slice_type_reference(element_type, true)},
-                            .is_variadic = false,
-                        };
-
-                        return Type_info
-                        {
-                            .type = create_function_type_type_reference(std::move(function_type), {"length"}, {"stack_array"}),
-                            .is_mutable = false,
-                        };
-                    }
-                    else if (variable_expression.name == "create_optional")
-                    {
-                        std::pmr::vector<iris::Type_reference> value_type;
-                        if (data.arguments.size() > 0)
-                        {
-                            iris::Statement const argument = data.arguments[0];
-                            if (!argument.expressions.empty() && std::holds_alternative<iris::Type_expression>(argument.expressions[0].data))
-                            {
-                                iris::Type_expression const& type_expression = std::get<iris::Type_expression>(argument.expressions[0].data);
-                                value_type.push_back(type_expression.type);
-                            }
-                        }
-
-                        iris::Function_type function_type
-                        {
-                            .input_parameter_types = {},
-                            .output_parameter_types = {create_optional_type_reference(value_type)},
-                            .is_variadic = false,
-                        };
-
-                        return Type_info
-                        {
-                            .type = create_function_type_type_reference(std::move(function_type), {}, {"optional"}),
-                            .is_mutable = false,
-                        };
-                    }
-                    else if (variable_expression.name == "reinterpret_as")
-                    {
-                        std::pmr::vector<iris::Type_reference> element_type;
-                        if (data.arguments.size() > 0)
-                        {
-                            iris::Statement const argument = data.arguments[0];
-                            if (!argument.expressions.empty())
-                            {
-                                if (std::holds_alternative<iris::Type_expression>(argument.expressions[0].data))
-                                {
-                                    iris::Type_expression const& type_expression = std::get<iris::Type_expression>(argument.expressions[0].data);
-                                    element_type.push_back(type_expression.type);
-                                }
-                                else if (std::holds_alternative<iris::Reflection_expression>(argument.expressions[0].data))
-                                {
-                                    std::optional<iris::Type_reference> type = get_expression_type(module_name, nullptr, scope, argument, argument.expressions[0], std::nullopt, declaration_database);
-                                    if (type.has_value())
-                                        element_type.push_back(type.value());
-                                }
-                            }
-                        }
-
-                        iris::Function_type function_type
-                        {
-                            .input_parameter_types = { create_fundamental_type_type_reference(Fundamental_type::Any_type) },
-                            .output_parameter_types = { element_type },
-                            .is_variadic = false,
-                        };
-
-                        return Type_info
-                        {
-                            .type = create_function_type_type_reference(std::move(function_type), {"value"}, {"result"}),
-                            .is_mutable = false,
-                        };
-                    }
-                    else if (variable_expression.name == "create_soa_array_view_from_pointer")
-                    {
-                        std::pmr::vector<iris::Type_reference> element_type;
-                        if (data.arguments.size() > 0)
-                        {
-                            iris::Statement const argument = data.arguments[0];
-                            if (!argument.expressions.empty() && std::holds_alternative<iris::Type_expression>(argument.expressions[0].data))
-                            {
-                                iris::Type_expression const& type_expression = std::get<iris::Type_expression>(argument.expressions[0].data);
-                                element_type.push_back(type_expression.type);
-                            }
-                        }
-
-                        bool const is_mutable = !data.arguments_mutability.empty() ? data.arguments_mutability.front() : false;
-
-                        iris::Type_reference const output_type
-                        {
-                            .data = iris::Soa_array_view_type
-                            {
-                                .value_type = element_type,
-                                .is_mutable = is_mutable,
-                            }
-                        };
-
-                        iris::Function_type function_type
-                        {
-                            .input_parameter_types = {
-                                create_pointer_type_type_reference({}, false),
-                                create_integer_type_type_reference(64, false)
-                            },
-                            .output_parameter_types = {output_type},
-                            .is_variadic = false,
-                        };
-
-                        return Type_info
-                        {
-                            .type = create_function_type_type_reference(std::move(function_type), {"data", "length"}, {"result"}),
-                            .is_mutable = false,
-                        };
-                    }
-                    else if (variable_expression.name == "calculate_soa_array_size_bytes")
-                    {
-                        iris::Function_type function_type
-                        {
-                            .input_parameter_types = { create_integer_type_type_reference(64, false) },
-                            .output_parameter_types = { create_integer_type_type_reference(64, false) },
-                            .is_variadic = false,
-                        };
-
-                        return Type_info
-                        {
-                            .type = create_function_type_type_reference(std::move(function_type), {"capacity"}, {"result"}),
-                            .is_mutable = false,
-                        };
-                    }
-                }
-            }
-
-            std::optional<Custom_type_reference> custom_type_reference = get_function_constructor_type_reference(
-                declaration_database,
-                module_name,
-                statement.expressions[data.left_hand_side.expression_index],
-                statement
-            );
-            if (!custom_type_reference.has_value())
-                return std::nullopt;
-
-            Instance_call_key const key = {
-                .module_name = custom_type_reference->module_reference.name,
-                .function_constructor_name = custom_type_reference->name,
-                .arguments = data.arguments
-            };
-
-            return get_instanced_function_type(declaration_database, key);
+            return get_instance_call_expression_type_info(module_name, function_declaration, scope, statement, expression, expected_expression_type, declaration_database);
         }
         else if (std::holds_alternative<iris::Lambda_expression>(expression.data))
         {
-            iris::Lambda_expression const& lambda_expression = std::get<iris::Lambda_expression>(expression.data);
-
-            // The expected type supplies whatever the literal left out.
-            std::optional<iris::Lambda_type> const expected_lambda_type = resolve_lambda_type(declaration_database, expected_expression_type);
-
-            std::pmr::vector<iris::Type_reference> input_parameter_types;
-            input_parameter_types.reserve(lambda_expression.parameter_names.size());
-
-            for (std::size_t index = 0; index < lambda_expression.parameter_names.size(); ++index)
-            {
-                // An explicitly written parameter type always wins over the expected one.
-                if (index < lambda_expression.parameter_types.size() && lambda_expression.parameter_types[index].has_value())
-                {
-                    input_parameter_types.push_back(lambda_expression.parameter_types[index].value());
-                    continue;
-                }
-
-                if (expected_lambda_type.has_value() && index < expected_lambda_type->input_parameter_types.size())
-                {
-                    input_parameter_types.push_back(expected_lambda_type->input_parameter_types[index]);
-                    continue;
-                }
-
-                // Nothing to infer this parameter from.
-                return std::nullopt;
-            }
-
-            std::pmr::vector<iris::Type_reference> output_parameter_types;
-
-            if (lambda_expression.return_type.has_value())
-            {
-                output_parameter_types.push_back(lambda_expression.return_type.value());
-            }
-            else if (expected_lambda_type.has_value())
-            {
-                output_parameter_types = expected_lambda_type->output_parameter_types;
-            }
-            else
-            {
-                // Infer the return type from the body, with the resolved parameters in scope.
-                Scope body_scope = scope;
-                for (std::size_t index = 0; index < lambda_expression.parameter_names.size(); ++index)
-                {
-                    body_scope.variables.push_back(
-                        create_variable(
-                            lambda_expression.parameter_names[index],
-                            input_parameter_types[index],
-                            false,
-                            false,
-                            std::optional<iris::Source_position>{std::nullopt}
-                        )
-                    );
-                }
-
-                std::optional<iris::Type_reference> body_type = get_expression_type(
-                    module_name,
-                    function_declaration,
-                    body_scope,
-                    lambda_expression.body,
-                    std::nullopt,
-                    declaration_database
-                );
-
-                // A block body has no value of its own; its type comes from its returns.
-                if (!body_type.has_value())
-                {
-                    body_type = get_block_body_return_type(
-                        module_name,
-                        function_declaration,
-                        body_scope,
-                        lambda_expression.body,
-                        declaration_database
-                    );
-                }
-
-                if (body_type.has_value())
-                    output_parameter_types.push_back(body_type.value());
-            }
-
-            return Type_info
-            {
-                .type = create_lambda_type_type_reference(std::move(input_parameter_types), std::move(output_parameter_types)),
-                .is_mutable = false,
-            };
+            return get_lambda_expression_type_info(module_name, function_declaration, scope, statement, expression, expected_expression_type, declaration_database);
         }
         else if (std::holds_alternative<iris::Instantiate_expression>(expression.data))
         {
-            iris::Instantiate_expression const& instantiate_expression = std::get<iris::Instantiate_expression>(expression.data);
-
-            std::optional<iris::Type_reference> const type_to_instantiate =
-                expected_expression_type.has_value() ?
-                expected_expression_type.value() :            
-                get_type_to_instantiate(
-                    module_name,
-                    function_declaration,
-                    scope,
-                    statement,
-                    expression,
-                    instantiate_expression,
-                    declaration_database
-                );
-
-            if (!type_to_instantiate.has_value())
-                return std::nullopt;
-
-            if (std::holds_alternative<iris::Array_slice_type>(type_to_instantiate->data))
-            {
-                return Type_info
-                {
-                    .type = type_to_instantiate.value(),
-                    .is_mutable = false,
-                };
-            }
-
-            if (std::holds_alternative<iris::Optional_type>(type_to_instantiate->data) || std::holds_alternative<iris::Fixed_capacity_array_type>(type_to_instantiate->data))
-            {
-                return Type_info
-                {
-                    .type = type_to_instantiate.value(),
-                    .is_mutable = false,
-                };
-            }
-
-            if (std::holds_alternative<iris::Soa_array_type>(type_to_instantiate->data))
-            {
-                return Type_info
-                {
-                    .type = type_to_instantiate.value(),
-                    .is_mutable = false,
-                };
-            }
-
-            if (std::holds_alternative<iris::Soa_array_view_type>(type_to_instantiate->data))
-            {
-                return Type_info
-                {
-                    .type = type_to_instantiate.value(),
-                    .is_mutable = false,
-                };
-            }
-
-            if (is_primitive_type(type_to_instantiate.value()) || is_constant_array_type_reference(type_to_instantiate.value()))
-            {
-                return Type_info
-                {
-                    .type = type_to_instantiate.value(),
-                    .is_mutable = false,
-                };
-            }
-
-            std::optional<Declaration> const declaration = find_underlying_declaration(
-                declaration_database,
-                type_to_instantiate.value()
-            );
-            if (!declaration.has_value())
-                return std::nullopt;
-
-            if (std::holds_alternative<iris::Struct_declaration const*>(declaration->data) || std::holds_alternative<iris::Union_declaration const*>(declaration->data) || std::holds_alternative<iris::Type_constructor const*>(declaration->data) || std::holds_alternative<iris::Enum_declaration const*>(declaration->data))
-            {
-                return Type_info
-                {
-                    .type = type_to_instantiate.value(),
-                    .is_mutable = false,
-                };
-            }
-
-            return std::nullopt;
+            return get_instantiate_expression_type_info(module_name, function_declaration, scope, statement, expression, expected_expression_type, declaration_database);
         }
         else if (std::holds_alternative<iris::Null_pointer_expression>(expression.data))
         {
@@ -3621,109 +4273,7 @@ namespace iris::compiler
         }
         else if (std::holds_alternative<iris::Reflection_expression>(expression.data))
         {
-            Reflection_expression const& data = std::get<iris::Reflection_expression>(expression.data);
-
-            if (data.name == "size_of" || data.name == "alignment_of")
-            {
-                return Type_info
-                {
-                    .type = iris::create_integer_type_type_reference(64, false),
-                    .is_mutable = false,
-                };   
-            }
-            else if (data.name == "member_count" || data.name == "member_offset" || data.name == "member_type" || data.name == "enum_count")
-            {
-                return Type_info
-                {
-                    .type = iris::create_integer_type_type_reference(64, false),
-                    .is_mutable = false,
-                };
-            }
-            else if (data.name == "enum_value")
-            {
-                return Type_info
-                {
-                    .type = iris::create_integer_type_type_reference(32, true),
-                    .is_mutable = false,
-                };
-            }
-            else if (data.name == "member_access")
-            {
-                if (data.type_arguments.size() != 1 || data.arguments.size() != 2)
-                    return std::nullopt;
-
-                std::optional<Declaration> const declaration = find_underlying_declaration(declaration_database, data.type_arguments[0]);
-                if (!declaration.has_value())
-                    return std::nullopt;
-
-                std::optional<std::uint64_t> const member_index = get_constant_integer_value(statement, statement.expressions[data.arguments[1].expression_index]);
-                if (!member_index.has_value())
-                    return std::nullopt;
-
-                std::optional<iris::Type_reference> member_type = std::nullopt;
-                if (std::holds_alternative<Struct_declaration const*>(declaration.value().data))
-                {
-                    Struct_declaration const& struct_declaration = *std::get<Struct_declaration const*>(declaration.value().data);
-                    if (*member_index >= struct_declaration.member_types.size())
-                        return std::nullopt;
-
-                    member_type = struct_declaration.member_types[*member_index];
-                }
-                else if (std::holds_alternative<Union_declaration const*>(declaration.value().data))
-                {
-                    Union_declaration const& union_declaration = *std::get<Union_declaration const*>(declaration.value().data);
-                    if (*member_index >= union_declaration.member_types.size())
-                        return std::nullopt;
-
-                    member_type = union_declaration.member_types[*member_index];
-                }
-
-                if (!member_type.has_value())
-                    return std::nullopt;
-
-                std::optional<Type_info> const value_type_info = get_expression_type_info(module_name, nullptr, scope, statement, statement.expressions[data.arguments[0].expression_index], std::nullopt, declaration_database);
-                bool const is_mutable = [&]() -> bool
-                {
-                    if (!value_type_info.has_value())
-                        return false;
-
-                    if (std::holds_alternative<iris::Pointer_type>(value_type_info->type.data))
-                        return std::get<iris::Pointer_type>(value_type_info->type.data).is_mutable;
-
-                    return value_type_info->is_mutable;
-                }();
-
-                return Type_info
-                {
-                    .type = std::move(member_type.value()),
-                    .is_mutable = is_mutable,
-                };
-            }
-            else if (data.name == "member_name" || data.name == "type_name" || data.name == "enum_name")
-            {
-                return Type_info
-                {
-                    .type = create_c_string_type_reference(false),
-                    .is_mutable = false,
-                };
-            }
-            else if (data.name == "get_type_kind")
-            {
-                return Type_info
-                {
-                    .type = create_custom_type_reference("iris.builtin", "Type_kind"),
-                    .is_mutable = false,
-                };
-            }
-            else if (data.name == "type_of")
-            {
-                if (data.arguments.empty())
-                    return std::nullopt;
-                
-                return get_expression_type_info(module_name, nullptr, scope, statement, statement.expressions[data.arguments[0].expression_index], std::nullopt, declaration_database);
-            }
-
-            return std::nullopt;
+            return get_reflection_expression_type_info(module_name, function_declaration, scope, statement, expression, expected_expression_type, declaration_database);
         }
         else if (std::holds_alternative<iris::Ternary_condition_expression>(expression.data))
         {
@@ -3740,185 +4290,11 @@ namespace iris::compiler
         }
         else if (std::holds_alternative<iris::Unary_expression>(expression.data))
         {
-            Unary_expression const& data = std::get<iris::Unary_expression>(expression.data);
-
-            switch (data.operation)
-            {
-                case iris::Unary_operation::Not:
-                {
-                    return Type_info
-                    {
-                        .type = create_bool_type_reference(),
-                        .is_mutable = false,
-                    };
-                }
-                case iris::Unary_operation::Bitwise_not:
-                case iris::Unary_operation::Minus:
-                case iris::Unary_operation::Pre_increment:
-                case iris::Unary_operation::Post_increment:
-                case iris::Unary_operation::Pre_decrement:
-                case iris::Unary_operation::Post_decrement:
-                {
-                    std::optional<iris::Type_reference> type = get_expression_type(module_name, nullptr, scope, statement, statement.expressions[data.expression.expression_index], std::nullopt, declaration_database);
-                    if (!type.has_value())
-                        return std::nullopt;
-
-                    return Type_info
-                    {
-                        .type = std::move(type.value()),
-                        .is_mutable = false,
-                    };
-                }
-                case iris::Unary_operation::Indirection:
-                {
-                    std::optional<iris::Type_reference> const expression_type = get_expression_type(module_name, nullptr, scope, statement, statement.expressions[data.expression.expression_index], std::nullopt, declaration_database);
-                    if (!expression_type.has_value())
-                        return std::nullopt;
-
-                    if (is_pointer(expression_type.value()))
-                    {
-                        Pointer_type const& pointer_type = std::get<Pointer_type>(expression_type.value().data);
-                        if (pointer_type.element_type.empty())
-                            return std::nullopt;
-
-                        return Type_info
-                        {
-                            .type = pointer_type.element_type[0],
-                            .is_mutable = pointer_type.is_mutable,
-                        };
-                    }
-                    else
-                    {
-                        return std::nullopt;
-                    }
-                }
-                case iris::Unary_operation::Address_of:
-                {
-                    std::optional<Type_info> const expression_type_info = get_expression_type_info(module_name, nullptr, scope, statement, statement.expressions[data.expression.expression_index], std::nullopt, declaration_database);
-                    if (!expression_type_info.has_value())
-                    {
-                        return Type_info
-                        {
-                            .type = create_pointer_type_type_reference({}, true),
-                            .is_mutable = false,
-                        };
-                    }
-
-                    return Type_info
-                    {
-                        .type = create_pointer_type_type_reference({expression_type_info->type}, expression_type_info->is_mutable),
-                        .is_mutable = false,
-                    };
-                }
-            }
-
-            return std::nullopt;
+            return get_unary_expression_type_info(module_name, function_declaration, scope, statement, expression, expected_expression_type, declaration_database);
         }
         else if (std::holds_alternative<iris::Variable_expression>(expression.data))
         {
-            Variable_expression const& data = std::get<iris::Variable_expression>(expression.data);
-
-            // Try variable:
-            {
-                auto const location = std::find_if(
-                    scope.variables.begin(),
-                    scope.variables.end(),
-                    [&](Variable const& variable) -> bool {
-                        return variable.name == data.name;
-                    }
-                );
-                if (location != scope.variables.end())
-                {
-                    return Type_info
-                    {
-                        .type = location->type,
-                        .is_mutable = location->is_mutable,
-                    };
-                }
-            }
-
-            // Try declarations:
-            {
-                std::optional<Declaration> const declaration_optional = find_declaration(
-                    declaration_database,
-                    module_name,
-                    data.name
-                );
-                if (declaration_optional.has_value())
-                {
-                    if (std::holds_alternative<Global_variable_declaration const*>(declaration_optional->data))
-                    {
-                        Global_variable_declaration const& global_variable_declaration = *std::get<Global_variable_declaration const*>(declaration_optional->data);
-                        if (global_variable_declaration.type.has_value())
-                        {
-                            return Type_info
-                            {
-                                .type = global_variable_declaration.type.value(),
-                                .is_mutable = global_variable_declaration.global_type == Global_variable_type::Mutable,
-                            };
-                        }
-
-                        std::optional<iris::Type_reference> type = get_expression_type(module_name, nullptr, scope, global_variable_declaration.initial_value, std::nullopt, declaration_database);
-                        if (!type.has_value())
-                            return std::nullopt;
-                    
-                        return Type_info
-                        {
-                            .type = std::move(type.value()),
-                            .is_mutable = global_variable_declaration.global_type == Global_variable_type::Mutable,
-                        };
-                    }
-                    else if (std::holds_alternative<Function_declaration const*>(declaration_optional->data))
-                    {
-                        Function_declaration const& function_declaration = *std::get<Function_declaration const*>(declaration_optional->data);
-                        
-                        return Type_info
-                        {
-                            .type = create_function_type_type_reference(
-                                function_declaration.type,
-                                function_declaration.input_parameter_names,
-                                function_declaration.output_parameter_names
-                            ),
-                            .is_mutable = false,
-                        };
-                    }
-                }
-            }
-
-            // Try builtins:
-            {
-                if (is_builtin_function_name(data.name))
-                {
-                    return Type_info
-                    {
-                        .type = create_builtin_type_reference(data.name),
-                        .is_mutable = false,
-                    };
-                }
-
-                if (data.name == "Type_kind")
-                {
-                    std::optional<Declaration> const declaration_optional = find_underlying_declaration(
-                        declaration_database,
-                        "iris.builtin",
-                        "Type_kind"
-                    );
-
-                    if (declaration_optional.has_value())
-                    {
-                        if (std::holds_alternative<Enum_declaration const*>(declaration_optional->data))
-                        {
-                            return Type_info
-                            {
-                                .type = create_custom_type_reference("iris.builtin", "Type_kind"),
-                                .is_mutable = false,
-                            };
-                        }
-                    }
-                }
-            }
-
-            return std::nullopt;
+            return get_variable_expression_type_info(module_name, function_declaration, scope, statement, expression, expected_expression_type, declaration_database);
         }
         else
         {

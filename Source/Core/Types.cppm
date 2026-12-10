@@ -27,6 +27,50 @@ namespace iris
     // Maps a Fixed_capacity_array method (push, pop, clear) to the builtin its access is typed as.
     export std::optional<std::string_view> get_fixed_capacity_array_method_builtin_name(std::string_view member_name);
 
+    // Simd::<T> (lane_count unset: the target's native width) and Simd::<T, N>.
+    export Type_reference create_simd_type_reference(std::pmr::vector<Type_reference> element_type, std::optional<std::uint64_t> lane_count);
+    // Simd_mask::<T> and Simd_mask::<T, N>: the result of lane-wise comparisons on Simd::<T>.
+    export Type_reference create_simd_mask_type_reference(std::pmr::vector<Type_reference> element_type, std::optional<std::uint64_t> lane_count);
+    export bool is_simd_type_reference(Type_reference const& type);
+    export bool is_simd_mask_type_reference(Type_reference const& type);
+    // The element type of a Simd or Simd_mask type.
+    export std::optional<Type_reference> get_simd_element_type(Type_reference const& type);
+    // The lane count written in a Simd or Simd_mask type. Unset when it is the native width.
+    export std::optional<std::uint64_t> get_simd_lane_count(Type_reference const& type);
+    // The mask with the same element type and width as a Simd type.
+    export Type_reference create_simd_mask_type_reference_for(Type_reference const& simd_type);
+    // The vector with the same element type and width as a Simd_mask type.
+    export Type_reference create_simd_type_reference_for(Type_reference const& simd_mask_type);
+    // Lanes are integers (8 to 64 bits) or floating point numbers.
+    export bool is_valid_simd_element_type(Type_reference const& type);
+    export bool is_valid_simd_lane_count(std::uint64_t lane_count);
+
+    // Type arguments of a Simd builtin call, as in simd_load::<Float32, 4>(...). Both are unset when
+    // the call has no type arguments; the lane count is unset for the native width.
+    export struct Simd_builtin_type_arguments
+    {
+        std::optional<Type_reference> element_type;
+        std::optional<std::uint64_t> lane_count;
+    };
+
+    export struct Simd_builtin_signature
+    {
+        std::pmr::vector<Type_reference> input_parameter_types;
+        std::pmr::vector<std::pmr::string> input_parameter_names;
+        std::pmr::vector<Type_reference> output_parameter_types;
+    };
+
+    // The parameter and result types of a Simd builtin (simd_load, simd_splat, ...). Without type
+    // arguments the lane type is deduced from the arguments and the width is the native one, or
+    // the width of the Simd or Simd_mask argument it is deduced from. argument_types are the
+    // underlying types of the call arguments, unset where unknown. Returns an error message when
+    // the call cannot be typed.
+    export std::expected<Simd_builtin_signature, std::pmr::string> get_simd_builtin_signature(
+        std::string_view name,
+        Simd_builtin_type_arguments const& type_arguments,
+        std::span<std::optional<Type_reference> const> argument_types
+    );
+
     export Type_reference create_soa_array_type_reference(std::pmr::vector<Type_reference> value_type, std::uint64_t const size);
     export bool is_soa_array_type_reference(Type_reference const& type);
     export bool is_soa_array_view_type_reference(Type_reference const& type);
@@ -193,6 +237,28 @@ namespace iris
         {
             Fixed_capacity_array_type const& data = std::get<Fixed_capacity_array_type>(type_reference.data);
             for (Type_reference const& nested_type_reference : data.value_type)
+            {
+                if (visit_type_references_recursively(nested_type_reference, predicate))
+                    return true;
+            }
+
+            return false;
+        }
+        else if (std::holds_alternative<Simd_type>(type_reference.data))
+        {
+            Simd_type const& data = std::get<Simd_type>(type_reference.data);
+            for (Type_reference const& nested_type_reference : data.element_type)
+            {
+                if (visit_type_references_recursively(nested_type_reference, predicate))
+                    return true;
+            }
+
+            return false;
+        }
+        else if (std::holds_alternative<Simd_mask_type>(type_reference.data))
+        {
+            Simd_mask_type const& data = std::get<Simd_mask_type>(type_reference.data);
+            for (Type_reference const& nested_type_reference : data.element_type)
             {
                 if (visit_type_references_recursively(nested_type_reference, predicate))
                     return true;

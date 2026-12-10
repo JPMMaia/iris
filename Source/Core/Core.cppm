@@ -200,6 +200,22 @@ namespace iris
         friend bool operator==(Fixed_capacity_array_type const&, Fixed_capacity_array_type const&) = default;
     };
 
+    export struct Simd_type
+    {
+        std::pmr::vector<Type_reference> element_type;
+        std::optional<std::uint64_t> lane_count;
+
+        friend bool operator==(Simd_type const&, Simd_type const&) = default;
+    };
+
+    export struct Simd_mask_type
+    {
+        std::pmr::vector<Type_reference> element_type;
+        std::optional<std::uint64_t> lane_count;
+
+        friend bool operator==(Simd_mask_type const&, Simd_mask_type const&) = default;
+    };
+
     export struct Soa_array_type
     {
         std::pmr::vector<Type_reference> value_type;
@@ -266,7 +282,9 @@ namespace iris
             Soa_array_type,
             Soa_array_view_type,
             Type_instance,
-            Fixed_capacity_array_type
+            Fixed_capacity_array_type,
+            Simd_type,
+            Simd_mask_type
         >;
 
         Data_type data;
@@ -1149,6 +1167,10 @@ namespace iris
 
     export bool is_builtin_module_type(
         std::string_view const name
+    );
+
+    export bool is_simd_builtin_function_name(
+        std::string_view name
     );
 
     export bool is_builtin_function_name(

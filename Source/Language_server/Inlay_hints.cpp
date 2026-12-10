@@ -467,6 +467,35 @@ namespace iris::language_server
                 }
             );
         }
+        else if (std::holds_alternative<iris::Simd_type>(type.data) || std::holds_alternative<iris::Simd_mask_type>(type.data))
+        {
+            std::optional<iris::Type_reference> const element_type = iris::get_simd_element_type(type);
+            if (!element_type.has_value())
+                return;
+
+            parts.push_back(
+                lsp::InlayHintLabelPart
+                {
+                    .value = iris::is_simd_mask_type_reference(type) ? "Simd_mask::<" : "Simd::<",
+                }
+            );
+
+            create_inlay_hint_variable_type_label_aux(
+                parts,
+                core_module,
+                declaration_database,
+                element_type.value(),
+                temporaries_allocator
+            );
+
+            std::optional<std::uint64_t> const lane_count = iris::get_simd_lane_count(type);
+            parts.push_back(
+                lsp::InlayHintLabelPart
+                {
+                    .value = lane_count.has_value() ? std::format(", {}>", lane_count.value()) : std::string{">"},
+                }
+            );
+        }
         else if (std::holds_alternative<iris::Fixed_capacity_array_type>(type.data))
         {
             iris::Fixed_capacity_array_type const& fixed_capacity_array_type = std::get<iris::Fixed_capacity_array_type>(type.data);

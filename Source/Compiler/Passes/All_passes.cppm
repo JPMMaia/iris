@@ -17,6 +17,7 @@ namespace iris::compiler
         std::span<iris::Module const* const> sorted_core_modules;
         llvm::LLVMContext& llvm_context;
         llvm::DataLayout const& llvm_data_layout;
+        Simd_target_info simd_target_info;
         iris::Declaration_database& declaration_database;
         Lambda_database& lambda_database;
         iris::compiler::Clang_context& clang_context;

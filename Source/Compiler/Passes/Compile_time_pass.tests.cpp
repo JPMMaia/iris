@@ -47,7 +47,8 @@ namespace iris::compiler
 
     static std::pmr::string run_compile_time_pass_and_format(
         std::string_view const input_text,
-        std::string_view const function_name
+        std::string_view const function_name,
+        Simd_target_info const simd_target_info = {}
     )
     {
         iris::compiler::tests::Parsed_module_context context = iris::compiler::tests::parse_module_context(input_text, {});
@@ -71,6 +72,7 @@ namespace iris::compiler
             .temporaries_allocator = temporaries_allocator,
             .llvm_context = *runtime_context.llvm_data.context,
             .llvm_data_layout = runtime_context.llvm_data.data_layout,
+            .simd_target_info = simd_target_info,
             .declaration_database = context.declaration_database,
             .clang_context = *runtime_context.clang_context,
             .is_test_mode = false,
@@ -477,6 +479,43 @@ export function run_size() -> (result: Int32)
 )";
 
         std::pmr::string const actual = run_compile_time_pass_and_format(input, "run_size");
+
+        CHECK(expected == actual);
+    }
+
+    TEST_CASE("Evaluates compile_time reflection simd_lane_count", "[Compile_time_pass][Passes][Simd]")
+    {
+        std::string_view const input = R"(module compile_time_reflection;
+
+using Lane = Float32;
+
+export function run_simd_lane_count() -> (result: Int32)
+{
+    compile_time if @simd_lane_count::<Float32>() == 8u64 && @simd_lane_count::<Lane>() == 8u64 && @simd_lane_count::<Float64>() == 4u64 && @simd_lane_count::<Int8>() == 32u64 && @simd_lane_count::<Simd_mask::<Int16>>() == 16u64 && @simd_lane_count::<Simd::<Float64, 16>>() == 16u64
+    {
+        return 1;
+    }
+    else
+    {
+        return 0;
+    }
+}
+)";
+
+        std::string_view const expected = R"(module compile_time_reflection;
+
+using Lane = Float32;
+
+export function run_simd_lane_count() -> (result: Int32)
+{
+    {
+        return 1;
+    }
+}
+)";
+
+        // An AVX2 target: 256-bit vectors.
+        std::pmr::string const actual = run_compile_time_pass_and_format(input, "run_simd_lane_count", Simd_target_info{ .preferred_vector_bits = 256 });
 
         CHECK(expected == actual);
     }

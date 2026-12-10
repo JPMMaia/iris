@@ -8,6 +8,7 @@
 #include <llvm/Analysis/CGSCCPassManager.h>
 #include <llvm/Analysis/ConstantFolding.h>
 #include <llvm/Analysis/LoopAnalysisManager.h>
+#include <llvm/Analysis/TargetTransformInfo.h>
 
 #include <llvm/Bitcode/BitcodeWriter.h>
 

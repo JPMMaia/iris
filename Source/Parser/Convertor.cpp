@@ -904,6 +904,39 @@ namespace iris::parser
 
             return iris::Type_reference{ .data = std::move(output), .source_range = source_range };
         }
+        else if (type_choice == "Simd_type" || type_choice == "Simd_mask_type")
+        {
+            std::pmr::vector<iris::Type_reference> element_type{output_allocator};
+            std::optional<std::uint64_t> lane_count = std::nullopt;
+
+            std::optional<Parse_node> const element_type_node = get_child_node(tree, child, 2);
+            if (element_type_node.has_value())
+            {
+                std::optional<iris::Type_reference> value_type = node_to_type_reference(
+                    module_info,
+                    tree,
+                    element_type_node.value(),
+                    output_allocator,
+                    temporaries_allocator
+                );
+
+                if (value_type.has_value())
+                    element_type.emplace_back(std::move(value_type.value()));
+            }
+
+            // Simd::<T> has the native width of the target, Simd::<T, N> has N lanes.
+            std::optional<Parse_node> const lane_count_node = get_child_node(tree, child, 4);
+            if (lane_count_node.has_value())
+            {
+                std::string_view const lane_count_string = get_node_value(tree, lane_count_node.value());
+                lane_count = parse_uint64(lane_count_string);
+            }
+
+            if (type_choice == "Simd_type")
+                return iris::Type_reference{ .data = iris::Simd_type{ .element_type = std::move(element_type), .lane_count = lane_count }, .source_range = source_range };
+            else
+                return iris::Type_reference{ .data = iris::Simd_mask_type{ .element_type = std::move(element_type), .lane_count = lane_count }, .source_range = source_range };
+        }
         else if (type_choice == "Soa_array_type")
         {
             iris::Soa_array_type output = {};

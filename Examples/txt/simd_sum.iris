@@ -1,0 +1,16 @@
+module Simd_sum;
+
+export function sum(values: Array_slice::<Float32>) -> (result: Float32)
+{
+    var lanes = @simd_lane_count::<Float32>();
+    mutable accumulator = simd_splat(0.0f32);
+    mutable index = 0u64;
+    while index + lanes <= values.length
+    {
+        accumulator += simd_load(values, index);
+        index += lanes;
+    }
+    var tail = simd_mask_first_n::<Float32>(values.length - index);
+    accumulator += simd_load_masked(values, index, tail, simd_splat(0.0f32));
+    return simd_reduce_add(accumulator);
+}

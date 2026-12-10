@@ -4,6 +4,7 @@ import std;
 
 import iris.core;
 import iris.core.declarations;
+import iris.core.types;
 import iris.compiler.diagnostic;
 
 namespace iris::compiler
@@ -475,6 +476,32 @@ namespace iris::compiler
         iris::Statement const& statement,
         iris::Expression const& expression,
         std::optional<iris::Type_reference> const& expected_expression_type,
+        Declaration_database const& declaration_database
+    );
+
+    // A call of a Simd builtin, either `simd_load(...)` or `simd_load::<Float32, 4>(...)`.
+    export struct Simd_builtin_call
+    {
+        std::string_view name;
+        Simd_builtin_type_arguments type_arguments;
+        std::size_t type_argument_count = 0;
+        // A type argument that is neither a type (first) nor an integer constant (second).
+        bool has_invalid_type_arguments = false;
+    };
+
+    export std::optional<Simd_builtin_call> find_simd_builtin_call(
+        iris::Statement const& statement,
+        iris::Call_expression const& expression
+    );
+
+    // The signature of a Simd builtin call, with the lane type deduced from the arguments when the
+    // call has no type arguments. Holds an error message when the call cannot be typed.
+    export std::expected<Simd_builtin_signature, std::pmr::string> get_simd_builtin_call_signature(
+        std::string_view module_name,
+        Scope const& scope,
+        iris::Statement const& statement,
+        iris::Call_expression const& expression,
+        Simd_builtin_call const& simd_builtin_call,
         Declaration_database const& declaration_database
     );
 
