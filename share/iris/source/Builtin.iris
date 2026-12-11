@@ -24,15 +24,3 @@ export struct Generic_array_slice
     data: *Byte = null;
     length: Uint64 = 0u64;
 }
-
-export struct String
-{
-    data: *Byte = null;
-    length: Uint64 = 0u64;
-}
-
-export struct String_view
-{
-    data: *Byte = null;
-    length: Uint64 = 0u64;
-}

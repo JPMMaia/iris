@@ -181,12 +181,12 @@ function get_format_specifier(kind: Type_kind, size_in_bytes: Uint64) -> (result
 function write_format_specifier(buffer: Array_slice::<mutable C_char>, specifier: *C_char) -> ()
 {
     buffer[0] = '%';
-    var length = cstring.strlen(specifier) as Uint64;
-    for index in 0u64 to length
+    var characters = create_string_view_from_c_string(specifier);
+    for index in 0u64 to characters.length
     {
-        buffer[1u64 + index] = specifier[index];
+        buffer[1u64 + index] = characters[index];
     }
-    buffer[1u64 + length] = 0 as C_char;
+    buffer[1u64 + characters.length] = '\0';
 }
 
 function compute_power_of_10(exp: Uint32) -> (result: Int64)

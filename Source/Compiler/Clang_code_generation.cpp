@@ -2379,7 +2379,7 @@ namespace iris::compiler
 
         auto const ensure_nested_custom_type_declarations = [&](Type_reference const& type_reference) -> bool
         {
-            if (std::holds_alternative<Array_slice_type>(type_reference.data))
+            if (std::holds_alternative<Array_slice_type>(type_reference.data) || iris::is_string_view_type_reference(type_reference))
             {
                 ensure_clang_custom_type_declaration(
                     clang_ast_context,
@@ -2972,7 +2972,7 @@ namespace iris::compiler
         Clang_declaration_database const& clang_declaration_database
     )
     {
-        if (std::holds_alternative<iris::Array_slice_type>(type_reference.data))
+        if (std::holds_alternative<iris::Array_slice_type>(type_reference.data) || iris::is_string_view_type_reference(type_reference))
         {
             auto const module_declarations_location = clang_declaration_database.map.find("iris.builtin");
             if (module_declarations_location == clang_declaration_database.map.end())
@@ -3118,9 +3118,10 @@ namespace iris::compiler
                 case iris::Fundamental_type::Float64: {
                     return clang_ast_context.getRealTypeForBitwidth(64, clang::FloatModeKind::Double);
                 }
-                case iris::Fundamental_type::String: {
+                case iris::Fundamental_type::String_view: {
                     Clang_module_declarations const& clang_declarations = clang_declaration_database.map.find(c_builtin_module_name)->second;
-                    clang::RecordDecl* const record_declaration = clang_declarations.struct_declarations.at("String");
+                    // Same layout as an Array_slice::<C_char>.
+                    clang::RecordDecl* const record_declaration = clang_declarations.struct_declarations.at("Generic_array_slice");
 
                     return clang_ast_context.getCanonicalTypeDeclType(record_declaration);
                 }

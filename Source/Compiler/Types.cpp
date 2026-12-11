@@ -58,9 +58,9 @@ namespace iris::compiler
     {
         unsigned const pointer_size_in_bits = llvm_data_layout.getPointerSizeInBits();
 
-        std::pmr::string const byte_type_name = format_debug_primitive_type_name(Fundamental_type::Byte, {});
-        llvm::DIType* const byte_type = llvm_debug_builder.createBasicType(byte_type_name.data(), 8, llvm::dwarf::DW_ATE_unsigned_char);
-        llvm::DIType* const byte_pointer_type = llvm_debug_builder.createPointerType(byte_type, pointer_size_in_bits);
+        std::pmr::string const char_type_name = format_debug_primitive_type_name(Fundamental_type::C_char, {});
+        llvm::DIType* const char_type = llvm_debug_builder.createBasicType(char_type_name.data(), 8, llvm::dwarf::DW_ATE_signed_char);
+        llvm::DIType* const char_pointer_type = llvm_debug_builder.createPointerType(char_type, pointer_size_in_bits);
         std::pmr::string const uint64_type_name = format_debug_primitive_type_name(Integer_type{ .number_of_bits = 64, .is_signed = false }, {});
         llvm::DIType* const uint64_type = llvm_debug_builder.createBasicType(uint64_type_name.data(), 64, llvm::dwarf::DW_ATE_unsigned);
 
@@ -75,7 +75,7 @@ namespace iris::compiler
                 8,
                 0,
                 llvm::DINode::FlagZero,
-                byte_pointer_type
+                char_pointer_type
             ),
             llvm_debug_builder.createMemberType(
                 &llvm_scope,
@@ -94,7 +94,7 @@ namespace iris::compiler
 
         llvm::DIType* string_type = llvm_debug_builder.createStructType(
             &llvm_scope,
-            "iris::String",
+            "iris::String_view",
             nullptr,
             0,
             size_in_bits,
@@ -1458,7 +1458,7 @@ namespace iris::compiler
             return llvm::Type::getFloatTy(llvm_context);
         case Fundamental_type::Float64:
             return llvm::Type::getDoubleTy(llvm_context);
-        case Fundamental_type::String:
+        case Fundamental_type::String_view:
             return builtin_types.string;
         case Fundamental_type::C_bool:
         case Fundamental_type::C_char:
@@ -1502,7 +1502,7 @@ namespace iris::compiler
             return llvm_debug_builder.createBasicType(type_name.data(), 32, llvm::dwarf::DW_ATE_float);
         case Fundamental_type::Float64:
             return llvm_debug_builder.createBasicType(type_name.data(), 64, llvm::dwarf::DW_ATE_float);
-        case Fundamental_type::String:
+        case Fundamental_type::String_view:
             return debug_builtin_types.string;
         case Fundamental_type::C_bool:
             return llvm_debug_builder.createBasicType(type_name.data(), 8, llvm::dwarf::DW_ATE_unsigned_char);
@@ -1698,7 +1698,7 @@ namespace iris::compiler
         Type_database const& type_database
     )
     {
-        if (std::holds_alternative<Array_slice_type>(type_reference.data))
+        if (std::holds_alternative<Array_slice_type>(type_reference.data) || iris::is_string_view_type_reference(type_reference))
         {
             LLVM_type_map const& llvm_type_map = type_database.name_to_llvm_type.at("iris.builtin");
             auto const location = llvm_type_map.find("Generic_array_slice");
@@ -1839,7 +1839,7 @@ namespace iris::compiler
         Simd_target_info const& simd_target_info
     )
     {
-        if (std::holds_alternative<Array_slice_type>(type_reference.data))
+        if (std::holds_alternative<Array_slice_type>(type_reference.data) || iris::is_string_view_type_reference(type_reference))
         {
             llvm::Type* const byte_pointer_type = llvm::Type::getInt8Ty(llvm_context)->getPointerTo();
             llvm::Type* const uint64_type = llvm::Type::getInt64Ty(llvm_context);

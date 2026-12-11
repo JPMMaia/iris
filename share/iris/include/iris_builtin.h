@@ -4,14 +4,29 @@
 #include <stdint.h>
 #include <stdbool.h>
 
-struct Array_slice_Int8{ int8_t* data; uint64_t size; };
-struct Array_slice_Int16{ int16_t* data; uint64_t size; };
-struct Array_slice_Int32{ int32_t* data; uint64_t size; };
-struct Array_slice_Int64{ int64_t* data; uint64_t size; };
-struct Array_slice_Uint8{ uint8_t* data; uint64_t size; };
-struct Array_slice_Uint16{ uint16_t* data; uint64_t size; };
-struct Array_slice_Uint32{ uint32_t* data; uint64_t size; };
-struct Array_slice_Uint64{ uint64_t* data; uint64_t size; };
+// Define IRIS_ENABLE_COUNTED_BY to tell clang how many elements a slice's data points at, so
+// -fsanitize=array-bounds and __builtin_dynamic_object_size can use it. The count is declared after
+// the pointer, which clang only accepts with -fexperimental-late-parse-attributes.
+#if defined(IRIS_ENABLE_COUNTED_BY) && defined(__has_attribute)
+#  if __has_attribute(counted_by)
+#    define IRIS_COUNTED_BY(count) __attribute__((counted_by(count)))
+#  endif
+#endif
+#ifndef IRIS_COUNTED_BY
+#  define IRIS_COUNTED_BY(count)
+#endif
+
+struct Array_slice_Int8{ int8_t* data IRIS_COUNTED_BY(size); uint64_t size; };
+struct Array_slice_Int16{ int16_t* data IRIS_COUNTED_BY(size); uint64_t size; };
+struct Array_slice_Int32{ int32_t* data IRIS_COUNTED_BY(size); uint64_t size; };
+struct Array_slice_Int64{ int64_t* data IRIS_COUNTED_BY(size); uint64_t size; };
+struct Array_slice_Uint8{ uint8_t* data IRIS_COUNTED_BY(size); uint64_t size; };
+struct Array_slice_Uint16{ uint16_t* data IRIS_COUNTED_BY(size); uint64_t size; };
+struct Array_slice_Uint32{ uint32_t* data IRIS_COUNTED_BY(size); uint64_t size; };
+struct Array_slice_Uint64{ uint64_t* data IRIS_COUNTED_BY(size); uint64_t size; };
+
+// A String_view: characters that are not null-terminated in general.
+typedef struct String_view{ char const* data IRIS_COUNTED_BY(size); uint64_t size; } String_view;
 
 typedef int32_t Decimal1;
 typedef int32_t Decimal2;

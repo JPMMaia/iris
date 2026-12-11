@@ -271,8 +271,7 @@ function test_into_writes_the_kept_prefix() -> ()
 {
     var values: Constant_array::<Int32, 5> = [1, 2, 3, 4, 5];
     mutable storage: Constant_array::<Int32, 5> = [0, 0, 0, 0, 0];
-    var first: *mutable Int32 = &storage[0];
-    var buffer = create_array_slice_from_pointer(first, 5u64);
+    var buffer: Array_slice::<mutable Int32> = storage;
 
     pipeline odd_squares(value: Int32)
     {
@@ -455,11 +454,11 @@ function test_separate_with_a_scratch_buffer_matches_the_fused_loop() -> ()
     var threshold = 5;
 
     mutable fused_storage: Constant_array::<Float32, 6> = [0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32];
-    var fused_buffer = create_array_slice_from_pointer(&fused_storage[0], 6u64);
+    var fused_buffer: Array_slice::<mutable Float32> = fused_storage;
     mutable output_storage: Constant_array::<Float32, 6> = [0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32];
-    var output = create_array_slice_from_pointer(&output_storage[0], 6u64);
+    var output: Array_slice::<mutable Float32> = output_storage;
     mutable scratch_storage: Constant_array::<Int32, 6> = [0, 0, 0, 0, 0, 0];
-    var scratch = create_array_slice_from_pointer(&scratch_storage[0], 6u64);
+    var scratch: Array_slice::<mutable Int32> = scratch_storage;
 
     // Int32 elements live in scratch, the Float32 output in output.
     pipeline process(value: Int32)
@@ -489,7 +488,7 @@ function test_separate_without_scratch_filters_maps_and_stops() -> ()
 {
     var values: Constant_array::<Int32, 7> = [3, -1, 5, 40, 2, 60, 1];
     mutable storage: Constant_array::<Int32, 7> = [0, 0, 0, 0, 0, 0, 0];
-    var output = create_array_slice_from_pointer(&storage[0], 7u64);
+    var output: Array_slice::<mutable Int32> = storage;
 
     // Every element is an Int32, so it all happens in output: a filter that compacts, a map in place,
     // and a take_while that cuts the count. It stops at 80, so the 4 after it is not kept.
@@ -513,7 +512,7 @@ function test_separate_reads_several_inputs_and_soa_views() -> ()
     var values: Constant_array::<Int32, 4> = [1, 2, 3, 4];
     var weights: Constant_array::<Int32, 4> = [10, 0, 10, 0];
     mutable storage: Constant_array::<Int32, 4> = [0, 0, 0, 0];
-    var output = create_array_slice_from_pointer(&storage[0], 4u64);
+    var output: Array_slice::<mutable Int32> = storage;
 
     pipeline weighted(value: Int32, weight: Int32)
     {
@@ -533,7 +532,7 @@ function test_separate_reads_several_inputs_and_soa_views() -> ()
     view[2] = { x: 3.0f32, y: 30.0f32, alive: true };
 
     mutable speed_storage: Constant_array::<Float32, 3> = [0.0f32, 0.0f32, 0.0f32];
-    var speeds = create_array_slice_from_pointer(&speed_storage[0], 3u64);
+    var speeds: Array_slice::<mutable Float32> = speed_storage;
 
     pipeline speed(particle: Particle)
     {
@@ -639,8 +638,7 @@ function test_first_of_no_elements_is_empty() -> ()
 function test_in_place_keeps_the_filtered_elements_at_the_front() -> ()
 {
     mutable storage: Constant_array::<Int32, 6> = [1, 2, 3, 4, 5, 6];
-    var first: *mutable Int32 = &storage[0];
-    var values = create_array_slice_from_pointer(first, 6u64);
+    var values: Array_slice::<mutable Int32> = storage;
 
     pipeline doubled_odds(value: Int32)
     {
@@ -665,8 +663,7 @@ function test_in_place_keeps_the_filtered_elements_at_the_front() -> ()
 function test_in_place_of_a_map_only_pipeline_rewrites_every_element() -> ()
 {
     mutable storage: Constant_array::<Int32, 3> = [1, 2, 3];
-    var first: *mutable Int32 = &storage[0];
-    var values = create_array_slice_from_pointer(first, 3u64);
+    var values: Array_slice::<mutable Int32> = storage;
 
     pipeline plus_ten(value: Int32)
     {

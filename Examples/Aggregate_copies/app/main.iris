@@ -110,7 +110,7 @@ function test_a_zero_initialized_array_is_zero_and_copies_whole() -> ()
 {
     mutable rows: Constant_array::<Row, 64> = zero_initialized {};
     check(rows[17].grip.w == 0.0f32);
-    check(rows[63].label[0] == (0 as C_char));
+    check(rows[63].label[0] == '\0');
 
     rows[17].grip = make_transform(3.0f32);
     rows[63].label[0] = 65 as C_char;

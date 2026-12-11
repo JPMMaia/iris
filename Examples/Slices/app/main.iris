@@ -1,0 +1,176 @@
+module slices;
+
+import iris.slice as slice;
+
+// slice.copy is the checked replacement for memcpy: it checks the lengths once, then copies.
+
+@test
+function test_copy_copies_every_element() -> ()
+{
+    var source: Constant_array::<Int32, 3> = [1, 2, 3];
+    mutable storage: Constant_array::<Int32, 3> = [0, 0, 0];
+    var destination: Array_slice::<mutable Int32> = storage;
+
+    slice.copy::<Int32>(destination, source);
+
+    check(storage[0] == 1);
+    check(storage[1] == 2);
+    check(storage[2] == 3);
+}
+
+@test
+function test_copy_into_a_longer_destination_leaves_the_rest() -> ()
+{
+    var source: Constant_array::<Int32, 2> = [7, 8];
+    mutable storage: Constant_array::<Int32, 4> = [0, 0, 0, 9];
+    var destination: Array_slice::<mutable Int32> = storage;
+
+    slice.copy::<Int32>(destination, source);
+
+    check(storage[0] == 7);
+    check(storage[1] == 8);
+    check(storage[2] == 0);
+    check(storage[3] == 9);
+}
+
+@test
+function test_copy_between_overlapping_views() -> ()
+{
+    mutable storage: Constant_array::<Int32, 5> = [1, 2, 3, 4, 5];
+    var all: Array_slice::<mutable Int32> = storage;
+
+    // Shift the first four elements right by one.
+    slice.copy::<Int32>(all.view(1u64, 5u64), all.view(0u64, 4u64));
+
+    check(storage[0] == 1);
+    check(storage[1] == 1);
+    check(storage[2] == 2);
+    check(storage[3] == 3);
+    check(storage[4] == 4);
+}
+
+@test
+function test_copy_of_an_empty_source_does_nothing() -> ()
+{
+    var source: Array_slice::<Int32> = {};
+    var empty: Array_slice::<mutable Int32> = {};
+    slice.copy::<Int32>(empty, source);
+
+    mutable storage: Constant_array::<Int32, 1> = [5];
+    var destination: Array_slice::<mutable Int32> = storage;
+    slice.copy::<Int32>(destination, source);
+    check(storage[0] == 5);
+}
+
+@test
+function test_copy_deduces_the_element_type() -> ()
+{
+    var values: Constant_array::<Float32, 2> = [1.5f32, 2.5f32];
+    var source: Array_slice::<Float32> = values;
+    mutable storage: Constant_array::<Float32, 2> = [0.0f32, 0.0f32];
+    var destination: Array_slice::<mutable Float32> = storage;
+
+    slice.copy(destination, source);
+
+    check(storage[0] == 1.5f32);
+    check(storage[1] == 2.5f32);
+}
+
+@test
+function test_copy_from_an_array_deduces_the_element_type() -> ()
+{
+    var values: Constant_array::<Int32, 2> = [4, 5];
+    mutable storage: Constant_array::<Int32, 2> = [0, 0];
+    var destination: Array_slice::<mutable Int32> = storage;
+
+    slice.copy(destination, values);
+
+    check(storage[0] == 4);
+    check(storage[1] == 5);
+}
+
+@test
+function test_copy_into_a_shorter_destination_aborts() -> ()
+{
+    var source: Constant_array::<Int32, 3> = [1, 2, 3];
+    mutable storage: Constant_array::<Int32, 2> = [0, 0];
+    var destination: Array_slice::<mutable Int32> = storage;
+
+    slice.copy::<Int32>(destination, source);
+}
+
+struct Holder
+{
+    flag: Bool = false;
+    values: Constant_array::<Int32, 4> = [1, 2, 3, 4];
+}
+
+struct Outer
+{
+    holder: Holder = {};
+}
+
+function sum(values: Array_slice::<Int32>) -> (total: Int32)
+{
+    mutable total = 0;
+    for index in 0u64 to values.length
+    {
+        total += values[index];
+    }
+    return total;
+}
+
+function fill(values: Array_slice::<mutable Int32>, value: Int32) -> ()
+{
+    for index in 0u64 to values.length
+    {
+        values[index] = value;
+    }
+}
+
+@test
+function test_a_member_array_converts_to_a_slice() -> ()
+{
+    mutable holder: Holder = {};
+    check(sum(holder.values) == 10);
+
+    var assigned: Array_slice::<Int32> = holder.values;
+    check(assigned.length == 4u64);
+
+    fill(holder.values, 2);
+    check(holder.values[3] == 2);
+}
+
+@test
+function test_a_member_array_through_a_pointer_converts_to_a_slice() -> ()
+{
+    mutable holder: Holder = {};
+    var pointer = &holder;
+    check(sum(pointer->values) == 10);
+
+    var assigned: Array_slice::<mutable Int32> = pointer->values;
+    check(assigned.length == 4u64);
+
+    fill(pointer->values, 3);
+    check(holder.values[0] == 3);
+}
+
+@test
+function test_a_nested_member_array_converts_to_a_slice() -> ()
+{
+    mutable outer: Outer = {};
+    check(sum(outer.holder.values) == 10);
+}
+
+@test
+function test_an_array_element_of_an_array_converts_to_a_slice() -> ()
+{
+    mutable rows: Constant_array::<Constant_array::<Int32, 2>, 2> = [[1, 2], [3, 4]];
+    check(sum(rows[1]) == 7);
+}
+
+@unique_name("main")
+export function main() -> (result: Int32)
+{
+    return 0;
+}

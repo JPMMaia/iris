@@ -72,3 +72,10 @@ var as_float: Float32 = reinterpret_as::<Float32>(bits);
 ```
 
 This is an unsafe operation — you are responsible for ensuring the resulting bit pattern is a valid value of the target type.
+
+A [checked module](../memory/memory-safety.md) only allows `reinterpret_as` in an `unsafe` block when it can defeat a bounds check:
+
+- from a value that is not a pointer (such as an integer) to a pointer or function pointer, because that creates an address;
+- to or from a slice, a string view, an SoA view, or a struct, union, array or optional that contains a pointer, because that can change a length or an address.
+
+Numeric bitcasts like the one above, pointer-to-pointer casts (`*Void` to `*T`, data pointer to function pointer) and pointer-to-integer casts are always allowed.

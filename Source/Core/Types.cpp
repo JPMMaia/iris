@@ -28,6 +28,21 @@ namespace iris
         return std::holds_alternative<Array_slice_type>(type.data);
     }
 
+    Type_reference create_string_view_type_reference()
+    {
+        return create_fundamental_type_type_reference(Fundamental_type::String_view);
+    }
+
+    bool is_string_view_type_reference(Type_reference const& type)
+    {
+        return std::holds_alternative<Fundamental_type>(type.data) && std::get<Fundamental_type>(type.data) == Fundamental_type::String_view;
+    }
+
+    Type_reference create_string_view_array_slice_type_reference()
+    {
+        return create_array_slice_type_reference({ create_fundamental_type_type_reference(Fundamental_type::C_char) }, false);
+    }
+
     Type_reference create_optional_type_reference(std::pmr::vector<Type_reference> value_type)
     {
         return
@@ -1242,7 +1257,7 @@ namespace iris
                 case Fundamental_type::Float16: output += "Float16"; break;
                 case Fundamental_type::Float32: output += "Float32"; break;
                 case Fundamental_type::Float64: output += "Float64"; break;
-                case Fundamental_type::String: output += "String"; break;
+                case Fundamental_type::String_view: output += "String_view"; break;
                 case Fundamental_type::Any_type: output += "Any_type"; break;
                 case Fundamental_type::C_bool: output += "C_bool"; break;
                 case Fundamental_type::C_char: output += "C_char"; break;
@@ -1466,6 +1481,12 @@ namespace iris
         {
             iris::Array_slice_type const& array_slice_type = std::get<iris::Array_slice_type>(type_reference.data);
             return create_array_slice_type_struct_declaration(array_slice_type.element_type);
+        }
+
+        if (is_string_view_type_reference(type_reference))
+        {
+            Type_reference const array_slice_type_reference = create_string_view_array_slice_type_reference();
+            return create_array_slice_type_struct_declaration(std::get<iris::Array_slice_type>(array_slice_type_reference.data).element_type);
         }
 
         // Optional of a pointer is represented as a bare pointer, so it has no member record.

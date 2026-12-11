@@ -1,0 +1,145 @@
+module iris.string;
+
+// Helpers for String_view. Every access is bounds-checked, so this module needs no unsafe code.
+// They are the checked replacements for strcmp, strncmp, strstr, strchr, strlen and strncpy.
+
+// Whether a and b hold the same characters.
+export function equals(a: String_view, b: String_view) -> (result: Bool)
+{
+    if a.length != b.length
+    {
+        return false;
+    }
+
+    for index in 0u64 to a.length
+    {
+        if a[index] != b[index]
+        {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+// Orders a and b like strcmp: negative if a comes first, zero if equal, positive if b comes first.
+// Characters compare as unsigned bytes, and a prefix comes before the longer string.
+export function compare(a: String_view, b: String_view) -> (result: Int32)
+{
+    mutable common_length = a.length;
+    if b.length < common_length
+    {
+        common_length = b.length;
+    }
+
+    for index in 0u64 to common_length
+    {
+        var a_character = (a[index] as Uint8) as Int32;
+        var b_character = (b[index] as Uint8) as Int32;
+        if a_character != b_character
+        {
+            return a_character - b_character;
+        }
+    }
+
+    if a.length < b.length
+    {
+        return -1i32;
+    }
+
+    if a.length > b.length
+    {
+        return 1i32;
+    }
+
+    return 0i32;
+}
+
+// Whether value begins with prefix.
+export function starts_with(value: String_view, prefix: String_view) -> (result: Bool)
+{
+    if prefix.length > value.length
+    {
+        return false;
+    }
+
+    return equals(value.view(0u64, prefix.length), prefix);
+}
+
+// Whether value ends with suffix.
+export function ends_with(value: String_view, suffix: String_view) -> (result: Bool)
+{
+    if suffix.length > value.length
+    {
+        return false;
+    }
+
+    return equals(value.view(value.length - suffix.length, value.length), suffix);
+}
+
+// The index of the first character equal to character.
+export function find_character(value: String_view, character: C_char) -> (result: Optional::<Uint64>)
+{
+    for index in 0u64 to value.length
+    {
+        if value[index] == character
+        {
+            return create_optional(index);
+        }
+    }
+
+    return create_optional::<Uint64>();
+}
+
+// The index where needle first appears in value. An empty needle is found at 0.
+export function find(value: String_view, needle: String_view) -> (result: Optional::<Uint64>)
+{
+    if needle.length > value.length
+    {
+        return create_optional::<Uint64>();
+    }
+
+    var last_start = value.length - needle.length;
+    for start in 0u64 to last_start + 1u64
+    {
+        if equals(value.view(start, start + needle.length), needle)
+        {
+            return create_optional(start);
+        }
+    }
+
+    return create_optional::<Uint64>();
+}
+
+// Copies as much of source as fits into destination, followed by a null character, and returns
+// how many characters were copied. Nothing is written to an empty destination.
+export function copy_into(destination: Array_slice::<mutable C_char>, source: String_view) -> (copied_length: Uint64)
+{
+    if destination.length == 0u64
+    {
+        return 0u64;
+    }
+
+    mutable copied_length = source.length;
+    if copied_length > destination.length - 1u64
+    {
+        copied_length = destination.length - 1u64;
+    }
+
+    for index in 0u64 to copied_length
+    {
+        destination[index] = source[index];
+    }
+    destination[copied_length] = '\0';
+
+    return copied_length;
+}
+
+// Copies source into buffer as a null-terminated C string, truncating it to fit, and returns the
+// buffer's data.
+export function to_c_string(buffer: Array_slice::<mutable C_char>, source: String_view) -> (result: *C_char)
+    precondition "buffer is not empty" { buffer.length > 0u64 }
+{
+    copy_into(buffer, source);
+    return buffer.data;
+}

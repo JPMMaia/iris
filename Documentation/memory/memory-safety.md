@@ -1,0 +1,84 @@
+---
+sidebar_position: 6
+---
+
+# Memory Safety
+
+Each module has a **memory safety level**. It decides what happens when code does something the compiler cannot check.
+
+| Level | Unchecked operations |
+|---|---|
+| `checked` (default) | are errors |
+| `warn` | are warnings |
+| `unchecked` | are allowed |
+
+Set the level for every module of an artifact in `iris_artifact.json`:
+
+```json
+{
+    "name": "my_game",
+    "memory_safety": "warn"
+}
+```
+
+A module can override it:
+
+```iris
+@memory_safety("unchecked")
+module my_game.platform;
+```
+
+## Unsafe Blocks
+
+An `unsafe` block allows unchecked operations inside a `checked` or `warn` module. Keep it small, and say in a comment why the code is correct:
+
+```iris
+unsafe
+{
+    // The driver maps the buffer at this address, and it holds element_count values.
+    var values = reinterpret_as::<*mutable Uint32>(host_address);
+    values[index] = 0u32;
+}
+```
+
+## Bounds (Spatial Safety)
+
+Indexing an `Array_slice`, `String_view`, `Constant_array`, `Fixed_capacity_array` or SoA view is checked against its length at run time, and so are `view(start, end)` ranges. Out-of-bounds accesses abort with a message such as `Out-of-bounds array slice access in 'my_module.my_function'!`. Build with `--no-bounds-checks` to remove the checks.
+
+A checked module rejects the operations that skip those checks:
+
+| Operation | Use instead |
+|---|---|
+| `pointer[index]` | index an `Array_slice` or `String_view` |
+| `offset_pointer(pointer, offset)` | `slice.view(start, end)` |
+| `create_array_slice_from_pointer`, `create_string_view_from_pointer`, `create_soa_array_view_from_pointer` | assign an array to a slice, `view()`, `create_string_view_from_c_string`; or create the view in an unchecked module and pass it to checked code |
+| `{ data: ..., length: ... }` for a slice or view (`{}` is fine) | as above |
+| `reinterpret_as` from a non-pointer value (such as an integer) to a pointer | keep the pointer you were given |
+| `reinterpret_as` to or from a slice, a view, or a struct or array that contains a pointer | create the slice with `view()` or from an array |
+
+Taking an address (`&value`), passing pointers to C functions, and reading `slice.data` are allowed: they do not index anything. So are `reinterpret_as` from one pointer type to another (including function pointers) and from a pointer to an integer: they change how memory is read, which is type safety rather than bounds, and indexing the result is checked by its own rule.
+
+C functions such as `memcpy` stay callable, but nothing checks the length you pass them. Between slices, prefer `iris.slice.copy(destination, source)`, which checks it.
+
+### Counted C Struct Members
+
+A pointer member of an imported C struct that is annotated with `counted_by` can be indexed in a checked module. The index is checked against the count member of the same struct:
+
+```c
+struct Buffer
+{
+    size_t count;
+    int* values __attribute__((counted_by(count)));
+};
+```
+
+```iris
+var value = buffer.values[index];    // checked against buffer.count
+var other = pointer->values[index];  // checked against pointer->count
+```
+
+`sized_by` is accepted for byte-sized elements. Clang accepts these attributes on struct members only.
+
+### Exported Headers
+
+Slices and string views in exported C headers mark their `data` member with `IRIS_COUNTED_BY(size)`. It expands to nothing unless you define `IRIS_ENABLE_COUNTED_BY` and compile with clang's `-fexperimental-late-parse-attributes` (the count member comes after the pointer). Then clang's `-fsanitize=array-bounds` and `__builtin_dynamic_object_size` know each slice's length.

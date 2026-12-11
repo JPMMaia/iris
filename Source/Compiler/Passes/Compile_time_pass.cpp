@@ -980,7 +980,7 @@ namespace iris::compiler
                 case iris::Fundamental_type::C_long:
                 case iris::Fundamental_type::C_longlong:
                     return std::pmr::string{"Int", parameters.output_allocator};
-                case iris::Fundamental_type::String:
+                case iris::Fundamental_type::String_view:
                 case iris::Fundamental_type::Any_type:
                     return std::pmr::string{"Builtin", parameters.output_allocator};
                 default:

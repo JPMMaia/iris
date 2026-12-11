@@ -1766,12 +1766,61 @@ namespace iris::c
         std::span<std::pmr::string const> const raw_pointer_members
     );
 
+    // Upstream clang only accepts counted_by and sized_by on struct members, and libclang has no
+    // cursor or type kind for them, so they are read from the type spelling, for example
+    // 'int * __counted_by(count)'. Returns the name of the member that holds the count.
+    std::optional<std::pmr::string> get_counted_by_member_name(CXType const type)
+    {
+        String const spelling = { clang_getTypeSpelling(type) };
+        std::string_view const type_spelling = spelling.string_view();
+
+        auto const get_argument = [&](std::string_view const attribute) -> std::optional<std::string_view>
+        {
+            std::size_t const start = type_spelling.find(attribute);
+            if (start == std::string_view::npos)
+                return std::nullopt;
+
+            std::size_t const argument_start = start + attribute.size();
+            std::size_t const argument_end = type_spelling.find(')', argument_start);
+            if (argument_end == std::string_view::npos)
+                return std::nullopt;
+
+            std::string_view argument = type_spelling.substr(argument_start, argument_end - argument_start);
+            while (!argument.empty() && argument.front() == ' ')
+                argument.remove_prefix(1);
+            while (!argument.empty() && argument.back() == ' ')
+                argument.remove_suffix(1);
+
+            // Only a plain member name: an expression such as 'count * 2' is not a count Iris can check.
+            bool const is_identifier = !argument.empty() && std::all_of(argument.begin(), argument.end(), [](char const character) { return std::isalnum(static_cast<unsigned char>(character)) || character == '_'; });
+            if (!is_identifier)
+                return std::nullopt;
+
+            return argument;
+        };
+
+        if (std::optional<std::string_view> const count = get_argument("__counted_by("); count.has_value())
+            return std::pmr::string{ count.value() };
+
+        // sized_by counts bytes, which only matches the element count of a pointer to bytes.
+        if (std::optional<std::string_view> const size = get_argument("__sized_by("); size.has_value())
+        {
+            CXType const pointee_type = clang_getPointeeType(clang_getCanonicalType(type));
+            if (clang_Type_getSizeOf(pointee_type) == 1)
+                return std::pmr::string{ size.value() };
+        }
+
+        return std::nullopt;
+    }
+
     iris::Struct_declaration create_struct_declaration(C_declarations& declarations, CXCursor const cursor)
     {
         struct Client_data
         {
             C_declarations* declarations;
             iris::Struct_declaration* struct_declaration;
+            std::pmr::vector<std::pair<std::size_t, std::pmr::string>> counted_members;
+            std::pmr::vector<std::pmr::string> integer_members;
         };
 
         std::pmr::string struct_name = create_declaration_name(declarations, cursor);
@@ -1827,6 +1876,14 @@ namespace iris::c
                     {
                         throw std::runtime_error{ "Member type of struct cannot be void!" };
                     }
+
+                    // Integer kinds from Char_U to Int128, through typedefs such as size_t.
+                    CXTypeKind const canonical_kind = clang_getCanonicalType(member_type).kind;
+                    if (canonical_kind >= CXType_Char_U && canonical_kind <= CXType_Int128)
+                        data->integer_members.push_back(std::pmr::string{ member_name });
+
+                    if (std::optional<std::pmr::string> counted_by = get_counted_by_member_name(member_type); counted_by.has_value())
+                        data->counted_members.push_back({ data->struct_declaration->member_names.size(), std::move(counted_by.value()) });
 
                     data->struct_declaration->member_names.push_back(std::pmr::string{ member_name });
                     data->struct_declaration->member_types.push_back(std::move(*member_type_reference));
@@ -1920,7 +1977,9 @@ namespace iris::c
         Client_data client_data
         {
             .declarations = &declarations,
-            .struct_declaration = &struct_declaration
+            .struct_declaration = &struct_declaration,
+            .counted_members = {},
+            .integer_members = {}
         };
 
         clang_visitChildren(
@@ -1932,13 +1991,38 @@ namespace iris::c
         assert(struct_declaration.member_names.size() == struct_declaration.member_types.size());
         assert(struct_declaration.member_names.size() == struct_declaration.member_bit_fields.size());
 
+        // Keep a count only if it names an integer member of the same struct.
+        for (auto& [member_index, count_member_name] : client_data.counted_members)
+        {
+            bool const is_integer_member = std::find(client_data.integer_members.begin(), client_data.integer_members.end(), count_member_name) != client_data.integer_members.end();
+            if (!is_integer_member)
+                continue;
+
+            if (struct_declaration.member_counted_by.empty())
+                struct_declaration.member_counted_by.resize(struct_declaration.member_names.size());
+
+            struct_declaration.member_counted_by[member_index] = std::move(count_member_name);
+        }
+
         if (declarations.wrap_pointers_as_optional)
         {
             std::optional<Iris_meta_comment> const meta_comment = parse_iris_meta_comment(cursor);
+
+            // A counted member keeps its bare pointer: counted_by already says how many elements it
+            // points at, and indexing it is checked against that count.
+            std::pmr::vector<std::pmr::string> raw_pointer_members;
+            if (meta_comment.has_value())
+                raw_pointer_members.assign(meta_comment->raw_pointer_members.begin(), meta_comment->raw_pointer_members.end());
+            for (std::size_t member_index = 0; member_index < struct_declaration.member_counted_by.size(); ++member_index)
+            {
+                if (struct_declaration.member_counted_by[member_index].has_value())
+                    raw_pointer_members.push_back(struct_declaration.member_names[member_index]);
+            }
+
             wrap_pointer_members_as_optional(
                 struct_declaration.member_names,
                 struct_declaration.member_types,
-                meta_comment.has_value() ? std::span<std::pmr::string const>{meta_comment->raw_pointer_members} : std::span<std::pmr::string const>{}
+                raw_pointer_members
             );
         }
 
@@ -2548,7 +2632,7 @@ namespace iris::c
                 add_expression(statement, iris::create_constant_expression(value_type, "0.0"));
                 return;
             }
-            case iris::Fundamental_type::String: {
+            case iris::Fundamental_type::String_view: {
                 add_expression(statement, iris::create_constant_expression(value_type, ""));
                 return;
             }

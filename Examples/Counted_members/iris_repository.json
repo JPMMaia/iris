@@ -1,0 +1,9 @@
+{
+    "name": "Counted_members",
+    "artifacts": [
+        {
+            "name": "counted_members",
+            "location": "app/iris_artifact.json"
+        }
+    ]
+}

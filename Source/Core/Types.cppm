@@ -8,6 +8,10 @@ namespace iris
 {
     export Type_reference create_array_slice_type_reference(std::pmr::vector<Type_reference> element_type, bool is_mutable);
     export bool is_array_slice_type_reference(Type_reference const& type);
+    export Type_reference create_string_view_type_reference();
+    export bool is_string_view_type_reference(Type_reference const& type);
+    // A String_view has the layout of an immutable Array_slice::<C_char>, and code generation treats it as one.
+    export Type_reference create_string_view_array_slice_type_reference();
 
     export Type_reference create_bool_type_reference();
     export bool is_bool(Type_reference const& type);

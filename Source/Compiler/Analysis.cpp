@@ -2671,6 +2671,31 @@ namespace iris::compiler
 
             return std::nullopt;
         }
+        else if (iris::is_string_view_type_reference(type_reference.value()))
+        {
+            if (data.member_name == "data")
+            {
+                return Type_info
+                {
+                    .type = iris::create_c_string_type_reference(false),
+                    .is_mutable = false,
+                };
+            }
+            else if (data.member_name == "length")
+            {
+                return Type_info
+                {
+                    .type = iris::create_integer_type_type_reference(64, false),
+                    .is_mutable = false,
+                };
+            }
+            else if (data.member_name == "view")
+            {
+                return get_view_member_type_info();
+            }
+
+            return std::nullopt;
+        }
         else if (std::holds_alternative<iris::Fixed_capacity_array_type>(type_reference.value().data))
         {
             if (data.member_name == "length" || data.member_name == "capacity")
@@ -2980,6 +3005,14 @@ namespace iris::compiler
                 .is_mutable = array_type.is_mutable,
             };
         }
+        else if (iris::is_string_view_type_reference(lhs_type_reference.value()))
+        {
+            return Type_info
+            {
+                .type = iris::create_fundamental_type_type_reference(iris::Fundamental_type::C_char),
+                .is_mutable = false,
+            };
+        }
         else if (std::holds_alternative<iris::Constant_array_type>(lhs_type_reference->data))
         {
             iris::Constant_array_type const& array_type = std::get<iris::Constant_array_type>(lhs_type_reference->data);
@@ -3134,6 +3167,18 @@ namespace iris::compiler
                     .is_mutable = false,
                 };
             }
+            else if (
+                builtin_type_reference.value == "create_string_view_from_c_string" ||
+                builtin_type_reference.value == "create_string_view_from_pointer" ||
+                builtin_type_reference.value == "create_string_view_from_array"
+            )
+            {
+                return Type_info
+                {
+                    .type = create_string_view_type_reference(),
+                    .is_mutable = false,
+                };
+            }
             else if (builtin_type_reference.value == "create_stack_array_uninitialized")
             {
                 // This will generate a validation error as there is no element type.
@@ -3241,7 +3286,7 @@ namespace iris::compiler
                     return std::nullopt;
 
                 // A view of a view or of a slice has the receiver's own type.
-                if (std::holds_alternative<iris::Soa_array_view_type>(underlying_receiver_type->data) || std::holds_alternative<iris::Array_slice_type>(underlying_receiver_type->data))
+                if (std::holds_alternative<iris::Soa_array_view_type>(underlying_receiver_type->data) || std::holds_alternative<iris::Array_slice_type>(underlying_receiver_type->data) || iris::is_string_view_type_reference(underlying_receiver_type.value()))
                     return get_sub_view_type_info(underlying_receiver_type.value());
 
                 if (!std::holds_alternative<iris::Soa_array_type>(underlying_receiver_type->data))
@@ -4419,6 +4464,42 @@ namespace iris::compiler
                     function_constructor,
                     parameter_pointer_type.element_type[0],
                     argument_pointer_type.element_type[0],
+                    deduced_parameters
+                );
+            }
+        }
+        else if (std::holds_alternative<Array_slice_type>(parameter_type.data))
+        {
+            // A slice parameter deduces its element type from a slice, from a Constant_array (which
+            // converts to a slice of the whole array) and from a String_view (a slice of C_char).
+            Array_slice_type const& parameter_slice_type = std::get<Array_slice_type>(parameter_type.data);
+            if (parameter_slice_type.element_type.empty())
+                return;
+
+            std::optional<Type_reference> argument_element_type;
+            if (std::holds_alternative<Array_slice_type>(argument_type.data))
+            {
+                Array_slice_type const& argument_slice_type = std::get<Array_slice_type>(argument_type.data);
+                if (!argument_slice_type.element_type.empty())
+                    argument_element_type = argument_slice_type.element_type[0];
+            }
+            else if (std::holds_alternative<Constant_array_type>(argument_type.data))
+            {
+                Constant_array_type const& argument_array_type = std::get<Constant_array_type>(argument_type.data);
+                if (!argument_array_type.value_type.empty())
+                    argument_element_type = argument_array_type.value_type[0];
+            }
+            else if (is_string_view_type_reference(argument_type))
+            {
+                argument_element_type = create_fundamental_type_type_reference(Fundamental_type::C_char);
+            }
+
+            if (argument_element_type.has_value())
+            {
+                deduce_type(
+                    function_constructor,
+                    parameter_slice_type.element_type[0],
+                    argument_element_type.value(),
                     deduced_parameters
                 );
             }

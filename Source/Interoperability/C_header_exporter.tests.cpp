@@ -213,7 +213,7 @@ struct my_namespace_My_struct
 
 struct Array_slice_my_namespace_My_struct
 {
-    struct my_namespace_My_struct* data;
+    struct my_namespace_My_struct* data IRIS_COUNTED_BY(size);
     uint64_t size;
 };
 )RAW";
@@ -260,7 +260,7 @@ struct my_namespace_My_struct
 
 struct Array_slice_my_namespace_My_struct
 {
-    struct my_namespace_My_struct* data;
+    struct my_namespace_My_struct* data IRIS_COUNTED_BY(size);
     uint64_t size;
 };
 )RAW";
@@ -286,7 +286,7 @@ struct my_namespace_My_struct
 
 struct Array_slice_my_namespace_My_struct
 {
-    struct my_namespace_My_struct* data;
+    struct my_namespace_My_struct* data IRIS_COUNTED_BY(size);
     uint64_t size;
 };
 )RAW";
@@ -325,7 +325,7 @@ struct my_namespace_Entity
 
 struct Array_slice_my_namespace_Entity
 {
-    struct my_namespace_Entity* data;
+    struct my_namespace_Entity* data IRIS_COUNTED_BY(size);
     uint64_t size;
 };
 )RAW";
@@ -356,7 +356,7 @@ struct my_namespace_My_struct
 
 struct Array_slice_my_namespace_My_struct
 {
-    struct my_namespace_My_struct* data;
+    struct my_namespace_My_struct* data IRIS_COUNTED_BY(size);
     uint64_t size;
 };
 
@@ -399,7 +399,7 @@ struct my_namespace_My_struct
 
 struct Array_slice_my_namespace_My_struct
 {
-    struct my_namespace_My_struct* data;
+    struct my_namespace_My_struct* data IRIS_COUNTED_BY(size);
     uint64_t size;
 };
 )RAW";
@@ -426,7 +426,7 @@ struct my_namespace_My_struct
 
 struct Array_slice_my_namespace_My_struct
 {
-    struct my_namespace_My_struct* data;
+    struct my_namespace_My_struct* data IRIS_COUNTED_BY(size);
     uint64_t size;
 };
 )RAW";
@@ -455,7 +455,7 @@ struct my_namespace_Allocator
 
 struct Array_slice_my_namespace_Allocator
 {
-    struct my_namespace_Allocator* data;
+    struct my_namespace_Allocator* data IRIS_COUNTED_BY(size);
     uint64_t size;
 };
 )RAW";
@@ -492,7 +492,7 @@ struct my_namespace_My_node
 
 struct Array_slice_my_namespace_My_node
 {
-    struct my_namespace_My_node* data;
+    struct my_namespace_My_node* data IRIS_COUNTED_BY(size);
     uint64_t size;
 };
 
@@ -504,7 +504,7 @@ struct my_namespace_My_struct_b
 
 struct Array_slice_my_namespace_My_struct_b
 {
-    struct my_namespace_My_struct_b* data;
+    struct my_namespace_My_struct_b* data IRIS_COUNTED_BY(size);
     uint64_t size;
 };
 
@@ -516,7 +516,7 @@ struct my_namespace_My_struct_a
 
 struct Array_slice_my_namespace_My_struct_a
 {
-    struct my_namespace_My_struct_a* data;
+    struct my_namespace_My_struct_a* data IRIS_COUNTED_BY(size);
     uint64_t size;
 };
 )RAW";
@@ -562,7 +562,7 @@ struct my_namespace_My_struct
 
 struct Array_slice_my_namespace_My_struct
 {
-    struct my_namespace_My_struct* data;
+    struct my_namespace_My_struct* data IRIS_COUNTED_BY(size);
     uint64_t size;
 };
 )RAW";
@@ -611,7 +611,7 @@ struct my_namespace_Vector3f32
 
 struct Array_slice_my_namespace_Vector3f32
 {
-    struct my_namespace_Vector3f32* data;
+    struct my_namespace_Vector3f32* data IRIS_COUNTED_BY(size);
     uint64_t size;
 };
 
@@ -623,7 +623,7 @@ struct my_namespace_Transformf32
 
 struct Array_slice_my_namespace_Transformf32
 {
-    struct my_namespace_Transformf32* data;
+    struct my_namespace_Transformf32* data IRIS_COUNTED_BY(size);
     uint64_t size;
 };
 )RAW";
@@ -706,7 +706,7 @@ struct my_namespace_Transformf32
 
 struct Array_slice_my_namespace_Transformf32
 {{
-    struct my_namespace_Transformf32* data;
+    struct my_namespace_Transformf32* data IRIS_COUNTED_BY(size);
     uint64_t size;
 }};
 )RAW",
@@ -792,7 +792,7 @@ struct my_namespace_Buffer
 
 struct Array_slice_my_namespace_Buffer
 {{
-    struct my_namespace_Buffer* data;
+    struct my_namespace_Buffer* data IRIS_COUNTED_BY(size);
     uint64_t size;
 }};
 )RAW",
@@ -832,7 +832,7 @@ struct my_namespace_Vector3f32
 
 struct Array_slice_my_namespace_Vector3f32
 {
-    struct my_namespace_Vector3f32* data;
+    struct my_namespace_Vector3f32* data IRIS_COUNTED_BY(size);
     uint64_t size;
 };
 
@@ -864,7 +864,7 @@ struct my_namespace_Camera
 
 struct Array_slice_my_namespace_Camera
 {
-    struct my_namespace_Camera* data;
+    struct my_namespace_Camera* data IRIS_COUNTED_BY(size);
     uint64_t size;
 };
 
@@ -920,7 +920,7 @@ struct my_namespace_Price_info
 
 struct Array_slice_my_namespace_Price_info
 {
-    struct my_namespace_Price_info* data;
+    struct my_namespace_Price_info* data IRIS_COUNTED_BY(size);
     uint64_t size;
 };
 )RAW";
@@ -965,7 +965,7 @@ struct my_namespace_Price_buffer
 
 struct Array_slice_my_namespace_Price_buffer
 {
-    struct my_namespace_Price_buffer* data;
+    struct my_namespace_Price_buffer* data IRIS_COUNTED_BY(size);
     uint64_t size;
 };
 )RAW";
@@ -1016,7 +1016,7 @@ struct my_namespace_Comparator
 
 struct Array_slice_my_namespace_Comparator
 {
-    struct my_namespace_Comparator* data;
+    struct my_namespace_Comparator* data IRIS_COUNTED_BY(size);
     uint64_t size;
 };
 )RAW";
@@ -1028,20 +1028,20 @@ struct Array_slice_my_namespace_Comparator
     {
         std::string_view const input = R"RAW(module my.namespace;
 
-export lambda Predicate(value: Float32, name: String) -> (result: Bool);
+export lambda Predicate(value: Float32, name: String_view) -> (result: Bool);
 )RAW";
 
         std::string_view const expected = R"RAW(
-/** IRIS_META v=1 module=my.namespace name=Predicate kind=lambda data=(value: Float32, name: String) -> (result: Bool) */
+/** IRIS_META v=1 module=my.namespace name=Predicate kind=lambda data=(value: Float32, name: String_view) -> (result: Bool) */
 struct my_namespace_Predicate
 {
-    bool (*function_pointer)(float value, String name, void* user_data);
+    bool (*function_pointer)(float value, String_view name, void* user_data);
     void* user_data;
 };
 
 struct Array_slice_my_namespace_Predicate
 {
-    struct my_namespace_Predicate* data;
+    struct my_namespace_Predicate* data IRIS_COUNTED_BY(size);
     uint64_t size;
 };
 )RAW";
@@ -1066,7 +1066,7 @@ struct my_namespace_Callback
 
 struct Array_slice_my_namespace_Callback
 {
-    struct my_namespace_Callback* data;
+    struct my_namespace_Callback* data IRIS_COUNTED_BY(size);
     uint64_t size;
 };
 )RAW";
@@ -1094,7 +1094,7 @@ struct my_namespace_Comparator
 
 struct Array_slice_my_namespace_Comparator
 {
-    struct my_namespace_Comparator* data;
+    struct my_namespace_Comparator* data IRIS_COUNTED_BY(size);
     uint64_t size;
 };
 
@@ -1126,7 +1126,7 @@ struct my_namespace_Comparator
 
 struct Array_slice_my_namespace_Comparator
 {
-    struct my_namespace_Comparator* data;
+    struct my_namespace_Comparator* data IRIS_COUNTED_BY(size);
     uint64_t size;
 };
 
@@ -1139,7 +1139,7 @@ struct my_namespace_Predicate
 
 struct Array_slice_my_namespace_Predicate
 {
-    struct my_namespace_Predicate* data;
+    struct my_namespace_Predicate* data IRIS_COUNTED_BY(size);
     uint64_t size;
 };
 
@@ -1152,7 +1152,7 @@ struct my_namespace_Callback
 
 struct Array_slice_my_namespace_Callback
 {
-    struct my_namespace_Callback* data;
+    struct my_namespace_Callback* data IRIS_COUNTED_BY(size);
     uint64_t size;
 };
 )RAW";
@@ -1184,7 +1184,7 @@ struct my_namespace_Comparator
 
 struct Array_slice_my_namespace_Comparator
 {
-    struct my_namespace_Comparator* data;
+    struct my_namespace_Comparator* data IRIS_COUNTED_BY(size);
     uint64_t size;
 };
 
@@ -1198,7 +1198,7 @@ struct my_namespace_Sorter
 
 struct Array_slice_my_namespace_Sorter
 {
-    struct my_namespace_Sorter* data;
+    struct my_namespace_Sorter* data IRIS_COUNTED_BY(size);
     uint64_t size;
 };
 )RAW";
@@ -1223,7 +1223,7 @@ struct my_namespace_Processor
 
 struct Array_slice_my_namespace_Processor
 {
-    struct my_namespace_Processor* data;
+    struct my_namespace_Processor* data IRIS_COUNTED_BY(size);
     uint64_t size;
 };
 )RAW";

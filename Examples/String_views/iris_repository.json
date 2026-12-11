@@ -1,0 +1,9 @@
+{
+    "name": "String_views",
+    "artifacts": [
+        {
+            "name": "string_views",
+            "location": "app/iris_artifact.json"
+        }
+    ]
+}

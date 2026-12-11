@@ -1,0 +1,9 @@
+{
+    "name": "Slices",
+    "artifacts": [
+        {
+            "name": "slices",
+            "location": "app/iris_artifact.json"
+        }
+    ]
+}

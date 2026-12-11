@@ -2226,6 +2226,80 @@ struct Node
         CHECK(iris::is_pointer(actual.member_types[1]));
     }
 
+    TEST_CASE("counted_by and sized_by record the member that counts a pointer member", "[C_header_importer][Counted_by]")
+    {
+        std::filesystem::path const root_directory_path = std::filesystem::temp_directory_path() / "c_header_importer" / "counted_by";
+        std::filesystem::create_directories(root_directory_path);
+
+        std::string const header_content = R"(
+#include <stddef.h>
+
+struct Buffer
+{
+    size_t count;
+    int* values __attribute__((counted_by(count)));
+    size_t size;
+    unsigned char* bytes __attribute__((sized_by(size)));
+    int* words __attribute__((sized_by(size)));
+    int* unannotated;
+};
+)";
+
+        std::filesystem::path const header_file_path = root_directory_path / "buffer.h";
+        iris::common::write_to_file(header_file_path, header_content);
+
+        iris::c::Options options = {};
+        options.wrap_pointers_as_optional = true;
+
+        std::optional<iris::Module> const header_module_optional = iris::c::import_header("c.buffer", header_file_path, options);
+        REQUIRE(header_module_optional.has_value());
+
+        iris::Struct_declaration const& actual = iris::c::find_struct_declaration(header_module_optional.value(), "Buffer");
+
+        REQUIRE(actual.member_names.size() == 6);
+        REQUIRE(actual.member_counted_by.size() == 6);
+
+        CHECK(!actual.member_counted_by[0].has_value());
+
+        // A counted member keeps its plain pointer.
+        CHECK(actual.member_names[1] == "values");
+        CHECK(actual.member_counted_by[1] == std::optional<std::pmr::string>{"count"});
+        CHECK(iris::is_pointer(actual.member_types[1]));
+
+        // sized_by counts bytes, which is an element count only for a pointer to bytes.
+        CHECK(actual.member_names[3] == "bytes");
+        CHECK(actual.member_counted_by[3] == std::optional<std::pmr::string>{"size"});
+        CHECK(actual.member_names[4] == "words");
+        CHECK(!actual.member_counted_by[4].has_value());
+        CHECK(iris::is_optional_type_reference(actual.member_types[4]));
+
+        CHECK(!actual.member_counted_by[5].has_value());
+        CHECK(iris::is_optional_type_reference(actual.member_types[5]));
+    }
+
+    TEST_CASE("A struct without counted members has no member_counted_by", "[C_header_importer][Counted_by]")
+    {
+        std::filesystem::path const root_directory_path = std::filesystem::temp_directory_path() / "c_header_importer" / "not_counted";
+        std::filesystem::create_directories(root_directory_path);
+
+        std::string const header_content = R"(
+struct Pair
+{
+    int* first;
+    int count;
+};
+)";
+
+        std::filesystem::path const header_file_path = root_directory_path / "pair.h";
+        iris::common::write_to_file(header_file_path, header_content);
+
+        std::optional<iris::Module> const header_module_optional = iris::c::import_header("c.pair", header_file_path, {});
+        REQUIRE(header_module_optional.has_value());
+
+        iris::Struct_declaration const& actual = iris::c::find_struct_declaration(header_module_optional.value(), "Pair");
+        CHECK(actual.member_counted_by.empty());
+    }
+
     TEST_CASE("wrap_pointers_as_optional=false keeps plain pointers", "[C_header_importer][Optional]")
     {
         std::filesystem::path const root_directory_path = std::filesystem::temp_directory_path() / "c_header_importer" / "optional_disabled";

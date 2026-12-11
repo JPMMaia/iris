@@ -1,0 +1,22 @@
+module iris.slice;
+
+import c.string as cstring;
+
+// Helpers for Array_slice. Every access is bounds-checked, so this module needs no unsafe code.
+
+// Copies every element of source to the start of destination. The two may overlap.
+// The checked replacement for memcpy and memmove with explicit lengths.
+export function_constructor copy(element_type: Type)
+{
+    return function (destination: Array_slice::<mutable element_type>, source: Array_slice::<element_type>) -> ()
+        precondition "destination is at least as long as source" { destination.length >= source.length }
+    {
+        if source.length == 0u64
+        {
+            return;
+        }
+
+        compile_time var element_size = @size_of::<element_type>();
+        cstring.memmove(destination.data, source.data, (source.length * element_size) as cstring.size_t);
+    };
+}

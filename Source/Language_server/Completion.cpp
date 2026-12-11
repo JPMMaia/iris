@@ -95,7 +95,7 @@ namespace iris::language_server
             "Int8",
             "Simd",
             "Simd_mask",
-            "String",
+            "String_view",
             "Uint16",
             "Uint32",
             "Uint64",

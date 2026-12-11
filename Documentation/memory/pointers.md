@@ -70,6 +70,8 @@ export function pointers(external_pointer: *mutable Int32) -> ()
 mutable p = offset_pointer(base_ptr, 2i64);
 ```
 
+Neither `offset_pointer` nor indexing a pointer (`pointer[i]`) is bounds-checked, so a [checked module](memory-safety.md) only allows them in an `unsafe` block. Prefer an `Array_slice` and its `view(start, end)`.
+
 ## Null Pointers
 
 The `null` literal is assignable to any pointer type. Check for null explicitly:
