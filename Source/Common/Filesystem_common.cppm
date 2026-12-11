@@ -30,6 +30,10 @@ namespace iris::common
 
     export std::filesystem::path get_builtins_library_directory();
 
+    // The prebuilt test runner (share/iris/source/tests_main.cpp), built by
+    // Scripts/tests_main_library.cmake. Only exists on Windows.
+    export std::filesystem::path get_tests_main_library_path(bool is_debug);
+
     export std::optional<std::pmr::string> download_file(
         std::string_view const url,
         std::filesystem::path const& destination_path

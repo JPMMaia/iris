@@ -9,13 +9,10 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <filesystem>
 #include <memory_resource>
 #include <numeric>
-#include <regex>
 #include <optional>
 #include <span>
-#include <sstream>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -111,12 +108,13 @@ static bool should_output_json(int const argc, char const* const argv[])
     return false;
 }
 
-static std::filesystem::path get_output_json_file_path(int const argc, char const* const argv[])
+// The returned path is a suffix of an argv entry, so it stays null-terminated.
+static char const* get_output_json_file_path(int const argc, char const* const argv[])
 {
     std::string_view const argument_start = "--output-format=json:";
     std::optional<std::string_view> const argument = search_argument(argc, argv, argument_start);
     if (argument.has_value())
-        return argument->substr(argument_start.size());
+        return argument->data() + argument_start.size();
 
     return "test_detail.json";
 }
@@ -192,7 +190,7 @@ static void print_test_names(std::span<char const* const> const test_names)
 {
     using namespace std::literals;
 
-    std::stringstream stream;
+    std::string output;
 
     std::string_view current_module_name = "";
 
@@ -204,18 +202,20 @@ static void print_test_names(std::span<char const* const> const test_names)
         if (test_module_name != current_module_name)
         {
             current_module_name = test_module_name;
-            stream << test_module_name << ".\n";
+            output.append(test_module_name);
+            output.append(".\n");
         }
 
         std::string_view const test_function_name = test.substr(position + 1);
-        stream << "  " << test_function_name << '\n';
+        output.append("  ");
+        output.append(test_function_name);
+        output.push_back('\n');
     }
 
-    std::string const output = stream.str();
     std::puts(output.c_str());
 }
 
-static void print_test_names_json(std::filesystem::path const& output_file_path)
+static void print_test_names_json(char const* const output_file_path)
 {
     using namespace std::literals;
 
@@ -223,12 +223,11 @@ static void print_test_names_json(std::filesystem::path const& output_file_path)
     // { "suites": [ { "name": "<module>", "tests": [ { "name":"<module>.<test>", "file":"<path>", "line": 551 } ] } ] }
 
     // attempt to open the target file with C API
-    const std::string path_string = output_file_path.generic_string();
     FILE* output = nullptr;
-    fopen_s(&output, path_string.c_str(), "w");
+    fopen_s(&output, output_file_path, "w");
     if (output == nullptr)
     {
-        std::fprintf(stderr, "Failed to open json output file '%s' for writing\n", path_string.c_str());
+        std::fprintf(stderr, "Failed to open json output file '%s' for writing\n", output_file_path);
         return;
     }
 
@@ -571,7 +570,7 @@ int main(int const argc, char const* const argv[])
         {
             if (should_output_json(argc, argv))
             {
-                std::filesystem::path const output_file_path = get_output_json_file_path(argc, argv);
+                char const* const output_file_path = get_output_json_file_path(argc, argv);
                 print_test_names_json(output_file_path);
             }
             else

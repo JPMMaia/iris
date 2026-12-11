@@ -203,33 +203,6 @@ namespace iris::compiler
         return result;
     }
 
-    // Like test_builder_and_run, but captures the runner's own transcript instead of only looking
-    // at the exit code.
-    Test_run_output test_builder_and_capture_run(
-        std::string_view const project_name,
-        std::pmr::vector<std::filesystem::path> const& artifact_paths,
-        iris::compiler::Target const& target,
-        std::span<std::filesystem::path const> const additional_repository_paths,
-        std::span<std::filesystem::path const> const expected_output_paths,
-        std::string_view const test_executable_name,
-        std::optional<std::string_view> const temporary_directory_name = std::nullopt,
-        std::string_view const test_executable_arguments = {}
-    )
-    {
-        std::filesystem::path const build_directory_path = test_builder(
-            project_name,
-            artifact_paths,
-            target,
-            additional_repository_paths,
-            expected_output_paths,
-            temporary_directory_name,
-            {.is_test_mode = true},
-            {}
-        );
-
-        return run_test_executable_and_capture(build_directory_path, target, test_executable_name, test_executable_arguments);
-    }
-
     static std::uint64_t count_occurrences(std::string_view const haystack, std::string_view const needle)
     {
         std::uint64_t count = 0;
@@ -238,6 +211,36 @@ namespace iris::compiler
             count += 1;
 
         return count;
+    }
+
+    // Several tests only differ in the arguments they pass to the same test executable. They share
+    // one build per project, made by whichever of them runs first.
+    static std::filesystem::path const& get_test_framework_my_library_test_build(iris::compiler::Target const& target)
+    {
+        static std::filesystem::path const build_directory_path = test_builder(
+            "Test_framework",
+            {"my_library/iris_artifact.json"},
+            target,
+            std::pmr::vector<std::filesystem::path>{ g_examples_directory / "Test_framework" / "iris_repository.json" },
+            std::pmr::vector<std::filesystem::path>{ std::filesystem::path{"bin"} / get_binary_name("my_library.iris.test", target) },
+            "Test_framework_my_library_test",
+            {.is_test_mode = true}
+        );
+        return build_directory_path;
+    }
+
+    static std::filesystem::path const& get_test_framework_crash_test_build(iris::compiler::Target const& target)
+    {
+        static std::filesystem::path const build_directory_path = test_builder(
+            "Test_framework_crash",
+            {"crashrepro/iris_artifact.json"},
+            target,
+            std::pmr::vector<std::filesystem::path>{ g_examples_directory / "Test_framework_crash" / "iris_repository.json" },
+            std::pmr::vector<std::filesystem::path>{ std::filesystem::path{"bin"} / get_binary_name("crashrepro.iris.test", target) },
+            "Test_framework_crash_test",
+            {.is_test_mode = true}
+        );
+        return build_directory_path;
     }
 
     void test_compile_commands(
@@ -646,24 +649,12 @@ namespace iris::compiler
     {
         iris::compiler::Target const target = iris::compiler::get_default_target();
 
-        std::pmr::vector<std::filesystem::path> const repository_paths
-        {
-            g_examples_directory / "Test_framework" / "iris_repository.json"
-        };
-
-        std::pmr::vector<std::filesystem::path> const expected_output_paths
-        {
-            std::filesystem::path{"bin"} / get_binary_name("my_library.iris.test", target)
-        };
-
-        Test_run_output const result = test_builder_and_capture_run(
-            "Test_framework",
-            {"my_library/iris_artifact.json"},
+        Test_run_output const result = run_test_executable_and_capture(
+            get_test_framework_my_library_test_build(target),
             target,
-            repository_paths,
-            expected_output_paths,
             "my_library.iris.test",
-            "Test_framework_summary"
+            {},
+            "test_run_output_summary.txt"
         );
 
         CHECK(result.exit_code == 0);
@@ -675,24 +666,12 @@ namespace iris::compiler
     {
         iris::compiler::Target const target = iris::compiler::get_default_target();
 
-        std::pmr::vector<std::filesystem::path> const repository_paths
-        {
-            g_examples_directory / "Test_framework_crash" / "iris_repository.json"
-        };
-
-        std::pmr::vector<std::filesystem::path> const expected_output_paths
-        {
-            std::filesystem::path{"bin"} / get_binary_name("crashrepro.iris.test", target)
-        };
-
-        Test_run_output const result = test_builder_and_capture_run(
-            "Test_framework_crash",
-            {"crashrepro/iris_artifact.json"},
+        Test_run_output const result = run_test_executable_and_capture(
+            get_test_framework_crash_test_build(target),
             target,
-            repository_paths,
-            expected_output_paths,
             "crashrepro.iris.test",
-            "Test_framework_crash_0"
+            {},
+            "test_run_output_continue.txt"
         );
 
         // The crashing test is named, rather than being identifiable only by the last RUN line.
@@ -713,25 +692,12 @@ namespace iris::compiler
     {
         iris::compiler::Target const target = iris::compiler::get_default_target();
 
-        std::pmr::vector<std::filesystem::path> const repository_paths
-        {
-            g_examples_directory / "Test_framework_crash" / "iris_repository.json"
-        };
-
-        std::pmr::vector<std::filesystem::path> const expected_output_paths
-        {
-            std::filesystem::path{"bin"} / get_binary_name("crashrepro.iris.test", target)
-        };
-
-        Test_run_output const result = test_builder_and_capture_run(
-            "Test_framework_crash",
-            {"crashrepro/iris_artifact.json"},
+        Test_run_output const result = run_test_executable_and_capture(
+            get_test_framework_crash_test_build(target),
             target,
-            repository_paths,
-            expected_output_paths,
             "crashrepro.iris.test",
-            "Test_framework_crash_1",
-            " --stop-on-crash"
+            " --stop-on-crash",
+            "test_run_output_stop_on_crash.txt"
         );
 
         CHECK(result.output.find("5 tests selected, 3 run, 2 passed, 1 failed (1 crashed), 2 not run") != std::string::npos);
@@ -747,25 +713,12 @@ namespace iris::compiler
     {
         iris::compiler::Target const target = iris::compiler::get_default_target();
 
-        std::pmr::vector<std::filesystem::path> const repository_paths
-        {
-            g_examples_directory / "Test_framework" / "iris_repository.json"
-        };
-
-        std::pmr::vector<std::filesystem::path> const expected_output_paths
-        {
-            std::filesystem::path{"bin"} / get_binary_name("my_library.iris.test", target)
-        };
-
-        Test_run_output const result = test_builder_and_capture_run(
-            "Test_framework",
-            {"my_library/iris_artifact.json"},
+        Test_run_output const result = run_test_executable_and_capture(
+            get_test_framework_my_library_test_build(target),
             target,
-            repository_paths,
-            expected_output_paths,
             "my_library.iris.test",
-            "Test_framework_unknown_test_name",
-            " --test-name=my_library.no_such_test"
+            " --test-name=my_library.no_such_test",
+            "test_run_output_unknown_test_name.txt"
         );
 
         CHECK(result.exit_code == 2);

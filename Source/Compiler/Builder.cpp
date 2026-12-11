@@ -1760,6 +1760,31 @@ namespace iris::compiler
         return true;
     }
 
+    // Test executables link the runner in share/iris/source/tests_main.cpp. Scripts/tests_main_library.cmake
+    // prebuilds it for the host, which saves compiling it (and LTO-linking its bitcode) in every
+    // test build. It is used only when building for the host, and only if it is at least as new as
+    // the source, so that an edited tests_main.cpp is never silently ignored.
+    static std::optional<std::filesystem::path> get_prebuilt_tests_main_library(
+        Builder const& builder
+    )
+    {
+        if (builder.target.operating_system != "windows" || builder.compilation_options.target_triple.has_value())
+            return std::nullopt;
+
+        std::filesystem::path const library_path = iris::common::get_tests_main_library_path(builder.compilation_options.debug);
+
+        std::error_code error_code;
+        std::filesystem::file_time_type const library_time = std::filesystem::last_write_time(library_path, error_code);
+        if (error_code)
+            return std::nullopt;
+
+        std::filesystem::file_time_type const source_time = std::filesystem::last_write_time(iris::common::get_tests_main_file_path(), error_code);
+        if (error_code || source_time > library_time)
+            return std::nullopt;
+
+        return library_path;
+    }
+
     namespace
     {
         struct Cpp_compile_job
@@ -1846,7 +1871,7 @@ namespace iris::compiler
             }
         }
 
-        if (builder.is_test_mode)
+        if (builder.is_test_mode && !get_prebuilt_tests_main_library(builder).has_value())
         {
             std::filesystem::path const output_dependency_file = build_directory_path / std::format("iris.tests_main.d");
 
@@ -2508,8 +2533,11 @@ namespace iris::compiler
 
         if (is_test_mode)
         {
-            std::filesystem::path main_test_bitcode_file = build_directory_path / std::format("iris.tests_main.{}", extension);
-            bitcode_files.push_back(std::move(main_test_bitcode_file));
+            std::optional<std::filesystem::path> prebuilt_tests_main_library = get_prebuilt_tests_main_library(builder);
+            std::filesystem::path main_test_file = prebuilt_tests_main_library.has_value() ?
+                std::move(prebuilt_tests_main_library.value()) :
+                build_directory_path / std::format("iris.tests_main.{}", extension);
+            bitcode_files.push_back(std::move(main_test_file));
 
             std::pmr::string const test_module_name = iris::compiler::get_test_module_name(artifact.name);
             std::filesystem::path generated_test_bitcode_file = build_directory_path / std::format("{}.test.{}", test_module_name, extension);

@@ -19,6 +19,7 @@ include("Scripts/compile_cxx_header_unit.cmake")
 include("Scripts/compile_cpp_std_module.cmake")
 include("Scripts/module_exports.cmake")
 include("Scripts/compiler_rt_builtins.cmake")
+include("Scripts/tests_main_library.cmake")
 
 include(CTest)
 
@@ -71,3 +72,7 @@ install(DIRECTORY "share/iris" TYPE DATA CONFIGURATIONS Debug Release)
 # Builds share/iris/lib/iris_builtins.lib, the 128-bit integer helpers (__divti3 and
 # friends) that Decimal7-Decimal18 arithmetic lowers to. Windows only.
 iris_add_compiler_rt_builtins_library()
+
+# Builds share/iris/lib/iris_tests_main{,_debug}.lib, the prebuilt test runner that test-mode
+# builds link instead of compiling share/iris/source/tests_main.cpp each time. Windows only.
+iris_add_tests_main_library()

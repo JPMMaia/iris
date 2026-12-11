@@ -115,6 +115,11 @@ namespace iris::common
         return get_share_path("lib").lexically_normal();
     }
 
+    std::filesystem::path get_tests_main_library_path(bool const is_debug)
+    {
+        return get_builtins_library_directory() / (is_debug ? "iris_tests_main_debug.lib" : "iris_tests_main.lib");
+    }
+
     static size_t write_callback(void* contents, size_t size, size_t nmemb, std::pmr::string* out)
     {
         size_t const total_size = size * nmemb;
