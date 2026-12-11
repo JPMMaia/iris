@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<AutoVisualizer xmlns="http://schemas.microsoft.com/vstudio/debugger/natvis/2010">
+  <!--
+    String_view debug visualization: { data, length }. The characters are not null-terminated in
+    general, so the display is limited to length characters.
+  -->
+
+  <Type Name="iris::String_view">
+    <DisplayString>{data,[length]s8}</DisplayString>
+    <StringView>data,[length]s8</StringView>
+    <Expand>
+      <Item Name="[length]">length</Item>
+      <ArrayItems>
+        <Size>length</Size>
+        <ValuePointer>data</ValuePointer>
+      </ArrayItems>
+    </Expand>
+  </Type>
+</AutoVisualizer>

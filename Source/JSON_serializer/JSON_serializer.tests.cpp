@@ -1427,7 +1427,7 @@ namespace iris
         iris::Struct_declaration const input = create_expected_struct_declaration();
 
         std::pmr::string const expected = std::pmr::string{std::format(
-            R"({{"is_literal":false,"is_packed":false,"member_bit_fields":{{"elements":[24,8,null],"size":3}},"member_comments":{{"elements":[],"size":0}},"member_default_values":{{"elements":[{{"expressions":{{"elements":[{{"data":{{"index":{},"value":{{"data":"0","type":{{"data":{{"index":{},"value":{{"is_signed":false,"number_of_bits":32}}}}}}}}}}}}],"size":1}}}},{{"expressions":{{"elements":[{{"data":{{"index":{},"value":{{"data":"0","type":{{"data":{{"index":{},"value":{{"is_signed":false,"number_of_bits":32}}}}}}}}}}}}],"size":1}}}},{{"expressions":{{"elements":[{{"data":{{"index":{},"value":{{"data":"0","type":{{"data":{{"index":{},"value":{{"is_signed":false,"number_of_bits":32}}}}}}}}}}}}],"size":1}}}}],"size":3}},"member_names":{{"elements":["first","second","third"],"size":3}},"member_types":{{"elements":[{{"data":{{"index":{},"value":{{"is_signed":false,"number_of_bits":32}}}}}},{{"data":{{"index":{},"value":{{"is_signed":false,"number_of_bits":32}}}}}},{{"data":{{"index":{},"value":{{"is_signed":false,"number_of_bits":32}}}}}}],"size":3}},"name":"My_struct"}})",
+            R"({{"is_literal":false,"is_packed":false,"member_bit_fields":{{"elements":[24,8,null],"size":3}},"member_comments":{{"elements":[],"size":0}},"member_counted_by":{{"elements":[],"size":0}},"member_default_values":{{"elements":[{{"expressions":{{"elements":[{{"data":{{"index":{},"value":{{"data":"0","type":{{"data":{{"index":{},"value":{{"is_signed":false,"number_of_bits":32}}}}}}}}}}}}],"size":1}}}},{{"expressions":{{"elements":[{{"data":{{"index":{},"value":{{"data":"0","type":{{"data":{{"index":{},"value":{{"is_signed":false,"number_of_bits":32}}}}}}}}}}}}],"size":1}}}},{{"expressions":{{"elements":[{{"data":{{"index":{},"value":{{"data":"0","type":{{"data":{{"index":{},"value":{{"is_signed":false,"number_of_bits":32}}}}}}}}}}}}],"size":1}}}}],"size":3}},"member_names":{{"elements":["first","second","third"],"size":3}},"member_types":{{"elements":[{{"data":{{"index":{},"value":{{"is_signed":false,"number_of_bits":32}}}}}},{{"data":{{"index":{},"value":{{"is_signed":false,"number_of_bits":32}}}}}},{{"data":{{"index":{},"value":{{"is_signed":false,"number_of_bits":32}}}}}}],"size":3}},"name":"My_struct"}})",
             index_of_v<Expression::Data_type, Constant_expression>,
             index_of_v<Type_reference::Data_type, Integer_type>,
             index_of_v<Expression::Data_type, Constant_expression>,
@@ -1502,6 +1502,10 @@ namespace iris
                                 ]
                             }},
                             "member_comments": {{
+                                "elements": [],
+                                "size":0
+                            }},
+                            "member_counted_by": {{
                                 "elements": [],
                                 "size":0
                             }},

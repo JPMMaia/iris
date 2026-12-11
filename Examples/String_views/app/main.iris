@@ -1,0 +1,197 @@
+module string_views;
+
+import iris.string as string;
+
+// A String_view is a bounds-checked { data, length } view of characters. A literal without a
+// suffix is a String_view.
+
+function count_character(value: String_view, character: C_char) -> (count: Uint64)
+{
+    mutable count = 0u64;
+    for index in 0u64 to value.length
+    {
+        if value[index] == character
+        {
+            count += 1u64;
+        }
+    }
+    return count;
+}
+
+function sum_characters(characters: Array_slice::<C_char>) -> (sum: Int32)
+{
+    mutable sum = 0i32;
+    for index in 0u64 to characters.length
+    {
+        sum += characters[index] as Int32;
+    }
+    return sum;
+}
+
+@test
+function test_a_literal_has_its_length() -> ()
+{
+    var value: String_view = "hello";
+    check(value.length == 5u64);
+}
+
+@test
+function test_a_literal_can_be_indexed() -> ()
+{
+    var value = "hello";
+    check(value[0u64] == 'h');
+    check(value[4u64] == 'o');
+}
+
+@test
+function test_a_literal_is_null_terminated() -> ()
+{
+    var value = "hi";
+    var data: *C_char = value.data;
+    unsafe
+    {
+        check((data[2u64] as Int32) == 0i32);
+    }
+}
+
+@test
+function test_a_view_is_a_sub_range() -> ()
+{
+    var value = "hello world";
+    var world = value.view(6u64, 11u64);
+    check(world.length == 5u64);
+    check(world[0u64] == 'w');
+    check(world[4u64] == 'd');
+}
+
+@test
+function test_an_empty_view_has_no_length() -> ()
+{
+    var value = "hello";
+    var empty = value.view(5u64, 5u64);
+    check(empty.length == 0u64);
+}
+
+@test
+function test_a_string_view_is_passed_by_value() -> ()
+{
+    check(count_character("banana", 'a') == 3u64);
+}
+
+@test
+function test_a_string_view_converts_to_a_slice_of_characters() -> ()
+{
+    check(sum_characters("ab") == 195i32);
+}
+
+@test
+function test_create_from_c_string_stops_at_the_null_character() -> ()
+{
+    var value = create_string_view_from_c_string("abc"c);
+    check(value.length == 3u64);
+    check(value[2u64] == 'c');
+}
+
+@test
+function test_create_from_array_stops_at_the_null_character() -> ()
+{
+    mutable array: Constant_array::<C_char, 8> = zero_initialized {};
+    array[0] = 'x';
+    array[1] = 'y';
+    var value = create_string_view_from_array(array);
+    check(value.length == 2u64);
+    check(value[1u64] == 'y');
+}
+
+@test
+function test_create_from_array_stops_at_the_end_of_the_array() -> ()
+{
+    var array: Constant_array::<C_char, 3> = ['a', 'b', 'c'];
+    var value = create_string_view_from_array(array);
+    check(value.length == 3u64);
+}
+
+@test
+function test_create_from_pointer_trusts_the_length() -> ()
+{
+    mutable value: String_view = "";
+    unsafe
+    {
+        value = create_string_view_from_pointer("abcdef"c, 2u64);
+    }
+    check(value.length == 2u64);
+    check(value[1u64] == 'b');
+}
+
+@test
+function test_equals_compares_characters_and_lengths() -> ()
+{
+    check(string.equals("abc", "abc"));
+    check(!string.equals("abc", "abd"));
+    check(!string.equals("abc", "ab"));
+    check(string.equals("", ""));
+}
+
+@test
+function test_compare_orders_like_strcmp() -> ()
+{
+    check(string.compare("abc", "abc") == 0i32);
+    check(string.compare("abc", "abd") < 0i32);
+    check(string.compare("abd", "abc") > 0i32);
+    check(string.compare("ab", "abc") < 0i32);
+    check(string.compare("abc", "ab") > 0i32);
+}
+
+@test
+function test_starts_with_and_ends_with() -> ()
+{
+    check(string.starts_with("hello world", "hello"));
+    check(!string.starts_with("hello", "hello world"));
+    check(string.ends_with("hello world", "world"));
+    check(!string.ends_with("world", "hello world"));
+    check(string.starts_with("abc", ""));
+}
+
+@test
+function test_find_returns_the_first_match() -> ()
+{
+    var found = string.find("one two two", "two");
+    check(found.has_value);
+    check(found.value == 4u64);
+    check(!string.find("abc", "abcd").has_value);
+    check(!string.find("abc", "x").has_value);
+    check(string.find("abc", "").value == 0u64);
+    check(string.find("abc", "c").value == 2u64);
+}
+
+@test
+function test_find_character_returns_the_first_match() -> ()
+{
+    check(string.find_character("banana", 'n').value == 2u64);
+    check(!string.find_character("banana", 'x').has_value);
+}
+
+@test
+function test_copy_into_truncates_and_null_terminates() -> ()
+{
+    mutable buffer: Constant_array::<C_char, 4> = zero_initialized {};
+    var copied_length = string.copy_into(buffer, "hello");
+    check(copied_length == 3u64);
+    check(buffer[0] == 'h');
+    check(buffer[2] == 'l');
+    check((buffer[3] as Int32) == 0i32);
+}
+
+@test
+function test_to_c_string_round_trips_through_create_string_view_from_c_string() -> ()
+{
+    mutable buffer: Constant_array::<C_char, 16> = zero_initialized {};
+    var c_string = string.to_c_string(buffer, "hello");
+    check(string.equals(create_string_view_from_c_string(c_string), "hello"));
+}
+
+@unique_name("main")
+export function main() -> (result: Int32)
+{
+    return 0;
+}

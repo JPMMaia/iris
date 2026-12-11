@@ -747,6 +747,7 @@ namespace iris::compiler
         iris::Statement& statement;
         std::size_t expression_index;
         Instance_call_key const key;
+        std::string_view module_name;
     };
 
     static std::optional<std::size_t> find_parent_call_expression_index(
@@ -825,7 +826,25 @@ namespace iris::compiler
             callee_expression_index
         );
 
-        if (parent_call_expression_index.has_value())
+        // In `alias.constructor(...)` the left side names an imported module, not a receiver.
+        bool const is_import_alias_access = [&]() -> bool
+        {
+            if (!std::holds_alternative<iris::Access_expression>(callee_expression.data))
+                return false;
+
+            iris::Access_expression const& access_expression = std::get<iris::Access_expression>(callee_expression.data);
+            iris::Expression const& left_side = instantiate_parameters.statement.expressions[access_expression.expression.expression_index];
+            if (!std::holds_alternative<iris::Variable_expression>(left_side.data))
+                return false;
+
+            iris::Variable_expression const& variable_expression = std::get<iris::Variable_expression>(left_side.data);
+            return iris::find_import_module_with_alias(
+                iris::get_module_dependencies(parameters.declaration_database, instantiate_parameters.module_name),
+                variable_expression.name
+            ) != nullptr;
+        }();
+
+        if (parent_call_expression_index.has_value() && !is_import_alias_access)
         {
             std::optional<iris::Expression_index> const receiver_argument = create_implicit_receiver_argument(
                 instantiate_parameters.statement,
@@ -974,7 +993,8 @@ namespace iris::compiler
             replace_parameters.push_back({
                 statement,
                 find_expression_index(statement, expression),
-                key
+                key,
+                module_name
             });
         };
 
@@ -1066,7 +1086,8 @@ namespace iris::compiler
             replace_parameters.push_back({
                 mutable_statement,
                 find_expression_index(mutable_statement, expression),
-                key
+                key,
+                module_name
             });
 
             return false;

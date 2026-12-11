@@ -4485,7 +4485,9 @@ static bool ts_lex(TSLexer *lexer, TSStateId state) {
       if (lookahead == 'z') ADVANCE(123);
       END_STATE();
     case 335:
-      if (lookahead == '\'' ||
+      if (lookahead == '"' ||
+          lookahead == '\'' ||
+          lookahead == '0' ||
           lookahead == '\\' ||
           lookahead == 'n' ||
           lookahead == 'r' ||

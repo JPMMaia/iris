@@ -4241,7 +4241,7 @@
     },
     "Char": {
       "type": "PATTERN",
-      "value": "'(\\\\[\\\\'\\'ntr]|[^\\\\'])'"
+      "value": "'(\\\\[\\\\'\"ntr0]|[^\\\\'])'"
     },
     "Comment": {
       "type": "TOKEN",

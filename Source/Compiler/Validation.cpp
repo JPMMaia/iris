@@ -341,6 +341,11 @@ namespace iris::compiler
 
                 return can_assign_type(declaration_database, destination_array_slice_type.element_type[0], fixed_capacity_array_type.value_type[0]);
             }
+            else if (iris::is_string_view_type_reference(source_type))
+            {
+                // A String_view has the layout of an Array_slice::<C_char>, and its characters are read-only.
+                return !destination_array_slice_type.is_mutable && destination_array_slice_type.element_type.size() == 1 && destination_array_slice_type.element_type[0] == iris::create_fundamental_type_type_reference(iris::Fundamental_type::C_char);
+            }
         }
 
         if (std::holds_alternative<iris::Constant_array_type>(destination_type.data) && std::holds_alternative<iris::Constant_array_type>(source_type.data))
@@ -2349,7 +2354,271 @@ namespace iris::compiler
         };
     }
 
+    static std::pmr::vector<iris::compiler::Diagnostic> validate_expression_by_kind(
+        Validate_expression_parameters const& parameters
+    );
+
+    static std::pmr::vector<iris::compiler::Diagnostic> validate_spatial_safety(
+        Validate_expression_parameters const& parameters
+    );
+
+    std::optional<std::pair<std::string_view, iris::Instance_call_expression>> find_builtin_instance_call_expression(
+        iris::Statement const& statement,
+        iris::Call_expression const& expression
+    );
+
     std::pmr::vector<iris::compiler::Diagnostic> validate_expression(
+        Validate_expression_parameters const& parameters
+    )
+    {
+        std::pmr::vector<iris::compiler::Diagnostic> diagnostics = validate_expression_by_kind(parameters);
+
+        std::pmr::vector<iris::compiler::Diagnostic> safety_diagnostics = validate_spatial_safety(parameters);
+        diagnostics.insert(diagnostics.end(), std::make_move_iterator(safety_diagnostics.begin()), std::make_move_iterator(safety_diagnostics.end()));
+
+        return diagnostics;
+    }
+
+    // Whether a value of this type holds a pointer, so that reinterpreting its bits can produce an
+    // address that no bounds check knows about.
+    static bool contains_pointer(
+        Declaration_database const& declaration_database,
+        iris::Type_reference const& type,
+        std::uint32_t const depth
+    )
+    {
+        if (depth > 16)
+            return false;
+
+        std::optional<iris::Type_reference> const underlying_type = get_underlying_type(declaration_database, type);
+        if (!underlying_type.has_value())
+            return false;
+
+        iris::Type_reference const& value = underlying_type.value();
+
+        if (is_pointer(value) || is_null_pointer_type(value) || is_function_pointer(value) || iris::is_string_view_type_reference(value))
+            return true;
+
+        if (std::holds_alternative<iris::Array_slice_type>(value.data) || std::holds_alternative<iris::Soa_array_view_type>(value.data) || std::holds_alternative<iris::Optional_type>(value.data))
+        {
+            if (std::holds_alternative<iris::Optional_type>(value.data))
+            {
+                iris::Optional_type const& optional_type = std::get<iris::Optional_type>(value.data);
+                return !optional_type.value_type.empty() && contains_pointer(declaration_database, optional_type.value_type[0], depth + 1);
+            }
+            return true;
+        }
+
+        if (std::holds_alternative<iris::Constant_array_type>(value.data))
+        {
+            iris::Constant_array_type const& array_type = std::get<iris::Constant_array_type>(value.data);
+            return !array_type.value_type.empty() && contains_pointer(declaration_database, array_type.value_type[0], depth + 1);
+        }
+
+        if (std::holds_alternative<iris::Custom_type_reference>(value.data))
+        {
+            iris::Custom_type_reference const& custom_type_reference = std::get<iris::Custom_type_reference>(value.data);
+            std::optional<Declaration> const declaration = find_underlying_declaration(declaration_database, custom_type_reference.module_reference.name, custom_type_reference.name);
+            if (!declaration.has_value())
+                return false;
+
+            if (std::holds_alternative<iris::Struct_declaration const*>(declaration->data))
+            {
+                iris::Struct_declaration const& struct_declaration = *std::get<iris::Struct_declaration const*>(declaration->data);
+                return std::any_of(struct_declaration.member_types.begin(), struct_declaration.member_types.end(), [&](iris::Type_reference const& member_type) { return contains_pointer(declaration_database, member_type, depth + 1); });
+            }
+
+            if (std::holds_alternative<iris::Union_declaration const*>(declaration->data))
+            {
+                iris::Union_declaration const& union_declaration = *std::get<iris::Union_declaration const*>(declaration->data);
+                return std::any_of(union_declaration.member_types.begin(), union_declaration.member_types.end(), [&](iris::Type_reference const& member_type) { return contains_pointer(declaration_database, member_type, depth + 1); });
+            }
+        }
+
+        return false;
+    }
+
+    // A pointer, a function pointer or null.
+    static bool is_plain_pointer(
+        Declaration_database const& declaration_database,
+        iris::Type_reference const& type
+    )
+    {
+        std::optional<iris::Type_reference> const underlying_type = get_underlying_type(declaration_database, type);
+        if (!underlying_type.has_value())
+            return false;
+
+        return is_pointer(underlying_type.value()) || is_function_pointer(underlying_type.value()) || is_null_pointer_type(underlying_type.value());
+    }
+
+    // A slice or view (whose length bounds checks trust), or an aggregate with a pointer inside.
+    static bool contains_view_or_embedded_pointer(
+        Declaration_database const& declaration_database,
+        iris::Type_reference const& type
+    )
+    {
+        return contains_pointer(declaration_database, type, 0) && !is_plain_pointer(declaration_database, type);
+    }
+
+    // `s.p` or `s->p` where member p of s is counted by another member (C counted_by). Indexing it is
+    // checked against that count.
+    static bool is_counted_member_access(
+        Validate_expression_parameters const& parameters,
+        iris::Expression const& expression
+    )
+    {
+        std::optional<iris::Expression_index> object;
+        bool is_through_pointer = false;
+        std::string_view member_name;
+
+        if (std::holds_alternative<iris::Access_expression>(expression.data))
+        {
+            iris::Access_expression const& access_expression = std::get<iris::Access_expression>(expression.data);
+            object = access_expression.expression;
+            member_name = access_expression.member_name;
+        }
+        else if (std::holds_alternative<iris::Dereference_and_access_expression>(expression.data))
+        {
+            iris::Dereference_and_access_expression const& access_expression = std::get<iris::Dereference_and_access_expression>(expression.data);
+            object = access_expression.expression;
+            member_name = access_expression.member_name;
+            is_through_pointer = true;
+        }
+
+        if (!object.has_value())
+            return false;
+
+        std::optional<iris::Type_reference> object_type = get_expression_type_from_type_info(parameters.expression_types, object.value());
+        if (object_type.has_value() && is_through_pointer)
+            object_type = is_pointer(object_type.value()) ? remove_pointer(object_type.value()) : std::nullopt;
+        if (!object_type.has_value() || !std::holds_alternative<iris::Custom_type_reference>(object_type->data))
+            return false;
+
+        iris::Custom_type_reference const& custom_type_reference = std::get<iris::Custom_type_reference>(object_type->data);
+        std::optional<Declaration> const declaration = find_underlying_declaration(parameters.declaration_database, custom_type_reference.module_reference.name, custom_type_reference.name);
+        if (!declaration.has_value() || !std::holds_alternative<iris::Struct_declaration const*>(declaration->data))
+            return false;
+
+        iris::Struct_declaration const& struct_declaration = *std::get<iris::Struct_declaration const*>(declaration->data);
+        auto const member_location = std::find(struct_declaration.member_names.begin(), struct_declaration.member_names.end(), member_name);
+        if (member_location == struct_declaration.member_names.end())
+            return false;
+
+        std::size_t const member_index = static_cast<std::size_t>(std::distance(struct_declaration.member_names.begin(), member_location));
+        return member_index < struct_declaration.member_counted_by.size() && struct_declaration.member_counted_by[member_index].has_value();
+    }
+
+    // Spatial memory safety rules (Plans/spatial_safety.md). Each one reports through
+    // create_memory_safety_diagnostic, so it is an error in a checked module, a warning in a warn
+    // module, and nothing in an unchecked module or an unsafe block.
+    static std::pmr::vector<iris::compiler::Diagnostic> validate_spatial_safety(
+        Validate_expression_parameters const& parameters
+    )
+    {
+        iris::Expression const& expression = parameters.statement.expressions[parameters.expression_index];
+
+        // Expressions that the compiler generates, such as pipeline expansions, have no source range.
+        if (!expression.source_range.has_value())
+            return {};
+
+        auto const report = [&](std::string_view const message) -> std::pmr::vector<iris::compiler::Diagnostic>
+        {
+            std::optional<iris::compiler::Diagnostic> diagnostic = create_memory_safety_diagnostic(
+                parameters.core_module,
+                parameters.scope,
+                parameters.declaration_database,
+                expression.source_range,
+                message
+            );
+            if (!diagnostic.has_value())
+                return {};
+
+            return { std::move(diagnostic.value()) };
+        };
+
+        if (std::holds_alternative<iris::Access_array_expression>(expression.data))
+        {
+            iris::Access_array_expression const& access_expression = std::get<iris::Access_array_expression>(expression.data);
+            std::optional<iris::Type_reference> const indexed_type = get_expression_type_from_type_info(parameters.expression_types, access_expression.expression);
+            std::optional<iris::Type_reference> const underlying_indexed_type = indexed_type.has_value() ? get_underlying_type(parameters.declaration_database, indexed_type.value()) : std::nullopt;
+
+            if (underlying_indexed_type.has_value() && is_pointer(underlying_indexed_type.value()) && !is_counted_member_access(parameters, parameters.statement.expressions[access_expression.expression.expression_index]))
+                return report("Indexing a pointer is not bounds-checked. Index an Array_slice or a String_view instead, or do it in an unsafe block.");
+
+            return {};
+        }
+
+        if (std::holds_alternative<iris::Call_expression>(expression.data))
+        {
+            iris::Call_expression const& call_expression = std::get<iris::Call_expression>(expression.data);
+
+            if (std::optional<std::pair<std::string_view, iris::Instance_call_expression>> const instance_call = find_builtin_instance_call_expression(parameters.statement, call_expression))
+            {
+                if (instance_call->first == "create_soa_array_view_from_pointer")
+                    return report("'create_soa_array_view_from_pointer' trusts its length argument. Create views in an unchecked module or an unsafe block, and pass them to checked code.");
+
+                if (instance_call->first == "reinterpret_as")
+                {
+                    std::optional<iris::Type_reference> const destination_type = get_expression_type_from_type_info(parameters.expression_types, parameters.expression_index);
+                    std::optional<iris::Type_reference> const source_type = call_expression.arguments.empty() ? std::nullopt : get_expression_type_from_type_info(parameters.expression_types, call_expression.arguments[0]);
+
+                    if (!destination_type.has_value() || !source_type.has_value())
+                        return {};
+
+                    // Pointer to pointer and pointer to integer only change how memory is read, which is a
+                    // type safety question: indexing the result is checked by its own rule. These two cases
+                    // make an address or a length that no bounds check knows about.
+                    if (contains_view_or_embedded_pointer(parameters.declaration_database, destination_type.value()) || contains_view_or_embedded_pointer(parameters.declaration_database, source_type.value()))
+                        return report("'reinterpret_as' to or from a slice, a view or a type that contains a pointer can change a length or an address. Do it in an unsafe block.");
+
+                    if (is_plain_pointer(parameters.declaration_database, destination_type.value()) && !is_plain_pointer(parameters.declaration_database, source_type.value()))
+                        return report("'reinterpret_as' from a value that is not a pointer creates an address that no bounds check knows about. Do it in an unsafe block.");
+                }
+
+                return {};
+            }
+
+            std::optional<iris::Type_reference> const callee_type = get_expression_type_from_type_info(parameters.expression_types, call_expression.expression);
+            if (!callee_type.has_value() || !is_builtin_type_reference(callee_type.value()))
+                return {};
+
+            std::string_view const builtin_name = std::get<iris::Builtin_type_reference>(callee_type->data).value;
+
+            if (builtin_name == "offset_pointer")
+                return report("'offset_pointer' is not bounds-checked. Use an Array_slice and its view() instead, or do it in an unsafe block.");
+
+            if (builtin_name == "create_array_slice_from_pointer" || builtin_name == "create_string_view_from_pointer" || builtin_name == "create_soa_array_view_from_pointer")
+                return report(std::format("'{}' trusts its length argument. Create slices and views in an unchecked module or an unsafe block, and pass them to checked code.", builtin_name));
+
+            return {};
+        }
+
+        if (std::holds_alternative<iris::Instantiate_expression>(expression.data))
+        {
+            iris::Instantiate_expression const& instantiate_expression = std::get<iris::Instantiate_expression>(expression.data);
+            if (instantiate_expression.members.empty())
+                return {};
+
+            std::optional<iris::Type_reference> const instantiated_type = get_expression_type_from_type_info(parameters.expression_types, parameters.expression_index);
+            std::optional<iris::Type_reference> const underlying_type = instantiated_type.has_value() ? get_underlying_type(parameters.declaration_database, instantiated_type.value()) : std::nullopt;
+            if (!underlying_type.has_value())
+                return {};
+
+            bool const is_view =
+                std::holds_alternative<iris::Array_slice_type>(underlying_type->data) ||
+                std::holds_alternative<iris::Soa_array_view_type>(underlying_type->data) ||
+                iris::is_string_view_type_reference(underlying_type.value());
+
+            if (is_view)
+                return report("Setting the data and length of a slice or view trusts the length. Create it from an array or with view() instead, or do it in an unsafe block.");
+
+            return {};
+        }
+
+        return {};
+    }
+
+    static std::pmr::vector<iris::compiler::Diagnostic> validate_expression_by_kind(
         Validate_expression_parameters const& parameters
     )
     {
@@ -2592,7 +2861,7 @@ namespace iris::compiler
                 }
             }
 
-            if (std::holds_alternative<iris::Array_slice_type>(left_hand_side_type->data))
+            if (std::holds_alternative<iris::Array_slice_type>(left_hand_side_type->data) || iris::is_string_view_type_reference(left_hand_side_type.value()))
             {
                 if (access_expression.member_name != "data" && access_expression.member_name != "length" && access_expression.member_name != "view")
                 {
@@ -3374,7 +3643,14 @@ namespace iris::compiler
                     return nullptr;
                 }
 
-                // TODO import alias
+                std::optional<Declaration> const declaration = find_declaration_using_import_alias(
+                    declaration_database,
+                    current_module_name,
+                    variable_expression.name,
+                    access_expression.member_name
+                );
+                if (declaration.has_value() && std::holds_alternative<iris::Function_constructor const*>(declaration->data))
+                    return std::get<iris::Function_constructor const*>(declaration->data);
             }
         }
         else if (std::holds_alternative<iris::Variable_expression>(left_side_expression.data))
@@ -3564,6 +3840,61 @@ namespace iris::compiler
                     .type = std::move(function_type),
                     .input_parameter_names = {"data", "length"},
                     .output_parameter_names = {"array"}
+                };
+            }
+            else if (builtin_type_reference.value == "create_string_view_from_c_string")
+            {
+                return iris::Function_pointer_type
+                {
+                    .type = iris::Function_type
+                    {
+                        .input_parameter_types = { create_c_string_type_reference(false) },
+                        .output_parameter_types = { create_string_view_type_reference() },
+                        .is_variadic = false,
+                    },
+                    .input_parameter_names = {"value"},
+                    .output_parameter_names = {"string_view"}
+                };
+            }
+            else if (builtin_type_reference.value == "create_string_view_from_pointer")
+            {
+                return iris::Function_pointer_type
+                {
+                    .type = iris::Function_type
+                    {
+                        .input_parameter_types = { create_c_string_type_reference(false), create_integer_type_type_reference(64, false) },
+                        .output_parameter_types = { create_string_view_type_reference() },
+                        .is_variadic = false,
+                    },
+                    .input_parameter_names = {"data", "length"},
+                    .output_parameter_names = {"string_view"}
+                };
+            }
+            else if (builtin_type_reference.value == "create_string_view_from_array")
+            {
+                // Accepts a Constant_array::<C_char, N> of any N, so the parameter takes the argument's type.
+                iris::Type_reference array_type = create_constant_array_type_reference({ create_fundamental_type_type_reference(iris::Fundamental_type::C_char) }, 0);
+
+                if (expression.arguments.size() > 0)
+                {
+                    std::optional<Type_info> const first_argument_type_info = get_expression_type_info(parameters.core_module.name, nullptr, parameters.scope, parameters.statement, parameters.statement.expressions[expression.arguments[0].expression_index], std::nullopt, parameters.declaration_database);
+                    if (first_argument_type_info.has_value() && std::holds_alternative<iris::Constant_array_type>(first_argument_type_info->type.data))
+                    {
+                        iris::Constant_array_type const& constant_array_type = std::get<iris::Constant_array_type>(first_argument_type_info->type.data);
+                        array_type = create_constant_array_type_reference({ create_fundamental_type_type_reference(iris::Fundamental_type::C_char) }, constant_array_type.size);
+                    }
+                }
+
+                return iris::Function_pointer_type
+                {
+                    .type = iris::Function_type
+                    {
+                        .input_parameter_types = { std::move(array_type) },
+                        .output_parameter_types = { create_string_view_type_reference() },
+                        .is_variadic = false,
+                    },
+                    .input_parameter_names = {"array"},
+                    .output_parameter_names = {"string_view"}
                 };
             }
             else if (builtin_type_reference.value == "offset_pointer")
@@ -3967,7 +4298,7 @@ namespace iris::compiler
                     std::nullopt;
                 bool const is_sub_view =
                     underlying_receiver_type.has_value() &&
-                    (std::holds_alternative<iris::Soa_array_view_type>(underlying_receiver_type->data) || std::holds_alternative<iris::Array_slice_type>(underlying_receiver_type->data));
+                    (std::holds_alternative<iris::Soa_array_view_type>(underlying_receiver_type->data) || std::holds_alternative<iris::Array_slice_type>(underlying_receiver_type->data) || iris::is_string_view_type_reference(underlying_receiver_type.value()));
 
                 if (is_sub_view && expression.arguments.size() != 2)
                 {

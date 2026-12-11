@@ -413,6 +413,15 @@ namespace iris
 
         update_hash(state, &declaration.is_packed, sizeof(declaration.is_packed));
         update_hash(state, &declaration.is_literal, sizeof(declaration.is_literal));
+
+        // Indexing a counted member is bounds-checked against its count, so callers depend on it.
+        for (std::optional<std::pmr::string> const& counted_by : declaration.member_counted_by)
+        {
+            if (counted_by.has_value())
+                update_hash(state, *counted_by);
+            else
+                update_hash(state, std::string_view{"-"});
+        }
     }
 
     void update_hash(

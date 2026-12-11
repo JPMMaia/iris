@@ -38,6 +38,14 @@ When the type can be deduced from the call-site arguments, the `::<…>` is opti
 var c = add(1u32, 2u32);   // deduced: value_type = Uint32
 ```
 
+Deduction looks inside pointer, `Array_slice` and type-instance parameters. An `Array_slice::<T>` parameter deduces `T` from a slice, from a `Constant_array` and from a `String_view` (`C_char`). It also works when the constructor is called through an import alias:
+
+```iris
+import iris.slice as slice;
+
+slice.copy(destination, source);   // deduced from the slices' element type
+```
+
 ## Multiple Type Parameters
 
 A constructor can take any number of `Type` parameters:

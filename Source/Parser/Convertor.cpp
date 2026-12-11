@@ -2783,7 +2783,7 @@ namespace iris::parser
             {
                 return 
                 {
-                    .type = create_fundamental_type_type_reference(iris::Fundamental_type::String),
+                    .type = create_fundamental_type_type_reference(iris::Fundamental_type::String_view),
                     .data = create_string(value_without_quotes, output_allocator),
                 };
             }

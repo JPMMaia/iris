@@ -45,8 +45,8 @@ namespace iris::compiler
                 return "Float32";
             case Fundamental_type::Float64:
                 return "Float64";
-            case Fundamental_type::String:
-                return "String";
+            case Fundamental_type::String_view:
+                return "String_view";
             case Fundamental_type::Any_type:
                 return "Any_type";
             case Fundamental_type::C_bool:

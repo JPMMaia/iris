@@ -7914,6 +7914,36 @@ attributes #1 = { nocallback nofree nounwind willreturn memory(argmem: readwrite
     test_create_llvm_module(input_file, module_name_to_file_path_map, expected_llvm_ir);
   }
 
+  // Char literals use the string literal escapes, including \0 and \".
+  TEST_CASE("Compile Char Escapes", "[LLVM_IR]")
+  {
+    char const* const input_file = "char_escapes.iris";
+
+    char const* const expected_llvm_ir = R"(
+; Function Attrs: convergent
+define i8 @Char_escapes_null_character() #0 {
+entry:
+  ret i8 0
+}
+
+; Function Attrs: convergent
+define i8 @Char_escapes_double_quote() #0 {
+entry:
+  ret i8 34
+}
+
+; Function Attrs: convergent
+define i8 @Char_escapes_newline() #0 {
+entry:
+  ret i8 10
+}
+
+attributes #0 = { convergent "no-trapping-math"="true" "stack-protector-buffer-size"="0" "target-features"="+cx8,+mmx,+sse,+sse2,+x87" }
+)";
+
+    test_create_llvm_module(input_file, {}, expected_llvm_ir);
+  }
+
   TEST_CASE("Compile hello world!", "[LLVM_IR]")
   {
     char const* const input_file = "hello_world.iris";
@@ -10633,9 +10663,6 @@ declare i32 @snprintf(ptr noundef, i64 noundef, ptr noundef, ...) #0
 declare i32 @memcpy_s(ptr noundef, i64 noundef, ptr noundef, i64 noundef) #0
 
 ; Function Attrs: convergent
-declare i64 @strlen(ptr noundef) #0
-
-; Function Attrs: convergent
 define private i32 @Test_framework_add(i32 noundef %"arguments[0].a", i32 noundef %"arguments[1].b") #0 {{
 entry:
   %a = alloca i32, align 4
@@ -10867,57 +10894,81 @@ define private void @iris.json.write_format_specifier(ptr %"arguments[0].buffer_
 entry:
   %buffer = alloca %struct.iris_builtin_Generic_array_slice, align 8
   %specifier = alloca ptr, align 8
-  %length = alloca i64, align 8
+  %0 = alloca %struct.iris_builtin_Generic_array_slice, align 8
+  %characters = alloca %struct.iris_builtin_Generic_array_slice, align 8
   %index = alloca i64, align 8
-  %0 = getelementptr inbounds {{ ptr, i64 }}, ptr %buffer, i32 0, i32 0
-  store ptr %"arguments[0].buffer_0", ptr %0, align 8
-  %1 = getelementptr inbounds {{ ptr, i64 }}, ptr %buffer, i32 0, i32 1
-  store i64 %"arguments[0].buffer_1", ptr %1, align 8
+  %1 = getelementptr inbounds {{ ptr, i64 }}, ptr %buffer, i32 0, i32 0
+  store ptr %"arguments[0].buffer_0", ptr %1, align 8
+  %2 = getelementptr inbounds {{ ptr, i64 }}, ptr %buffer, i32 0, i32 1
+  store i64 %"arguments[0].buffer_1", ptr %2, align 8
   store ptr %"arguments[1].specifier", ptr %specifier, align 8
-  %2 = getelementptr inbounds nuw %struct.iris_builtin_Generic_array_slice, ptr %buffer, i32 0, i32 0
-  %3 = load ptr, ptr %2, align 8
-  %array_slice_element_pointer = getelementptr i8, ptr %3, i32 0
+  %3 = getelementptr inbounds nuw %struct.iris_builtin_Generic_array_slice, ptr %buffer, i32 0, i32 0
+  %4 = load ptr, ptr %3, align 8
+  %array_slice_element_pointer = getelementptr i8, ptr %4, i32 0
   store i8 37, ptr %array_slice_element_pointer, align 1
-  %4 = load ptr, ptr %specifier, align 8
-  %5 = call i64 @strlen(ptr noundef %4)
-  store i64 %5, ptr %length, align 8
+  %5 = load ptr, ptr %specifier, align 8
+  br label %string_length_condition
+
+string_length_condition:                          ; preds = %string_length_increment, %entry
+  %string_length_index = phi i64 [ 0, %entry ], [ %string_length_next_index, %string_length_increment ]
+  br label %string_length_load
+
+string_length_load:                               ; preds = %string_length_condition
+  %string_length_character_pointer = getelementptr i8, ptr %5, i64 %string_length_index
+  %6 = load i8, ptr %string_length_character_pointer, align 1
+  %string_length_is_null = icmp eq i8 %6, 0
+  br i1 %string_length_is_null, label %string_length_end, label %string_length_increment
+
+string_length_increment:                          ; preds = %string_length_load
+  %string_length_next_index = add i64 %string_length_index, 1
+  br label %string_length_condition
+
+string_length_end:                                ; preds = %string_length_load
+  %7 = getelementptr inbounds %struct.iris_builtin_Generic_array_slice, ptr %0, i32 0, i32 0
+  store ptr %5, ptr %7, align 8
+  %8 = getelementptr inbounds %struct.iris_builtin_Generic_array_slice, ptr %0, i32 0, i32 1
+  store i64 %string_length_index, ptr %8, align 8
+  call void @llvm.memcpy.p0.p0.i64(ptr align 8 %characters, ptr align 8 %0, i64 16, i1 false)
   store i64 0, ptr %index, align 8
   br label %for_loop_condition
 
-for_loop_condition:                               ; preds = %for_loop_update_index, %entry
-  %6 = load i64, ptr %length, align 8
-  %7 = load i64, ptr %index, align 8
-  %8 = icmp ult i64 %7, %6
-  %9 = zext i1 %8 to i8
-  %10 = trunc i8 %9 to i1
-  br i1 %10, label %for_loop_then, label %for_loop_after
+for_loop_condition:                               ; preds = %for_loop_update_index, %string_length_end
+  %9 = getelementptr inbounds %struct.iris_builtin_Generic_array_slice, ptr %characters, i32 0, i32 1
+  %10 = load i64, ptr %9, align 8
+  %11 = load i64, ptr %index, align 8
+  %12 = icmp ult i64 %11, %10
+  %13 = zext i1 %12 to i8
+  %14 = trunc i8 %13 to i1
+  br i1 %14, label %for_loop_then, label %for_loop_after
 
 for_loop_then:                                    ; preds = %for_loop_condition
-  %11 = load i64, ptr %index, align 8
-  %12 = add i64 1, %11
-  %13 = getelementptr inbounds nuw %struct.iris_builtin_Generic_array_slice, ptr %buffer, i32 0, i32 0
-  %14 = load ptr, ptr %13, align 8
-  %array_slice_element_pointer1 = getelementptr i8, ptr %14, i64 %12
   %15 = load i64, ptr %index, align 8
-  %16 = load ptr, ptr %specifier, align 8
-  %array_element_pointer = getelementptr i8, ptr %16, i64 %15
-  %17 = load i8, ptr %array_element_pointer, align 1
-  store i8 %17, ptr %array_slice_element_pointer1, align 1
+  %16 = add i64 1, %15
+  %17 = getelementptr inbounds nuw %struct.iris_builtin_Generic_array_slice, ptr %buffer, i32 0, i32 0
+  %18 = load ptr, ptr %17, align 8
+  %array_slice_element_pointer1 = getelementptr i8, ptr %18, i64 %16
+  %19 = load i64, ptr %index, align 8
+  %20 = getelementptr inbounds nuw %struct.iris_builtin_Generic_array_slice, ptr %characters, i32 0, i32 0
+  %21 = load ptr, ptr %20, align 8
+)" R"(  %array_slice_element_pointer2 = getelementptr i8, ptr %21, i64 %19
+  %22 = load i8, ptr %array_slice_element_pointer2, align 1
+  store i8 %22, ptr %array_slice_element_pointer1, align 1
   br label %for_loop_update_index
 
 for_loop_update_index:                            ; preds = %for_loop_then
-  %18 = load i64, ptr %index, align 8
-  %19 = add i64 %18, 1
-  store i64 %19, ptr %index, align 8
+  %23 = load i64, ptr %index, align 8
+  %24 = add i64 %23, 1
+  store i64 %24, ptr %index, align 8
   br label %for_loop_condition
 
 for_loop_after:                                   ; preds = %for_loop_condition
-  %20 = load i64, ptr %length, align 8
-  %21 = add i64 1, %20
-  %22 = getelementptr inbounds nuw %struct.iris_builtin_Generic_array_slice, ptr %buffer, i32 0, i32 0
-  %23 = load ptr, ptr %22, align 8
-  %array_slice_element_pointer2 = getelementptr i8, ptr %23, i64 %21
-  store i8 0, ptr %array_slice_element_pointer2, align 1
+  %25 = getelementptr inbounds %struct.iris_builtin_Generic_array_slice, ptr %characters, i32 0, i32 1
+  %26 = load i64, ptr %25, align 8
+  %27 = add i64 1, %26
+  %28 = getelementptr inbounds nuw %struct.iris_builtin_Generic_array_slice, ptr %buffer, i32 0, i32 0
+  %29 = load ptr, ptr %28, align 8
+  %array_slice_element_pointer3 = getelementptr i8, ptr %29, i64 %27
+  store i8 0, ptr %array_slice_element_pointer3, align 1
   ret void
 }}
 
@@ -10952,7 +11003,7 @@ if_s1_after:                                      ; preds = %entry
   store ptr %data_pointer, ptr %9, align 8
   %10 = getelementptr inbounds %struct.iris_builtin_Generic_array_slice, ptr %1, i32 0, i32 1
   store i64 16, ptr %10, align 8
-)" R"(  %11 = getelementptr inbounds {{ ptr, i64 }}, ptr %1, i32 0, i32 0
+  %11 = getelementptr inbounds {{ ptr, i64 }}, ptr %1, i32 0, i32 0
   %12 = load ptr, ptr %11, align 8
   %13 = getelementptr inbounds {{ ptr, i64 }}, ptr %1, i32 0, i32 1
   %14 = load i64, ptr %13, align 8
@@ -11232,7 +11283,7 @@ logical_and_rhs:                                  ; preds = %if_s1_after
   %27 = trunc i8 %26 to i1
   br label %logical_and_end
 
-logical_and_end:                                  ; preds = %logical_and_rhs, %if_s1_after
+)" R"(logical_and_end:                                  ; preds = %logical_and_rhs, %if_s1_after
   %28 = phi i1 [ false, %if_s1_after ], [ %27, %logical_and_rhs ]
   %29 = zext i1 %28 to i8
   %30 = trunc i8 %29 to i1
@@ -11310,7 +11361,7 @@ if_s0_then11:                                     ; preds = %if_s1_after8
   %65 = load i32, ptr %raw_value, align 4
   %66 = call i32 (ptr, i64, ptr, ...) @snprintf(ptr noundef %array_element_pointer, i64 noundef 16, ptr noundef @global_37, i32 noundef %65)
   %67 = getelementptr inbounds %struct.iris_json_Write_stream, ptr %0, i32 0, i32 0
-)" R"(  %68 = load ptr, ptr %67, align 8
+  %68 = load ptr, ptr %67, align 8
   %array_element_pointer13 = getelementptr [16 x i8], ptr %buffer, i32 0, i32 0
   call void %68(ptr noundef %array_element_pointer13)
   br label %if_s1_after12
@@ -11359,14 +11410,18 @@ entry:
 ; Function Attrs: convergent
 declare void @iris_test_check(i1 noundef zeroext, ptr noundef, i64 noundef) #0
 
+; Function Attrs: nocallback nofree nounwind willreturn memory(argmem: readwrite)
+declare void @llvm.memcpy.p0.p0.i64(ptr noalias writeonly captures(none), ptr noalias readonly captures(none), i64, i1 immarg) #1
+
 ; Function Attrs: nocallback nofree nounwind willreturn memory(argmem: write)
-declare void @llvm.memset.p0.i64(ptr writeonly captures(none), i8, i64, i1 immarg) #1
+declare void @llvm.memset.p0.i64(ptr writeonly captures(none), i8, i64, i1 immarg) #2
 
 ; Function Attrs: convergent
 declare ptr @__acrt_iob_func(i32 noundef) #0
 
 attributes #0 = {{ convergent "no-trapping-math"="true" "stack-protector-buffer-size"="0" "target-features"="+cx8,+mmx,+sse,+sse2,+x87" }}
-attributes #1 = {{ nocallback nofree nounwind willreturn memory(argmem: write) }}
+attributes #1 = {{ nocallback nofree nounwind willreturn memory(argmem: readwrite) }}
+attributes #2 = {{ nocallback nofree nounwind willreturn memory(argmem: write) }}
 )", g_test_source_files_path.generic_string(), test_source_file_path.size() + 1, test_source_file_path);
 
     test_create_llvm_module(input_file, module_name_to_file_path_map, expected_llvm_ir, {.is_test_mode = true});

@@ -432,8 +432,8 @@ namespace iris::c
                 stream << "double";
                 break;
             }
-            case iris::Fundamental_type::String: {
-                stream << "String"; // TODO
+            case iris::Fundamental_type::String_view: {
+                stream << "String_view";
                 break;
             }
             case iris::Fundamental_type::Any_type: {
@@ -946,8 +946,9 @@ namespace iris::c
         
         stream << "    " << declaration_type << " ";
         write_c_declaration_name(stream, core_module_name, declaration_name, unique_name);
-        stream << "* data;\n";
-        
+        // IRIS_COUNTED_BY comes from iris_builtin.h and is empty unless IRIS_ENABLE_COUNTED_BY is defined.
+        stream << "* data IRIS_COUNTED_BY(size);\n";
+
         stream << "    uint64_t size;\n";
 
         stream << "};\n\n";

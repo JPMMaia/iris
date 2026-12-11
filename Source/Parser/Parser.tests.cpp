@@ -206,4 +206,25 @@ namespace iris::parser
         destroy_tree(std::move(tree));
         destroy_parser(std::move(parser));
     }
+
+    TEST_CASE("Parser accepts the string escapes in char literals and rejects others", "[Parser][Char]")
+    {
+        Parser parser = create_parser();
+
+        {
+            std::u8string const source = u8"module m;\nfunction main() -> () { var a = '\\0'; var b = '\\\"'; var c = '\\n'; }\n";
+            Parse_tree tree = parse_source(parser, source);
+            CHECK_FALSE(has_errors(get_root_node(tree)));
+            destroy_tree(std::move(tree));
+        }
+
+        {
+            std::u8string const source = u8"module m;\nfunction main() -> () { var a = '\\q'; }\n";
+            Parse_tree tree = parse_source(parser, source);
+            CHECK(has_errors(get_root_node(tree)));
+            destroy_tree(std::move(tree));
+        }
+
+        destroy_parser(std::move(parser));
+    }
 }

@@ -1,0 +1,57 @@
+module counted_members;
+
+import c.counted as counted;
+
+// Indexing a C struct member annotated with counted_by is checked against its count member.
+// The tests whose names start with test_out_of_bounds are expected to stop with a bounds check.
+
+@test
+function test_an_index_inside_the_count_reads_the_element() -> ()
+{
+    mutable values: Constant_array::<C_int, 3> = [10ci, 20ci, 30ci];
+    var buffer: counted.Buffer = { count: 3u64 as counted.size_t, values: &values[0] };
+    check(buffer.values[0u64] == 10ci);
+    check(buffer.values[2u64] == 30ci);
+}
+
+@test
+function test_an_index_through_a_pointer_reads_the_element() -> ()
+{
+    mutable values: Constant_array::<C_int, 3> = [10ci, 20ci, 30ci];
+    var buffer: counted.Buffer = { count: 3u64 as counted.size_t, values: &values[0] };
+    var pointer: *counted.Buffer = &buffer;
+    check(pointer->values[1u64] == 20ci);
+}
+
+@test
+function test_an_element_can_be_written() -> ()
+{
+    mutable values: Constant_array::<C_int, 3> = [10ci, 20ci, 30ci];
+    var buffer: counted.Buffer = { count: 3u64 as counted.size_t, values: &values[0] };
+    buffer.values[1u64] = 99ci;
+    check(values[1] == 99ci);
+}
+
+@test
+function test_out_of_bounds_index_past_the_count() -> ()
+{
+    mutable values: Constant_array::<C_int, 3> = [10ci, 20ci, 30ci];
+    var buffer: counted.Buffer = { count: 2u64 as counted.size_t, values: &values[0] };
+    mutable index = 0u64;
+    index += 2u64;
+    check(buffer.values[index] == 30ci);
+}
+
+@test
+function test_out_of_bounds_index_with_a_negative_count() -> ()
+{
+    mutable values: Constant_array::<C_int, 3> = [10ci, 20ci, 30ci];
+    var buffer: counted.Signed_buffer = { count: -1ci, values: &values[0] };
+    check(buffer.values[0u64] == 10ci);
+}
+
+@unique_name("main")
+export function main() -> (result: Int32)
+{
+    return 0;
+}

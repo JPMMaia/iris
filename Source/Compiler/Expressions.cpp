@@ -1061,6 +1061,15 @@ namespace iris::compiler
         Expression_parameters const& parameters
     );
 
+    // The parameters for an operand that is accessed or indexed: the expected type belongs to the
+    // result, so it must not convert the operand (an array operand would become a slice).
+    static Expression_parameters without_expected_type(Expression_parameters const& parameters)
+    {
+        Expression_parameters operand_parameters = parameters;
+        operand_parameters.expression_type = std::nullopt;
+        return operand_parameters;
+    }
+
     Value_and_type create_access_expression_value(
         Access_expression const& expression,
         Statement const& statement,
@@ -1073,7 +1082,7 @@ namespace iris::compiler
         Declaration_database const& declaration_database = parameters.declaration_database;
         Enum_value_constants const& enum_value_constants = parameters.enum_value_constants;
 
-        Value_and_type const left_hand_side = create_expression_value(expression.expression.expression_index, statement, parameters);
+        Value_and_type const left_hand_side = create_expression_value(expression.expression.expression_index, statement, without_expected_type(parameters));
 
         // Only compile_time lowering (@member_access) produces an access through a pointer:
         // validation rejects `pointer.member` written in source.
@@ -1720,6 +1729,172 @@ namespace iris::compiler
         );
     }
 
+    bool is_fundamental_type_signed(Fundamental_type const fundamental_type);
+
+    struct Counted_member
+    {
+        Expression_index object;
+        bool is_through_pointer;
+        std::string_view member_name;
+        std::string_view count_member_name;
+        std::pmr::string module_name;
+        Struct_declaration const* struct_declaration;
+    };
+
+    // `s.p` or `s->p` where member p of s is counted by another member (C counted_by). The object's
+    // type comes from the analysis, so nothing is emitted when the member is not counted.
+    static std::optional<Counted_member> find_counted_member(
+        iris::Expression const& indexed_expression,
+        Statement const& statement,
+        Expression_parameters const& parameters
+    )
+    {
+        std::optional<Expression_index> object;
+        bool is_through_pointer = false;
+        std::string_view member_name;
+
+        if (std::holds_alternative<Access_expression>(indexed_expression.data))
+        {
+            Access_expression const& access_expression = std::get<Access_expression>(indexed_expression.data);
+            object = access_expression.expression;
+            member_name = access_expression.member_name;
+        }
+        else if (std::holds_alternative<Dereference_and_access_expression>(indexed_expression.data))
+        {
+            Dereference_and_access_expression const& access_expression = std::get<Dereference_and_access_expression>(indexed_expression.data);
+            object = access_expression.expression;
+            member_name = access_expression.member_name;
+            is_through_pointer = true;
+        }
+
+        if (!object.has_value())
+            return std::nullopt;
+
+        Scope const scope = create_type_analysis_scope(parameters);
+        std::optional<Type_reference> object_type = get_expression_type(
+            parameters.core_module.name,
+            parameters.function_declaration.has_value() ? parameters.function_declaration.value() : nullptr,
+            scope,
+            statement,
+            statement.expressions[object->expression_index],
+            std::nullopt,
+            parameters.declaration_database
+        );
+        if (object_type.has_value() && is_through_pointer)
+            object_type = is_pointer(object_type.value()) ? remove_pointer(object_type.value()) : std::nullopt;
+        if (!object_type.has_value() || !std::holds_alternative<Custom_type_reference>(object_type->data))
+            return std::nullopt;
+
+        Custom_type_reference const& custom_type_reference = std::get<Custom_type_reference>(object_type->data);
+        std::string_view const module_name = find_module_name(parameters.core_module, custom_type_reference.module_reference);
+        std::optional<Declaration> const declaration = find_underlying_declaration(parameters.declaration_database, module_name, custom_type_reference.name);
+        if (!declaration.has_value() || !std::holds_alternative<Struct_declaration const*>(declaration->data))
+            return std::nullopt;
+
+        Struct_declaration const& struct_declaration = *std::get<Struct_declaration const*>(declaration->data);
+        auto const member_location = std::find(struct_declaration.member_names.begin(), struct_declaration.member_names.end(), member_name);
+        if (member_location == struct_declaration.member_names.end())
+            return std::nullopt;
+
+        std::size_t const member_index = static_cast<std::size_t>(std::distance(struct_declaration.member_names.begin(), member_location));
+        if (member_index >= struct_declaration.member_counted_by.size() || !struct_declaration.member_counted_by[member_index].has_value())
+            return std::nullopt;
+
+        return Counted_member
+        {
+            .object = object.value(),
+            .is_through_pointer = is_through_pointer,
+            .member_name = member_name,
+            .count_member_name = struct_declaration.member_counted_by[member_index].value(),
+            .module_name = declaration->module_name,
+            .struct_declaration = &struct_declaration,
+        };
+    }
+
+    // Indexes a counted member, checking the index against the count member of the same object.
+    // The object is emitted once and both members are read from it.
+    static Value_and_type create_counted_member_element_value(
+        Counted_member const& counted_member,
+        llvm::Value* const index_llvm_value,
+        Statement const& statement,
+        Expression_parameters const& parameters
+    )
+    {
+        llvm::IRBuilder<>& llvm_builder = parameters.llvm_builder;
+        llvm::DataLayout const& llvm_data_layout = parameters.llvm_data_layout;
+
+        Value_and_type const object_value = create_expression_value(counted_member.object.expression_index, statement, parameters);
+
+        llvm::Value* object_address = nullptr;
+        if (counted_member.is_through_pointer)
+        {
+            object_address = load_if_needed(object_value, counted_member.object.expression_index, statement, parameters).value;
+        }
+        else
+        {
+            object_address = object_value.value;
+
+            // A struct returned by value from a call is a value, not a place: give it one.
+            if (!object_address->getType()->isPointerTy())
+            {
+                llvm::AllocaInst* const temporary = create_alloca_instruction(llvm_builder, llvm_data_layout, *parameters.llvm_parent_function, object_address->getType(), "counted_object");
+                create_store_instruction(llvm_builder, llvm_data_layout, object_address, temporary);
+                object_address = temporary;
+            }
+        }
+
+        Value_and_type const object_place
+        {
+            .name = "",
+            .value = object_address,
+            .type = create_custom_type_reference(counted_member.module_name, counted_member.struct_declaration->name)
+        };
+
+        Value_and_type const pointer_member = create_access_struct_member(object_place, counted_member.member_name, counted_member.module_name, *counted_member.struct_declaration, parameters);
+        Value_and_type const count_member = create_access_struct_member(object_place, counted_member.count_member_name, counted_member.module_name, *counted_member.struct_declaration, parameters);
+
+        if (!pointer_member.type.has_value() || !count_member.type.has_value())
+            throw Compile_error{ "Cannot deduce the types of a counted member.", parameters.source_position };
+
+        std::optional<Type_reference> const element_type = remove_pointer(pointer_member.type.value());
+        if (!element_type.has_value())
+            throw Compile_error{ "Cannot index a counted member that points at void.", parameters.source_position };
+
+        llvm::Value* const data_pointer = create_load_instruction(llvm_builder, llvm_data_layout, llvm::PointerType::get(parameters.llvm_context, 0), pointer_member.value);
+
+        if (parameters.enable_bounds_checks)
+        {
+            llvm::Type* const count_llvm_type = type_reference_to_llvm_type(parameters.llvm_context, llvm_data_layout, count_member.type.value(), parameters.type_database);
+            llvm::Value* const count = create_load_instruction(llvm_builder, llvm_data_layout, count_llvm_type, count_member.value);
+
+            std::optional<Type_reference> const underlying_count_type = get_underlying_type(parameters.declaration_database, count_member.type.value());
+            bool const is_signed =
+                underlying_count_type.has_value() &&
+                (
+                    (std::holds_alternative<Integer_type>(underlying_count_type->data) && std::get<Integer_type>(underlying_count_type->data).is_signed) ||
+                    (std::holds_alternative<Fundamental_type>(underlying_count_type->data) && is_fundamental_type_signed(std::get<Fundamental_type>(underlying_count_type->data)))
+                );
+
+            // A negative count allows no index.
+            llvm::Value* length = llvm_builder.CreateIntCast(count, llvm_builder.getInt64Ty(), is_signed, "counted_length");
+            if (is_signed)
+                length = llvm_builder.CreateSelect(llvm_builder.CreateICmpSLT(length, llvm_builder.getInt64(0)), llvm_builder.getInt64(0), length);
+
+            std::string const error_message = std::format("Out-of-bounds counted member access in '{}.{}'!", parameters.core_module.name, parameters.function_declaration.has_value() && *parameters.function_declaration ? (*parameters.function_declaration)->name : "?");
+            create_bounds_check_instructions(index_llvm_value, length, error_message, parameters);
+        }
+
+        llvm::Type* const element_llvm_type = type_reference_to_llvm_type(parameters.llvm_context, llvm_data_layout, element_type.value(), parameters.type_database);
+        llvm::Value* const element_pointer = llvm_builder.CreateGEP(element_llvm_type, data_pointer, llvm::ArrayRef<llvm::Value*>{ index_llvm_value }, "counted_element_pointer");
+
+        return Value_and_type
+        {
+            .name = "",
+            .value = element_pointer,
+            .type = element_type
+        };
+    }
+
     Value_and_type create_access_array_expression_value(
         Access_array_expression const& expression,
         Statement const& statement,
@@ -1735,11 +1910,14 @@ namespace iris::compiler
         Value_and_type const index_value = create_loaded_expression_value(expression.index.expression_index, statement, parameters);
         llvm::Value* const index_llvm_value = index_value.value;
 
+        if (std::optional<Counted_member> const counted_member = find_counted_member(statement.expressions[expression.expression.expression_index], statement, parameters))
+            return create_counted_member_element_value(counted_member.value(), index_llvm_value, statement, parameters);
+
         iris::Expression const& indexed_expression = statement.expressions[expression.expression.expression_index];
         if (std::holds_alternative<Dereference_and_access_expression>(indexed_expression.data))
         {
             Dereference_and_access_expression const& access_expression = std::get<Dereference_and_access_expression>(indexed_expression.data);
-            Value_and_type const soa_value = create_expression_value(access_expression.expression.expression_index, statement, parameters);
+            Value_and_type const soa_value = create_expression_value(access_expression.expression.expression_index, statement, without_expected_type(parameters));
 
             if (soa_value.type.has_value() && std::holds_alternative<Soa_array_type>(soa_value.type->data))
             {
@@ -1826,7 +2004,7 @@ namespace iris::compiler
             }
         }
 
-        Value_and_type const left_hand_side_expression_value = create_expression_value(expression.expression.expression_index, statement, parameters);
+        Value_and_type const left_hand_side_expression_value = create_expression_value(expression.expression.expression_index, statement, without_expected_type(parameters));
         if (!left_hand_side_expression_value.type.has_value())
             throw Compile_error{ "Could not deduce type of left hand side.", parameters.source_position };
 
@@ -1970,11 +2148,16 @@ namespace iris::compiler
             };
         }
 
-        std::optional<Type_reference> element_type = get_element_or_pointee_type(*left_hand_side_expression_value.type);
+        bool const is_string_view = is_string_view_type_reference(*left_hand_side_expression_value.type);
+
+        std::optional<Type_reference> element_type =
+            is_string_view ?
+            std::optional<Type_reference>{ create_fundamental_type_type_reference(Fundamental_type::C_char) } :
+            get_element_or_pointee_type(*left_hand_side_expression_value.type);
         if (!element_type.has_value())
             throw Compile_error{ "Cannot find element type of array access.", parameters.source_position };
-        
-        if (is_array_slice_type_reference(*left_hand_side_expression_value.type))
+
+        if (is_array_slice_type_reference(*left_hand_side_expression_value.type) || is_string_view)
         {
             llvm::Type* const array_slice_llvm_type = type_reference_to_llvm_type(llvm_context, llvm_data_layout, left_hand_side_expression_value.type.value(), type_database);
 
@@ -1982,7 +2165,7 @@ namespace iris::compiler
             {
                 llvm::Value* const pointer_to_length = llvm_builder.CreateStructGEP(array_slice_llvm_type, left_hand_side_expression_value.value, 1);
                 llvm::Value* const length = create_load_instruction(llvm_builder, llvm_data_layout, llvm::Type::getInt64Ty(llvm_context), pointer_to_length);
-                std::string const error_message = std::format("Out-of-bounds array slice access in '{}.{}'!", parameters.core_module.name, parameters.function_declaration.has_value() && *parameters.function_declaration ? (*parameters.function_declaration)->name : "?");
+                std::string const error_message = std::format("Out-of-bounds {} access in '{}.{}'!", is_string_view ? "String_view" : "array slice", parameters.core_module.name, parameters.function_declaration.has_value() && *parameters.function_declaration ? (*parameters.function_declaration)->name : "?");
                 create_bounds_check_instructions(index_llvm_value, length, error_message, parameters);
             }
 
@@ -4185,6 +4368,81 @@ namespace iris::compiler
         };
     }
 
+    Value_and_type instantiate_string_view(
+        llvm::Value* const data,
+        llvm::Value* const length,
+        Expression_parameters const& parameters
+    )
+    {
+        // A String_view has the layout of an Array_slice::<C_char>.
+        Type_reference const array_slice_type_reference = create_string_view_array_slice_type_reference();
+        Value_and_type const slice = instantiate_array_slice(
+            std::get<Array_slice_type>(array_slice_type_reference.data).element_type,
+            Value_and_type{ .name = "", .value = data, .type = create_c_string_type_reference(false) },
+            Value_and_type{ .name = "", .value = length, .type = create_integer_type_type_reference(64, false) },
+            parameters
+        );
+
+        return Value_and_type
+        {
+            .name = "",
+            .value = slice.value,
+            .type = create_string_view_type_reference()
+        };
+    }
+
+    // Counts the characters before the first null character. With a maximum_length, stops there
+    // even if no null character was found, so it never reads past the end of an array.
+    llvm::Value* create_string_length_instructions(
+        llvm::Value* const data,
+        llvm::Value* const maximum_length,
+        Expression_parameters const& parameters
+    )
+    {
+        llvm::LLVMContext& llvm_context = parameters.llvm_context;
+        llvm::IRBuilder<>& llvm_builder = parameters.llvm_builder;
+        llvm::Type* const uint64_type = llvm::Type::getInt64Ty(llvm_context);
+        llvm::Type* const char_type = llvm::Type::getInt8Ty(llvm_context);
+
+        if (parameters.llvm_parent_function == nullptr)
+            throw Compile_error{ "Computing a string length requires a parent function.", parameters.source_position };
+
+        llvm::BasicBlock* const entry_block = llvm_builder.GetInsertBlock();
+        llvm::BasicBlock* const condition_block = llvm::BasicBlock::Create(llvm_context, "string_length_condition", parameters.llvm_parent_function);
+        llvm::BasicBlock* const load_block = llvm::BasicBlock::Create(llvm_context, "string_length_load", parameters.llvm_parent_function);
+        llvm::BasicBlock* const increment_block = llvm::BasicBlock::Create(llvm_context, "string_length_increment", parameters.llvm_parent_function);
+        llvm::BasicBlock* const end_block = llvm::BasicBlock::Create(llvm_context, "string_length_end", parameters.llvm_parent_function);
+
+        llvm_builder.CreateBr(condition_block);
+
+        llvm_builder.SetInsertPoint(condition_block);
+        llvm::PHINode* const index = llvm_builder.CreatePHI(uint64_type, 2, "string_length_index");
+        index->addIncoming(llvm::ConstantInt::get(uint64_type, 0), entry_block);
+        if (maximum_length != nullptr)
+        {
+            llvm::Value* const is_in_range = llvm_builder.CreateICmpULT(index, maximum_length, "string_length_in_range");
+            llvm_builder.CreateCondBr(is_in_range, load_block, end_block);
+        }
+        else
+        {
+            llvm_builder.CreateBr(load_block);
+        }
+
+        llvm_builder.SetInsertPoint(load_block);
+        llvm::Value* const character_pointer = llvm_builder.CreateGEP(char_type, data, { index }, "string_length_character_pointer");
+        llvm::Value* const character = create_load_instruction(llvm_builder, parameters.llvm_data_layout, char_type, character_pointer);
+        llvm::Value* const is_null_character = llvm_builder.CreateICmpEQ(character, llvm::ConstantInt::get(char_type, 0), "string_length_is_null");
+        llvm_builder.CreateCondBr(is_null_character, end_block, increment_block);
+
+        llvm_builder.SetInsertPoint(increment_block);
+        llvm::Value* const next_index = llvm_builder.CreateAdd(index, llvm::ConstantInt::get(uint64_type, 1), "string_length_next_index");
+        index->addIncoming(next_index, increment_block);
+        llvm_builder.CreateBr(condition_block);
+
+        llvm_builder.SetInsertPoint(end_block);
+        return index;
+    }
+
     Value_and_type allocate_stack_array(
         Call_expression const& call_expression,
         iris::Instance_call_expression const& instance_call_expression,
@@ -4391,8 +4649,9 @@ namespace iris::compiler
         }
         else
         {
-            // { data, length }
-            Array_slice_type const& slice_type = std::get<Array_slice_type>(receiver_type.data);
+            // { data, length }, for an Array_slice and for a String_view.
+            Type_reference const slice_type_reference = is_string_view_type_reference(receiver_type) ? create_string_view_array_slice_type_reference() : receiver_type;
+            Array_slice_type const& slice_type = std::get<Array_slice_type>(slice_type_reference.data);
             if (slice_type.element_type.empty())
                 throw Compile_error{ "Array_slice element type is not specified for view().", parameters.source_position };
 
@@ -4469,7 +4728,7 @@ namespace iris::compiler
                     std::nullopt;
 
                 if (underlying_view_receiver_type.has_value() &&
-                    (std::holds_alternative<Soa_array_view_type>(underlying_view_receiver_type->data) || std::holds_alternative<Array_slice_type>(underlying_view_receiver_type->data)))
+                    (std::holds_alternative<Soa_array_view_type>(underlying_view_receiver_type->data) || std::holds_alternative<Array_slice_type>(underlying_view_receiver_type->data) || is_string_view_type_reference(underlying_view_receiver_type.value())))
                 {
                     if (expression.arguments.size() != 2)
                         throw Compile_error{ "view() of a view or a slice expects 2 arguments.", parameters.source_position };
@@ -4818,6 +5077,49 @@ namespace iris::compiler
                     length_value,
                     parameters
                 );
+            }
+            else if (variable_expression.name == "create_string_view_from_pointer")
+            {
+                if (expression.arguments.size() != 2)
+                    throw Compile_error{ "create_string_view_from_pointer() expects two arguments!", parameters.source_position };
+
+                Value_and_type const data_value = create_loaded_expression_value(expression.arguments[0].expression_index, statement, parameters);
+                Value_and_type const length_value = create_loaded_expression_value(expression.arguments[1].expression_index, statement, parameters);
+
+                return instantiate_string_view(data_value.value, length_value.value, parameters);
+            }
+            else if (variable_expression.name == "create_string_view_from_c_string")
+            {
+                if (expression.arguments.size() != 1)
+                    throw Compile_error{ "create_string_view_from_c_string() expects one argument!", parameters.source_position };
+
+                Value_and_type const data_value = create_loaded_expression_value(expression.arguments[0].expression_index, statement, parameters);
+                llvm::Value* const length = create_string_length_instructions(data_value.value, nullptr, parameters);
+
+                return instantiate_string_view(data_value.value, length, parameters);
+            }
+            else if (variable_expression.name == "create_string_view_from_array")
+            {
+                if (expression.arguments.size() != 1)
+                    throw Compile_error{ "create_string_view_from_array() expects one argument!", parameters.source_position };
+
+                Value_and_type const array_value = create_expression_value(expression.arguments[0].expression_index, statement, parameters);
+                if (!array_value.type.has_value() || !std::holds_alternative<Constant_array_type>(array_value.type->data))
+                    throw Compile_error{ "Argument 0 of create_string_view_from_array() must be a Constant_array::<C_char, N>!", parameters.source_position };
+
+                llvm::Value* array_pointer = array_value.value;
+                if (!array_pointer->getType()->isPointerTy())
+                {
+                    llvm::AllocaInst* const temporary = create_alloca_instruction(parameters.llvm_builder, parameters.llvm_data_layout, *parameters.llvm_parent_function, array_pointer->getType(), "array_value");
+                    create_store_instruction(parameters.llvm_builder, parameters.llvm_data_layout, array_pointer, temporary);
+                    array_pointer = temporary;
+                }
+
+                // The length stops at the first null character, and never goes past the array.
+                std::uint64_t const array_size = std::get<Constant_array_type>(array_value.type->data).size;
+                llvm::Value* const length = create_string_length_instructions(array_pointer, parameters.llvm_builder.getInt64(array_size), parameters);
+
+                return instantiate_string_view(array_pointer, length, parameters);
             }
             else if (variable_expression.name == "offset_pointer")
             {
@@ -5826,24 +6128,12 @@ namespace iris::compiler
             case Fundamental_type::C_char: {
                 llvm::Type* const llvm_type = type_reference_to_llvm_type(llvm_context, llvm_data_layout, type, type_database);
 
-                std::string_view const char_data = expression.data;
-                std::uint64_t char_value = 0;
-                if (!char_data.empty() && char_data[0] == '\\' && char_data.size() == 2)
-                {
-                    switch (char_data[1])
-                    {
-                    case '\\': char_value = 92; break;
-                    case '\'':  char_value = 39; break;
-                    case 'n':  char_value = 10; break;
-                    case 't':  char_value = 9;  break;
-                    case 'r':  char_value = 13; break;
-                    default:   char_value = static_cast<std::uint64_t>(static_cast<unsigned char>(char_data[1])); break;
-                    }
-                }
-                else if (!char_data.empty())
-                {
-                    char_value = static_cast<std::uint64_t>(static_cast<unsigned char>(char_data[0]));
-                }
+                // Char literals use the same escapes as string literals.
+                std::pmr::string const char_data = unescape_string_literal(expression.data, source_position);
+                if (char_data.size() != 1)
+                    throw Compile_error{ std::format("Char literal '{}' must be exactly one character.", expression.data), source_position };
+
+                std::uint64_t const char_value = static_cast<std::uint64_t>(static_cast<unsigned char>(char_data[0]));
 
                 unsigned const number_of_bits = llvm_type->getIntegerBitWidth();
                 llvm::APInt const char_int_value{ number_of_bits, char_value, true };
@@ -5963,6 +6253,39 @@ namespace iris::compiler
             {
                 .name = "",
                 .value = instruction,
+                .type = type
+            };
+        }
+
+        if (is_string_view_type_reference(type))
+        {
+            // A constant { data, length } record over the characters. The characters keep their
+            // null terminator, so the data of a literal is also a valid C string.
+            std::pmr::string const string_data = unescape_string_literal(expression.data, source_position);
+            llvm::Constant* const characters = llvm::cast<llvm::Constant>(create_c_string_constant(llvm_context, llvm_module, string_data));
+
+            llvm::StructType* const string_view_llvm_type = llvm::cast<llvm::StructType>(type_reference_to_llvm_type(llvm_context, llvm_data_layout, type, type_database));
+            llvm::Constant* const string_view_value = llvm::ConstantStruct::get(
+                string_view_llvm_type,
+                {
+                    characters,
+                    llvm::ConstantInt::get(llvm::Type::getInt64Ty(llvm_context), string_data.size())
+                }
+            );
+
+            llvm::GlobalVariable* const string_view_global = new llvm::GlobalVariable(
+                llvm_module,
+                string_view_llvm_type,
+                true,
+                llvm::GlobalValue::InternalLinkage,
+                string_view_value,
+                std::format("string_view_{}", llvm_module.global_size())
+            );
+
+            return
+            {
+                .name = "",
+                .value = string_view_global,
                 .type = type
             };
         }
@@ -6280,7 +6603,7 @@ namespace iris::compiler
         Expression_parameters const& parameters
     )
     {
-        Value_and_type const left_hand_side_expression = create_expression_value(dereference_and_access_expression.expression.expression_index, statement, parameters);
+        Value_and_type const left_hand_side_expression = create_expression_value(dereference_and_access_expression.expression.expression_index, statement, without_expected_type(parameters));
 
         if (left_hand_side_expression.value != nullptr && left_hand_side_expression.type.has_value())
         {
@@ -8679,12 +9002,12 @@ namespace iris::compiler
         if (std::holds_alternative<Access_expression>(expression.data))
         {
             Access_expression const& data = std::get<Access_expression>(expression.data);
-            return create_access_expression_value(data, statement, new_parameters);
+            return convert_to_expected_type_if_needed(create_access_expression_value(data, statement, new_parameters), new_parameters);
         }
         else if (std::holds_alternative<Access_array_expression>(expression.data))
         {
             Access_array_expression const& data = std::get<Access_array_expression>(expression.data);
-            return create_access_array_expression_value(data, statement, new_parameters);
+            return convert_to_expected_type_if_needed(create_access_array_expression_value(data, statement, new_parameters), new_parameters);
         }
         else if (std::holds_alternative<Assert_expression>(expression.data))
         {
@@ -8748,7 +9071,7 @@ namespace iris::compiler
         else if (std::holds_alternative<Dereference_and_access_expression>(expression.data))
         {
             Dereference_and_access_expression const& data = std::get<Dereference_and_access_expression>(expression.data);
-            return create_dereference_and_access_expression_value(data, statement, new_parameters);
+            return convert_to_expected_type_if_needed(create_dereference_and_access_expression_value(data, statement, new_parameters), new_parameters);
         }
         else if (std::holds_alternative<For_loop_expression>(expression.data))
         {

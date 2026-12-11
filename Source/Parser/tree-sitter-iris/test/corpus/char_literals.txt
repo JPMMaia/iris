@@ -12,6 +12,8 @@ export function foo() -> ()
     var escaped_newline = '\n';
     var escaped_tab = '\t';
     var escaped_carriage_return = '\r';
+    var escaped_null = '\0';
+    var escaped_double_quote = '\"';
 }
 
 ---
@@ -30,6 +32,22 @@ export function foo() -> ()
         (Function_output_parameters))
       (Function_definition
         (Block
+          (Statement
+            (Expression_variable_declaration
+              (Expression_variable_mutability)
+              (Variable_name
+                (Identifier))
+              (Generic_expression
+                (Expression_constant
+                  (Char)))))
+          (Statement
+            (Expression_variable_declaration
+              (Expression_variable_mutability)
+              (Variable_name
+                (Identifier))
+              (Generic_expression
+                (Expression_constant
+                  (Char)))))
           (Statement
             (Expression_variable_declaration
               (Expression_variable_mutability)

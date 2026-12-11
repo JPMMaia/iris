@@ -1,0 +1,16 @@
+module Char_escapes;
+
+export function null_character() -> (result: C_char)
+{
+    return '\0';
+}
+
+export function double_quote() -> (result: C_char)
+{
+    return '\"';
+}
+
+export function newline() -> (result: C_char)
+{
+    return '\n';
+}

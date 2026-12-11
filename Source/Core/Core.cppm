@@ -91,7 +91,7 @@ namespace iris
         Float16,
         Float32,
         Float64,
-        String,
+        String_view,
         Any_type,
 
         C_bool,
@@ -386,6 +386,8 @@ namespace iris
         std::pmr::vector<Indexed_comment> member_comments;
         std::optional<Source_range_location> source_location;
         std::optional<std::pmr::vector<Source_position>> member_source_positions;
+        // For each member, the name of the member that counts its elements (C counted_by). Empty when no member is counted.
+        std::pmr::vector<std::optional<std::pmr::string>> member_counted_by;
 
         friend bool operator==(Struct_declaration const&, Struct_declaration const&) = default;
     };

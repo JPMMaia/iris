@@ -65,8 +65,8 @@ namespace iris::parser
             return iris::Fundamental_type::Float32;
         if (type_name == "Float64")
             return iris::Fundamental_type::Float64;
-        if (type_name == "String")
-            return iris::Fundamental_type::String;
+        if (type_name == "String_view")
+            return iris::Fundamental_type::String_view;
         if (type_name == "Any_type")
             return iris::Fundamental_type::Any_type;
         if (type_name == "C_bool")

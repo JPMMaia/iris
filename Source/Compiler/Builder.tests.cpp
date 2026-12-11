@@ -801,6 +801,176 @@ namespace iris::compiler
         );
     }
 
+    // String_view literals, members, indexing, views, conversion to Array_slice::<C_char>, and the
+    // create_string_view_from_* builtins.
+    TEST_CASE("Build and run String_views in test mode", "[Builder]")
+    {
+        iris::compiler::Target const target = iris::compiler::get_default_target();
+
+        std::pmr::vector<std::filesystem::path> const repository_paths
+        {
+            g_examples_directory / "String_views" / "iris_repository.json"
+        };
+
+        std::pmr::vector<std::filesystem::path> const expected_output_paths
+        {
+            std::filesystem::path{"bin"} / get_binary_name("string_views.iris.test", target)
+        };
+
+        test_builder_and_run(
+            "String_views",
+            {"app/iris_artifact.json"},
+            target,
+            repository_paths,
+            expected_output_paths,
+            "string_views.iris.test"
+        );
+    }
+
+    // iris.slice.copy copies between slices and aborts when the destination is too short.
+    TEST_CASE("Build and run Slices in test mode", "[Builder][Slices]")
+    {
+        iris::compiler::Target const target = iris::compiler::get_default_target();
+
+        std::pmr::vector<std::filesystem::path> const repository_paths
+        {
+            g_examples_directory / "Slices" / "iris_repository.json"
+        };
+
+        std::pmr::vector<std::filesystem::path> const expected_output_paths
+        {
+            std::filesystem::path{"bin"} / get_binary_name("slices.iris.test", target)
+        };
+
+        std::filesystem::path const build_directory_path = test_builder(
+            "Slices",
+            {"app/iris_artifact.json"},
+            target,
+            repository_paths,
+            expected_output_paths,
+            std::nullopt,
+            {.is_test_mode = true},
+            {}
+        );
+
+        std::array<std::string_view, 10> const passing_tests
+        {
+            "test_copy_copies_every_element",
+            "test_copy_into_a_longer_destination_leaves_the_rest",
+            "test_copy_between_overlapping_views",
+            "test_copy_of_an_empty_source_does_nothing",
+            "test_copy_deduces_the_element_type",
+            "test_copy_from_an_array_deduces_the_element_type",
+            "test_a_member_array_converts_to_a_slice",
+            "test_a_member_array_through_a_pointer_converts_to_a_slice",
+            "test_a_nested_member_array_converts_to_a_slice",
+            "test_an_array_element_of_an_array_converts_to_a_slice",
+        };
+
+        for (std::string_view const test_name : passing_tests)
+        {
+            CAPTURE(test_name);
+
+            Test_run_output const result = run_test_executable_and_capture(
+                build_directory_path,
+                target,
+                "slices.iris.test",
+                std::format(" --test-name=slices.{}", test_name),
+                std::format("{}_output.txt", test_name)
+            );
+
+            CHECK(result.output.find("1 tests selected, 1 run, 1 passed, 0 failed (0 crashed), 0 not run") != std::string::npos);
+            CHECK(result.exit_code == 0);
+        }
+
+        {
+            Test_run_output const result = run_test_executable_and_capture(
+                build_directory_path,
+                target,
+                "slices.iris.test",
+                " --test-name=slices.test_copy_into_a_shorter_destination_aborts",
+                "shorter_destination_output.txt"
+            );
+
+            CHECK(result.output.find("precondition 'destination is at least as long as source' failed!") != std::string::npos);
+            CHECK(result.output.find("1 tests selected, 1 run, 0 passed, 1 failed (1 crashed), 0 not run") != std::string::npos);
+            CHECK(result.exit_code != 0);
+        }
+    }
+
+    // Indexing a C struct member annotated with counted_by is checked against its count member.
+    TEST_CASE("Build and run Counted_members in test mode", "[Builder][Counted_by]")
+    {
+        iris::compiler::Target const target = iris::compiler::get_default_target();
+
+        std::pmr::vector<std::filesystem::path> const repository_paths
+        {
+            g_examples_directory / "Counted_members" / "iris_repository.json"
+        };
+
+        std::pmr::vector<std::filesystem::path> const expected_output_paths
+        {
+            std::filesystem::path{"bin"} / get_binary_name("counted_members.iris.test", target)
+        };
+
+        std::filesystem::path const build_directory_path = test_builder(
+            "Counted_members",
+            {"app/iris_artifact.json"},
+            target,
+            repository_paths,
+            expected_output_paths,
+            std::nullopt,
+            {.is_test_mode = true},
+            {}
+        );
+
+        std::array<std::string_view, 3> const passing_tests
+        {
+            "test_an_index_inside_the_count_reads_the_element",
+            "test_an_index_through_a_pointer_reads_the_element",
+            "test_an_element_can_be_written",
+        };
+
+        for (std::string_view const test_name : passing_tests)
+        {
+            CAPTURE(test_name);
+
+            Test_run_output const result = run_test_executable_and_capture(
+                build_directory_path,
+                target,
+                "counted_members.iris.test",
+                std::format(" --test-name=counted_members.{}", test_name),
+                std::format("{}_output.txt", test_name)
+            );
+
+            CHECK(result.output.find("1 tests selected, 1 run, 1 passed, 0 failed (0 crashed), 0 not run") != std::string::npos);
+            CHECK(result.exit_code == 0);
+        }
+
+        std::array<std::string_view, 2> const failing_tests
+        {
+            "test_out_of_bounds_index_past_the_count",
+            "test_out_of_bounds_index_with_a_negative_count",
+        };
+
+        for (std::string_view const test_name : failing_tests)
+        {
+            CAPTURE(test_name);
+
+            Test_run_output const result = run_test_executable_and_capture(
+                build_directory_path,
+                target,
+                "counted_members.iris.test",
+                std::format(" --test-name=counted_members.{}", test_name),
+                std::format("{}_output.txt", test_name)
+            );
+
+            CHECK(result.output.find(std::format("Out-of-bounds counted member access in 'counted_members.{}'!", test_name)) != std::string::npos);
+            CHECK(result.output.find("1 tests selected, 1 run, 0 passed, 1 failed (1 crashed), 0 not run") != std::string::npos);
+            CHECK(result.exit_code != 0);
+        }
+    }
+
     // Runs every pipeline expansion and checks its results: map, filter, several inputs, Constant_array
     // inputs, captured locals, break and continue, nested pipelines, generated name hygiene, and
     // Fixed_capacity_array with the into_fixed sink.
@@ -953,10 +1123,12 @@ namespace iris::compiler
             std::string_view message;
         };
 
-        std::array<Expected_check_failure, 4> const view_and_range_failures
+        std::array<Expected_check_failure, 6> const view_and_range_failures
         {
             Expected_check_failure{ "test_a_soa_view_that_ends_past_its_receiver", "Out-of-bounds view in 'pipeline_asserts.test_a_soa_view_that_ends_past_its_receiver'!" },
             Expected_check_failure{ "test_a_slice_view_that_starts_after_it_ends", "Out-of-bounds view in 'pipeline_asserts.test_a_slice_view_that_starts_after_it_ends'!" },
+            Expected_check_failure{ "test_an_index_past_the_end_of_a_string_view", "Out-of-bounds String_view access in 'pipeline_asserts.test_an_index_past_the_end_of_a_string_view'!" },
+            Expected_check_failure{ "test_a_string_view_view_that_ends_past_its_receiver", "Out-of-bounds view in 'pipeline_asserts.test_a_string_view_view_that_ends_past_its_receiver'!" },
             Expected_check_failure{ "test_an_index_past_the_end_of_a_soa_sub_view", "Out-of-bounds SOA array view access in 'pipeline_asserts.test_an_index_past_the_end_of_a_soa_sub_view'!" },
             Expected_check_failure{ "test_a_range_and_a_slice_of_different_lengths", "assert 'Pipeline inputs have equal length' failed!" },
         };

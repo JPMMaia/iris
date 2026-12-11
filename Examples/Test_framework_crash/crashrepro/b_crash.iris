@@ -6,7 +6,11 @@ module crashrepro.b_crash;
 @test
 function test_b_crashes() -> ()
 {
-    mutable p: *mutable Uint32 = null;
-    p[0] = 7u32;
-    check(p[0] == 7u32);
+    // unsafe: indexing a raw pointer is rejected in a checked module.
+    unsafe
+    {
+        mutable p: *mutable Uint32 = null;
+        p[0] = 7u32;
+        check(p[0] == 7u32);
+    }
 }

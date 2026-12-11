@@ -492,6 +492,7 @@ namespace iris::binary_serializer
         serialize(serializer, value.member_comments);
         serialize(serializer, value.source_location);
         serialize(serializer, value.member_source_positions);
+        serialize(serializer, value.member_counted_by);
     }
 
     template <>
@@ -509,6 +510,7 @@ namespace iris::binary_serializer
         deserialize(deserializer, value.member_comments);
         deserialize(deserializer, value.source_location);
         deserialize(deserializer, value.member_source_positions);
+        deserialize(deserializer, value.member_counted_by);
     }
 
     template <>

@@ -4760,7 +4760,7 @@ function run() -> ()
 
     TEST_CASE("Validates that offset_pointer exists and it takes a Int64", "[Validation][Pointer]")
     {
-        std::string_view const input = R"(module Test;
+        std::string_view const input = R"(@memory_safety("unchecked") module Test;
 
 export function run(external_pointer: *Int32) -> ()
 {   
@@ -4784,6 +4784,63 @@ export function run(external_pointer: *Int32) -> ()
         test_validate_module(input, {}, expected_diagnostics);
     }
 
+
+    TEST_CASE("Validates String_view members, indexing, views and builtins", "[Validation][String_view]")
+    {
+        std::string_view const input = R"(@memory_safety("unchecked") module Test;
+
+function take_characters(characters: Array_slice::<C_char>) -> ()
+{
+}
+
+export function run(c_string: *C_char, array: Constant_array::<C_char, 4>) -> ()
+{
+    var a: String_view = "hello";
+    var b: Uint64 = a.length;
+    var c: *C_char = a.data;
+    var d: C_char = a[0u64];
+    var e: String_view = a.view(1u64, 3u64);
+    var f: String_view = create_string_view_from_c_string(c_string);
+    var g: String_view = create_string_view_from_array(array);
+    var h: String_view = create_string_view_from_pointer(c_string, 2u64);
+    take_characters(a);
+}
+)";
+
+        std::pmr::vector<iris::compiler::Diagnostic> expected_diagnostics = {};
+
+        test_validate_module(input, {}, expected_diagnostics);
+    }
+
+    TEST_CASE("Validates that a String_view is read-only", "[Validation][String_view]")
+    {
+        std::string_view const input = R"(module Test;
+
+function take_characters(characters: Array_slice::<mutable C_char>) -> ()
+{
+}
+
+export function run() -> ()
+{
+    var a = "hello";
+    take_characters(a);
+}
+)";
+
+        std::pmr::vector<iris::compiler::Diagnostic> expected_diagnostics =
+        {
+            iris::compiler::Diagnostic
+            {
+                .range = create_source_range(10, 21, 10, 22),
+                .source = Diagnostic_source::Compiler,
+                .severity = Diagnostic_severity::Error,
+                .message = "Argument 0 type is 'Array_slice::<mutable C_char>' but 'String_view' was provided.",
+                .related_information = {},
+            },
+        };
+
+        test_validate_module(input, {}, expected_diagnostics);
+    }
 
     TEST_CASE("Validates that reinterpret_as has one instance argument", "[Validation][Reinterpret_as]")
     {
@@ -4812,7 +4869,7 @@ export function run(external_pointer: *mutable Int32) -> ()
 
     TEST_CASE("Validates that reinterpret_as has one argument", "[Validation][Reinterpret_as]")
     {
-        std::string_view const input = R"(module Test;
+        std::string_view const input = R"(@memory_safety("unchecked") module Test;
 
 export function run(external_pointer: *mutable Int32) -> ()
 {   
@@ -5774,7 +5831,7 @@ function run(values: *mutable Constant_array::<Int32, 4>, value: *mutable Int32)
 
     TEST_CASE("Allows taking the address of an element or field through a pointer-valued call result", "[Validation][Unary_expression]")
     {
-        std::string_view const input = R"(module Test;
+        std::string_view const input = R"(@memory_safety("unchecked") module Test;
 
 struct Pair { first: Int32 = 0; second: Int32 = 0; }
 
@@ -6555,7 +6612,7 @@ export function run(integers: Array_slice::<Int32>, mutable_integers: Array_slic
 
     TEST_CASE("Validates that Array_slice with immutable value type cannot be assigned to Array_slice with mutable value type", "[Validation][Array_slices]")
     {
-        std::string_view const input = R"(module Array_slices;
+        std::string_view const input = R"(@memory_safety("unchecked") module Array_slices;
 
 export function run(integers: Array_slice::<Int32>, mutable_integers: Array_slice::<mutable Int32>) -> ()
 {
@@ -6586,7 +6643,7 @@ export function run(integers: Array_slice::<Int32>, mutable_integers: Array_slic
     
     TEST_CASE("Validates create_array_slice_from_pointer() usage", "[Validation][Array_slices]")
     {
-        std::string_view const input = R"(module Array_slices;
+        std::string_view const input = R"(@memory_safety("unchecked") module Array_slices;
 
 export function run(data: *Int32, length: Uint64) -> ()
 {
@@ -6636,7 +6693,7 @@ export function run(data: *Int32, length: Uint64) -> ()
 
     TEST_CASE("Validates that null cannot be passed to create_array_slice_from_pointer()", "[Validation][Array_slices]")
     {
-        std::string_view const input = R"(module Array_slices;
+        std::string_view const input = R"(@memory_safety("unchecked") module Array_slices;
 
 export function run() -> ()
 {
@@ -6861,6 +6918,31 @@ export function foo(p: *Int32, q: *Float32) -> ()
         test_validate_module(input, {}, expected_diagnostics);
     }
 
+    TEST_CASE("Deduces a function constructor's type from slice, array and string view arguments", "[Validation][Function_constructor][Slices]")
+    {
+        std::string_view const input = R"(module Slice_deduction;
+
+export function_constructor first(element_type: Type)
+{
+    return function (destination: Array_slice::<mutable element_type>, values: Array_slice::<element_type>) -> (result: element_type)
+    {
+        destination[0] = values[0];
+        return values[0];
+    };
+}
+
+export function use(destination: Array_slice::<mutable Int32>, values: Array_slice::<Int32>, characters: Array_slice::<mutable C_char>) -> ()
+{
+    var array: Constant_array::<Int32, 2> = [1, 2];
+    var a: Int32 = first(destination, values);
+    var b: Int32 = first(destination, array);
+    var c: C_char = first(characters, "abc");
+}
+)";
+
+        test_validate_module(input, {}, {});
+    }
+
     TEST_CASE("Validates Optional in a function constructor", "[Validation][Optional]")
     {
         std::string_view const input = R"(module Optional_generic;
@@ -7030,7 +7112,7 @@ function create_view(data: *Void, length: Uint64, extra: Uint64) -> (result: Soa
 
     TEST_CASE("Validates create_soa_array_view_from_pointer() type parameter count", "[Validation][SoA]")
     {
-        std::string_view const input = R"(module Test;
+        std::string_view const input = R"(@memory_safety("unchecked") module Test;
 
 struct Particle
 {
@@ -7725,7 +7807,7 @@ function run() -> ()
 
     TEST_CASE("Validates that @type_of can be used in reinterpret_as", "[Validation][Type_of]")
     {
-        std::string_view const input = R"(module Test;
+        std::string_view const input = R"(@memory_safety("unchecked") module Test;
 
 function foo() -> ()
 {
@@ -11805,6 +11887,171 @@ function f() -> (result: Int32)
 
             test_validate_module(input, {}, {});
         }
+    }
+
+    static std::string create_spatial_safety_input(std::string_view const level)
+    {
+        return std::format(R"(@memory_safety("{}")
+module Test;
+
+export function run(pointer: *Int32, characters: *C_char) -> ()
+{{
+    var a = pointer[0];
+    var b = offset_pointer(pointer, 1i64);
+    var c = create_array_slice_from_pointer(pointer, 1u64);
+    var d = create_string_view_from_pointer(characters, 1u64);
+    var e = reinterpret_as::<*Int32>(64u64);
+    var f = reinterpret_as::<Uint32>(1.0f32);
+    var g: Array_slice::<Int32> = {{ data: pointer, length: 1u64 }};
+    var h: Array_slice::<Int32> = {{}};
+    var i = create_string_view_from_c_string(characters);
+    unsafe
+    {{
+        var j = pointer[0];
+        var k = offset_pointer(pointer, 1i64);
+    }}
+}}
+)", level);
+    }
+
+    static std::pmr::vector<iris::compiler::Diagnostic> create_spatial_safety_diagnostics(Diagnostic_severity const severity)
+    {
+        auto const create = [&](iris::Source_range const range, std::string_view const message) -> iris::compiler::Diagnostic
+        {
+            return iris::compiler::Diagnostic
+            {
+                .range = range,
+                .source = Diagnostic_source::Compiler,
+                .severity = severity,
+                .message = std::pmr::string{message},
+                .related_information = {},
+            };
+        };
+
+        return
+        {
+            create(create_source_range(6, 13, 6, 23), "Indexing a pointer is not bounds-checked. Index an Array_slice or a String_view instead, or do it in an unsafe block."),
+            create(create_source_range(7, 13, 7, 42), "'offset_pointer' is not bounds-checked. Use an Array_slice and its view() instead, or do it in an unsafe block."),
+            create(create_source_range(8, 13, 8, 59), "'create_array_slice_from_pointer' trusts its length argument. Create slices and views in an unchecked module or an unsafe block, and pass them to checked code."),
+            create(create_source_range(9, 13, 9, 62), "'create_string_view_from_pointer' trusts its length argument. Create slices and views in an unchecked module or an unsafe block, and pass them to checked code."),
+            create(create_source_range(10, 13, 10, 44), "'reinterpret_as' from a value that is not a pointer creates an address that no bounds check knows about. Do it in an unsafe block."),
+            create(create_source_range(12, 35, 12, 66), "Setting the data and length of a slice or view trusts the length. Create it from an array or with view() instead, or do it in an unsafe block."),
+        };
+    }
+
+    TEST_CASE("Spatial safety rules are errors in a checked module", "[Validation][Memory_safety][Spatial_safety]")
+    {
+        test_validate_module(create_spatial_safety_input("checked"), {}, create_spatial_safety_diagnostics(Diagnostic_severity::Error));
+    }
+
+    TEST_CASE("Spatial safety rules are warnings in a warn module", "[Validation][Memory_safety][Spatial_safety]")
+    {
+        test_validate_module(create_spatial_safety_input("warn"), {}, create_spatial_safety_diagnostics(Diagnostic_severity::Warning));
+    }
+
+    TEST_CASE("Spatial safety rules are off in an unchecked module", "[Validation][Memory_safety][Spatial_safety]")
+    {
+        test_validate_module(create_spatial_safety_input("unchecked"), {}, {});
+    }
+
+    TEST_CASE("reinterpret_as is unchecked only when it creates an address or changes a slice", "[Validation][Memory_safety][Spatial_safety]")
+    {
+        std::string_view const input = R"(module Test;
+
+struct Holder
+{
+    pointer: *Int32 = null;
+}
+
+export function run(pointer: *Int32, bytes: Array_slice::<Uint8>, address: Uint64, symbol: *Void) -> ()
+{
+    var a = reinterpret_as::<*Uint32>(pointer);
+    var b = reinterpret_as::<*mutable Void>(pointer);
+    var c = reinterpret_as::<Uint64>(pointer);
+    var d = reinterpret_as::<function<() -> (value: Int32)>>(symbol);
+    var e = reinterpret_as::<Uint32>(1.0f32);
+    var f = reinterpret_as::<*Int32>(address);
+    var g = reinterpret_as::<Array_slice::<Uint32>>(bytes);
+    var h = reinterpret_as::<Holder>(pointer);
+}
+)";
+
+        auto const create = [](iris::Source_range const range, std::string_view const message) -> iris::compiler::Diagnostic
+        {
+            return iris::compiler::Diagnostic
+            {
+                .range = range,
+                .source = Diagnostic_source::Compiler,
+                .severity = Diagnostic_severity::Error,
+                .message = std::pmr::string{message},
+                .related_information = {},
+            };
+        };
+
+        std::pmr::vector<iris::compiler::Diagnostic> const expected_diagnostics =
+        {
+            create(create_source_range(15, 13, 15, 46), "'reinterpret_as' from a value that is not a pointer creates an address that no bounds check knows about. Do it in an unsafe block."),
+            create(create_source_range(16, 13, 16, 59), "'reinterpret_as' to or from a slice, a view or a type that contains a pointer can change a length or an address. Do it in an unsafe block."),
+            create(create_source_range(17, 13, 17, 46), "'reinterpret_as' to or from a slice, a view or a type that contains a pointer can change a length or an address. Do it in an unsafe block."),
+        };
+
+        test_validate_module(input, {}, expected_diagnostics);
+    }
+
+    TEST_CASE("Spatial safety rules allow indexing slices, arrays and string views", "[Validation][Memory_safety][Spatial_safety]")
+    {
+        std::string_view const input = R"(module Test;
+
+export function run(slice: Array_slice::<Int32>, text: String_view) -> ()
+{
+    var array: Constant_array::<Int32, 2> = [1, 2];
+    var a = slice[0];
+    var b = array[1];
+    var c = text[0u64];
+    var d = slice.view(0u64, 1u64);
+    var e: *Int32 = slice.data;
+    var f: *Int32 = &array[0];
+}
+)";
+
+        test_validate_module(input, {}, {});
+    }
+
+    TEST_CASE("The data and length of a slice or string view cannot be assigned", "[Validation][Memory_safety][Spatial_safety]")
+    {
+        std::string_view const input = R"(@memory_safety("unchecked") module Test;
+
+export function run(pointer: *Int32) -> ()
+{
+    mutable slice: Array_slice::<Int32> = {};
+    slice.length = 4u64;
+    slice.data = pointer;
+    mutable text: String_view = "abc";
+    text.length = 4u64;
+}
+)";
+
+        // Slice and view members are never mutable, so this holds at every memory safety level.
+        auto const create = [](iris::Source_range const range) -> iris::compiler::Diagnostic
+        {
+            return iris::compiler::Diagnostic
+            {
+                .range = range,
+                .source = Diagnostic_source::Compiler,
+                .severity = Diagnostic_severity::Error,
+                .message = "Cannot modify non-mutable value.",
+                .related_information = {},
+            };
+        };
+
+        std::pmr::vector<iris::compiler::Diagnostic> const expected_diagnostics =
+        {
+            create(create_source_range(6, 5, 6, 24)),
+            create(create_source_range(7, 5, 7, 25)),
+            create(create_source_range(9, 5, 9, 23)),
+        };
+
+        test_validate_module(input, {}, expected_diagnostics);
     }
 
     TEST_CASE("Gets the effective memory safety level", "[Validation][Memory_safety]")

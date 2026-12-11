@@ -29,8 +29,7 @@ function test_an_into_buffer_that_is_too_small() -> ()
 {
     var values: Constant_array::<Int32, 3> = [1, 2, 3];
     mutable storage: Constant_array::<Int32, 2> = [0, 0];
-    var first: *mutable Int32 = &storage[0];
-    var buffer = create_array_slice_from_pointer(first, 2u64);
+    var buffer: Array_slice::<mutable Int32> = storage;
 
     pipeline plus_one(value: Int32)
     {
@@ -46,11 +45,9 @@ function test_a_scratch_buffer_that_is_too_small() -> ()
 {
     var values: Constant_array::<Int32, 3> = [1, 2, 3];
     mutable storage: Constant_array::<Float32, 3> = [0.0f32, 0.0f32, 0.0f32];
-    var first: *mutable Float32 = &storage[0];
-    var buffer = create_array_slice_from_pointer(first, 3u64);
+    var buffer: Array_slice::<mutable Float32> = storage;
     mutable scratch_storage: Constant_array::<Int32, 2> = [0, 0];
-    var scratch_first: *mutable Int32 = &scratch_storage[0];
-    var scratch = create_array_slice_from_pointer(scratch_first, 2u64);
+    var scratch: Array_slice::<mutable Int32> = scratch_storage;
 
     pipeline doubled_as_float(value: Int32)
     {
@@ -67,8 +64,7 @@ function test_a_large_enough_buffer() -> ()
 {
     var values: Constant_array::<Int32, 3> = [1, 2, 3];
     mutable storage: Constant_array::<Int32, 3> = [0, 0, 0];
-    var first: *mutable Int32 = &storage[0];
-    var buffer = create_array_slice_from_pointer(first, 3u64);
+    var buffer: Array_slice::<mutable Int32> = storage;
 
     pipeline plus_one(value: Int32)
     {
@@ -126,6 +122,23 @@ function test_a_slice_view_that_starts_after_it_ends() -> ()
     var slice: Array_slice::<Int32> = values;
     var reversed = slice.view(3u64, 1u64);
     check(reversed.length == 0u64);
+}
+
+@test
+function test_an_index_past_the_end_of_a_string_view() -> ()
+{
+    var value = "abc";
+    mutable index = 0u64;
+    index += 3u64;
+    check(value[index] == 'c');
+}
+
+@test
+function test_a_string_view_view_that_ends_past_its_receiver() -> ()
+{
+    var value = "abc";
+    var tail = value.view(1u64, 4u64);
+    check(tail.length == 3u64);
 }
 
 @test

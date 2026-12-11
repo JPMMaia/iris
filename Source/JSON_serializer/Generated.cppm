@@ -22,7 +22,7 @@ namespace iris::json
             case Fundamental_type::Float16: return "Float16";
             case Fundamental_type::Float32: return "Float32";
             case Fundamental_type::Float64: return "Float64";
-            case Fundamental_type::String: return "String";
+            case Fundamental_type::String_view: return "String_view";
             case Fundamental_type::Any_type: return "Any_type";
             case Fundamental_type::C_bool: return "C_bool";
             case Fundamental_type::C_char: return "C_char";
@@ -50,7 +50,7 @@ namespace iris::json
         if (value == "Float16") { output = Fundamental_type::Float16; return; }
         if (value == "Float32") { output = Fundamental_type::Float32; return; }
         if (value == "Float64") { output = Fundamental_type::Float64; return; }
-        if (value == "String") { output = Fundamental_type::String; return; }
+        if (value == "String_view") { output = Fundamental_type::String_view; return; }
         if (value == "Any_type") { output = Fundamental_type::Any_type; return; }
         if (value == "C_bool") { output = Fundamental_type::C_bool; return; }
         if (value == "C_char") { output = Fundamental_type::C_char; return; }
@@ -836,6 +836,7 @@ namespace iris::json
         data["member_comments"] = to_json(value.member_comments);
         if (value.source_location.has_value()) data["source_location"] = to_json(value.source_location);
         if (value.member_source_positions.has_value()) data["member_source_positions"] = to_json(value.member_source_positions);
+        data["member_counted_by"] = to_json(value.member_counted_by);
         return data;
     }
 
@@ -854,6 +855,7 @@ namespace iris::json
         if (data.contains("member_comments")) from_json(data.at("member_comments"), value.member_comments);
         if (data.contains("source_location")) from_json(data.at("source_location"), value.source_location);
         if (data.contains("member_source_positions")) from_json(data.at("member_source_positions"), value.member_source_positions);
+        if (data.contains("member_counted_by")) from_json(data.at("member_counted_by"), value.member_counted_by);
     }
 
     EXPORT template <>

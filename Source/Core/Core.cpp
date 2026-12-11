@@ -712,6 +712,9 @@ namespace iris
         return is_simd_builtin_function_name(name) ||
                name == "check" ||
                name == "create_array_slice_from_pointer" ||
+               name == "create_string_view_from_c_string" ||
+               name == "create_string_view_from_pointer" ||
+               name == "create_string_view_from_array" ||
                name == "create_optional" ||
                name == "create_stack_array_uninitialized" ||
                name == "offset_pointer" ||

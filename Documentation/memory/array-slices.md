@@ -40,9 +40,17 @@ take([]);      // empty slice
 take([4]);     // one-element slice
 ```
 
+Assign an array to a slice variable to keep the slice:
+
+```iris
+mutable storage: Constant_array::<Int32, 4> = [0, 0, 0, 0];
+var buffer: Array_slice::<mutable Int32> = storage;
+var middle = buffer.view(1u64, 3u64);   // elements 1 and 2, checked against buffer.length
+```
+
 ### From a Pointer
 
-Use `create_array_slice_from_pointer` to wrap a raw pointer and a length:
+`create_array_slice_from_pointer` wraps a raw pointer and a length. The compiler cannot check the length, so a [checked module](memory-safety.md) only allows it in an `unsafe` block:
 
 ```iris
 var b = 0;
@@ -63,7 +71,7 @@ var j: *mutable Int32 = &h.data[0];
 
 ### Manual Initialisation
 
-A slice can also be initialised by setting its fields directly:
+A slice can also be initialised by setting its fields directly. Like `create_array_slice_from_pointer`, this trusts the length, so a checked module only allows it in an `unsafe` block (`{}`, the empty slice, is always allowed):
 
 ```iris
 var value = 0;
@@ -71,6 +79,21 @@ var s0: Array_slice::<Int32> = {
     data:   &value,
     length: 1u64
 };
+```
+
+## Copying Between Slices
+
+The standard library module `iris.slice` has `copy`, the checked replacement for `memcpy` and `memmove`. It copies every element of `source` to the start of `destination`, which must be at least as long: a shorter destination aborts with the message `precondition 'destination is at least as long as source' failed!`. The two may overlap.
+
+```iris
+import iris.slice as slice;
+
+var source: Constant_array::<Int32, 3> = [1, 2, 3];
+mutable storage: Constant_array::<Int32, 4> = [0, 0, 0, 0];
+var destination: Array_slice::<mutable Int32> = storage;
+
+slice.copy(destination, source);              // element type deduced: storage is [1, 2, 3, 0]
+slice.copy::<Int32>(destination.view(1u64, 4u64), destination.view(0u64, 3u64));   // overlapping
 ```
 
 ## Slices in Structs
@@ -89,3 +112,4 @@ var v0: My_struct = {};   // slice.data = null, slice.length = 0
 - Slices do not manage lifetime — you are responsible for keeping the backing data alive.
 - The `data` pointer inside a `*mutable` slice allows in-place modification.
 - Slice length is always `Uint64`.
+- Indexing a slice is bounds-checked; `data` and `length` cannot be assigned.
