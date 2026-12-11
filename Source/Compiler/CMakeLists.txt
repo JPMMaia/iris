@@ -133,6 +133,10 @@ if(BUILD_TESTING)
       "main.tests.cpp"
       "Builder.tests.cpp"
    )
+   # Test-mode builds link the prebuilt test runner; make sure it is current before these run.
+   if (WIN32)
+      add_dependencies(Iris_builder_tests Iris_tests_main_library)
+   endif ()
    catch_discover_tests(Iris_builder_tests)
 
    # Passes tests
