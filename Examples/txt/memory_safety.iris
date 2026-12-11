@@ -1,0 +1,20 @@
+// Low level module
+@memory_safety("unchecked")
+module Memory_safety;
+
+export function run_unsafe() -> ()
+{
+    var a = 0;
+
+    unsafe
+    {
+        var b = a;
+
+        unsafe
+        {
+            var c = b;
+        }
+    }
+
+    var d = a;
+}

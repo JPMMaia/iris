@@ -80,6 +80,12 @@
         }
       }
     },
+    "memory_safety": {
+      "type": "string",
+      "enum": ["checked", "warn", "unchecked"],
+      "default": "checked",
+      "description": "Default memory safety level of this artifact's modules: 'checked' reports memory safety rule violations as errors, 'warn' as warnings, and 'unchecked' turns the rules off. A module overrides it with @memory_safety(\"...\") before its 'module' declaration."
+    },
     "copy": {
       "type": "array",
       "description": "Files or directories to copy into the build directory. Source paths are relative to the artifact file location; destination paths are relative to the build directory.",

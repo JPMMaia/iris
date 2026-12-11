@@ -61,7 +61,8 @@ How an overflow is reported depends on when it is detectable:
 
 `iris build` enables the checks in debug builds and disables them in release builds (`--no-debug`),
 because they cost a compare and a branch on every decimal multiply, divide and narrowing cast.
-Override with `--decimal-overflow-checks` or `--no-decimal-overflow-checks`.
+Override with `--decimal-overflow-checks` or `--no-decimal-overflow-checks`. `--no-runtime-checks`
+also turns them off, along with every other runtime check.
 
 The checks apply to decimal multiplication, division, decimal-to-decimal conversion and
 decimal-to-integer conversion. Addition and subtraction are performed directly in the backing type

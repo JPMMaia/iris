@@ -127,6 +127,7 @@ namespace iris::compiler
             .contract_options = parameters.contract_options,
             .enable_bounds_checks = parameters.enable_bounds_checks,
             .enable_decimal_overflow_checks = parameters.enable_decimal_overflow_checks,
+            .enable_optional_checks = parameters.enable_optional_checks,
             .source_position = parameters.source_position,
             .globals_being_folded = parameters.globals_being_folded,
             .temporaries_allocator = parameters.temporaries_allocator,
@@ -1200,7 +1201,7 @@ namespace iris::compiler
 
                 if (expression.member_name == "value")
                 {
-                    if (parameters.contract_options != Contract_options::Disabled && parameters.llvm_parent_function != nullptr)
+                    if (parameters.enable_optional_checks && parameters.llvm_parent_function != nullptr)
                     {
                         llvm::Value* const has_value = parameters.llvm_builder.CreateICmpNE(loaded.value, null_pointer);
                         create_optional_value_check_instructions(has_value, error_message, parameters);
@@ -1220,7 +1221,7 @@ namespace iris::compiler
 
                 if (struct_declaration.has_value())
                 {
-                    if (expression.member_name == "value" && parameters.contract_options != Contract_options::Disabled && parameters.llvm_parent_function != nullptr)
+                    if (expression.member_name == "value" && parameters.enable_optional_checks && parameters.llvm_parent_function != nullptr)
                     {
                         Value_and_type const has_value_member = create_access_struct_member(
                             left_hand_side,
@@ -1482,8 +1483,8 @@ namespace iris::compiler
         parameters.llvm_builder.CreateUnreachable();
     }
 
-    // Aborts when .value is read from an empty Optional. Emitted only when contracts are enabled,
-    // so release builds keep the plain member load.
+    // Aborts when .value is read from an empty Optional. Emitted only when optional checks are
+    // enabled (--no-optional-checks turns them off), so such builds keep the plain member load.
     static void create_optional_value_check_instructions(
         llvm::Value* const has_value,
         std::string_view const error_message,

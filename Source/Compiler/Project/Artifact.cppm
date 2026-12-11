@@ -5,6 +5,7 @@ import std;
 import iris.compiler.target;
 import iris.compiler.presets;
 import iris.core;
+import iris.core.declarations;
 
 namespace iris::compiler
 {
@@ -138,6 +139,7 @@ namespace iris::compiler
         std::optional<std::variant<Executable_info, Library_info, Dynamic_library_info>> info;
         std::pmr::vector<Copy_entry> copy_entries;
         std::optional<Installer_info> installer;
+        Memory_safety_level memory_safety = Memory_safety_level::Checked;
     };
 
     export Artifact get_artifact(std::filesystem::path const& artifact_file_path);
@@ -180,6 +182,15 @@ namespace iris::compiler
     export std::pmr::vector<std::filesystem::path> get_artifact_iris_source_files(
         Artifact const& artifact,
         std::pmr::polymorphic_allocator<> const& output_allocator,
+        std::pmr::polymorphic_allocator<> const& temporaries_allocator
+    );
+
+    // Records, for each module, the memory safety level of the artifact that contains its source
+    // file. A file listed by several artifacts gets the strictest of their levels.
+    export void fill_default_memory_safety_levels(
+        std::span<Artifact const> artifacts,
+        std::span<iris::Module const> core_modules,
+        Declaration_database& declaration_database,
         std::pmr::polymorphic_allocator<> const& temporaries_allocator
     );
 

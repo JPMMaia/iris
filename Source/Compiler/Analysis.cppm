@@ -57,6 +57,8 @@ namespace iris::compiler
         // Pipelines declared so far in the enclosing function. They are compile-time recipes, not
         // variables, so they live in their own list.
         std::pmr::vector<Scope_pipeline> pipelines;
+        // True inside an 'unsafe' block, including nested blocks and lambdas written there.
+        bool is_unsafe = false;
     };
 
     export void add_pipeline_to_scope(
@@ -637,7 +639,10 @@ namespace iris::compiler
                 if (std::holds_alternative<iris::Block_expression>(expression.data))
                 {
                     iris::Block_expression const& block_expression = std::get<iris::Block_expression>(expression.data);
+                    bool const was_unsafe = scope.is_unsafe;
+                    scope.is_unsafe = was_unsafe || block_expression.is_unsafe;
                     visit_statements_using_scope(module_name, function_declaration, scope, block_expression.statements, declaration_database, callback);
+                    scope.is_unsafe = was_unsafe;
                 }
                 else if (std::holds_alternative<iris::If_expression>(expression.data))
                 {

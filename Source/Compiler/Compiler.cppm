@@ -82,6 +82,11 @@ namespace iris::compiler
         Contract_options contract_options = Contract_options::Log_error_and_abort;
         bool enable_bounds_checks = true;
         bool enable_decimal_overflow_checks = false;
+        // Aborts when .value is read from an empty Optional.
+        bool enable_optional_checks = true;
+        // Generation check on pool handle access. Nothing reads it yet: the switch exists ahead
+        // of the handle pools (Plans/memory_safety.md, phase 6), so builds already key on it.
+        bool enable_handle_checks = true;
         bool is_test_mode = false;
     };
 

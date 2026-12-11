@@ -1,0 +1,124 @@
+=========================
+Memory safety module attribute
+=========================
+
+@memory_safety("unchecked")
+module Memory_safety_module_attribute;
+
+---
+
+(Module
+  (Module_declaration
+    (Declaration_attribute
+      (Reflection_identifier)
+      (Generic_expression
+        (Expression_constant
+          (String))))
+    (Module_name
+      (Identifier_with_dots
+        (Identifier)))))
+
+=========================
+Memory safety module attribute with comment
+=========================
+
+// Low level module
+@memory_safety("warn")
+module Memory_safety_module_attribute_with_comment;
+
+---
+
+(Module
+  (Comment)
+  (Module_declaration
+    (Declaration_attribute
+      (Reflection_identifier)
+      (Generic_expression
+        (Expression_constant
+          (String))))
+    (Module_name
+      (Identifier_with_dots
+        (Identifier)))))
+
+=========================
+Unsafe blocks
+=========================
+
+module Unsafe_blocks;
+
+function f() -> ()
+{
+    unsafe
+    {
+        var a = 1;
+        unsafe
+        {
+            var b = 2;
+        }
+    }
+    var l = lambda() => {
+        unsafe
+        {
+            var c = 3;
+        }
+    };
+}
+
+---
+
+(Module
+  (Module_declaration
+    (Module_name
+      (Identifier_with_dots
+        (Identifier))))
+  (Declaration
+    (Function
+      (Function_declaration
+        (Function_name
+          (Identifier))
+        (Function_input_parameters)
+        (Function_output_parameters))
+      (Function_definition
+        (Block
+          (Statement
+            (Expression_unsafe_block
+              (Expression_block
+                (Statement
+                  (Expression_variable_declaration
+                    (Expression_variable_mutability)
+                    (Variable_name
+                      (Identifier))
+                    (Generic_expression
+                      (Expression_constant
+                        (Number)))))
+                (Statement
+                  (Expression_unsafe_block
+                    (Expression_block
+                      (Statement
+                        (Expression_variable_declaration
+                          (Expression_variable_mutability)
+                          (Variable_name
+                            (Identifier))
+                          (Generic_expression
+                            (Expression_constant
+                              (Number)))))))))))
+          (Statement
+            (Expression_variable_declaration
+              (Expression_variable_mutability)
+              (Variable_name
+                (Identifier))
+              (Generic_expression
+                (Expression_lambda
+                  (Lambda_literal_input_parameters)
+                  (Expression_block
+                    (Statement
+                      (Expression_unsafe_block
+                        (Expression_block
+                          (Statement
+                            (Expression_variable_declaration
+                              (Expression_variable_mutability)
+                              (Variable_name
+                                (Identifier))
+                              (Generic_expression
+                                (Expression_constant
+                                  (Number))))))))))))))))))

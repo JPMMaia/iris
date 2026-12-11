@@ -1,4 +1,6 @@
 import iris.compiler.artifact;
+import iris.core;
+import iris.core.declarations;
 
 #include <filesystem>
 #include <fstream>
@@ -494,5 +496,95 @@ namespace iris::compiler
         CHECK(normalize_guid("6B3C1E2A-9F4D-4C1B-8E7A-2D5F0A9B3C41") == std::pmr::string{"{6B3C1E2A-9F4D-4C1B-8E7A-2D5F0A9B3C41}"});
         CHECK_FALSE(normalize_guid("6B3C1E2A9F4D4C1B8E7A2D5F0A9B3C41").has_value());
         CHECK_FALSE(normalize_guid("{6B3C1E2A-9F4D-4C1B-8E7A-2D5F0A9B3C4G}").has_value());
+    }
+
+    static std::filesystem::path write_memory_safety_artifact(
+        std::filesystem::path const& directory,
+        std::string_view const name,
+        std::string_view const memory_safety_json
+    )
+    {
+        std::filesystem::create_directories(directory);
+        std::filesystem::path const artifact_path = directory / "iris_artifact.json";
+
+        std::ofstream file{ artifact_path };
+        file << "{\n  \"name\": \"" << name << "\",\n  \"version\": \"0.1.0\",\n  \"type\": \"library\",\n";
+        file << "  \"sources\": [ { \"type\": \"iris\", \"include\": [\"*.iris\"] } ]";
+        if (!memory_safety_json.empty())
+            file << ",\n  \"memory_safety\": " << memory_safety_json;
+        file << "\n}";
+        file.close();
+
+        return artifact_path;
+    }
+
+    TEST_CASE("Artifact parser reads memory_safety and defaults to checked", "[Artifact][Memory_safety]")
+    {
+        std::filesystem::path const directory = create_clean_temporary_directory("iris_artifact_tests_memory_safety");
+
+        CHECK(get_artifact(write_memory_safety_artifact(directory / "default", "a", "")).memory_safety == Memory_safety_level::Checked);
+        CHECK(get_artifact(write_memory_safety_artifact(directory / "checked", "a", "\"checked\"")).memory_safety == Memory_safety_level::Checked);
+        CHECK(get_artifact(write_memory_safety_artifact(directory / "warn", "a", "\"warn\"")).memory_safety == Memory_safety_level::Warn);
+        CHECK(get_artifact(write_memory_safety_artifact(directory / "unchecked", "a", "\"unchecked\"")).memory_safety == Memory_safety_level::Unchecked);
+        CHECK_THROWS(get_artifact(write_memory_safety_artifact(directory / "invalid", "a", "\"bogus\"")));
+    }
+
+    TEST_CASE("Artifact writer round-trips memory_safety", "[Artifact][Memory_safety]")
+    {
+        std::filesystem::path const directory = create_clean_temporary_directory("iris_artifact_tests_memory_safety_round_trip");
+
+        for (std::string_view const level : { "\"checked\"", "\"warn\"", "\"unchecked\"" })
+        {
+            Artifact const artifact = get_artifact(write_memory_safety_artifact(directory, "a", level));
+            std::filesystem::path const written_path = directory / "written.json";
+            write_artifact_to_file(artifact, written_path);
+
+            CHECK(get_artifact(written_path).memory_safety == artifact.memory_safety);
+        }
+    }
+
+    TEST_CASE("Modules get the memory safety level of their artifact", "[Artifact][Memory_safety]")
+    {
+        std::filesystem::path const directory = create_clean_temporary_directory("iris_artifact_tests_memory_safety_modules");
+
+        // 'shared.iris' is listed by both the 'unchecked' and the 'warn' artifact.
+        std::filesystem::path const unchecked_directory = directory / "unchecked";
+        std::filesystem::path const warn_directory = directory / "unchecked" / "warn";
+        std::filesystem::create_directories(warn_directory);
+        std::ofstream{ unchecked_directory / "low_level.iris" } << "module Low_level;\n";
+        std::ofstream{ warn_directory / "shared.iris" } << "module Shared;\n";
+
+        std::filesystem::path const unchecked_artifact_path = unchecked_directory / "iris_artifact.json";
+        {
+            std::ofstream file{ unchecked_artifact_path };
+            file << R"({ "name": "low", "version": "0.1.0", "type": "library", "sources": [ { "type": "iris", "include": ["*.iris", "warn/*.iris"] } ], "memory_safety": "unchecked" })";
+        }
+
+        std::vector<Artifact> const artifacts
+        {
+            get_artifact(unchecked_artifact_path),
+            get_artifact(write_memory_safety_artifact(warn_directory, "warn", "\"warn\"")),
+        };
+
+        iris::Module low_level_module = {};
+        low_level_module.name = "Low_level";
+        low_level_module.source_file_path = unchecked_directory / "low_level.iris";
+
+        iris::Module shared_module = {};
+        shared_module.name = "Shared";
+        shared_module.source_file_path = warn_directory / "shared.iris";
+
+        iris::Module unknown_module = {};
+        unknown_module.name = "Unknown";
+        unknown_module.source_file_path = directory / "unknown.iris";
+
+        std::vector<iris::Module> const modules{ low_level_module, shared_module, unknown_module };
+
+        Declaration_database declaration_database = create_declaration_database();
+        fill_default_memory_safety_levels(artifacts, modules, declaration_database, {});
+
+        CHECK(declaration_database.default_memory_safety_levels.at("Low_level") == Memory_safety_level::Unchecked);
+        CHECK(declaration_database.default_memory_safety_levels.at("Shared") == Memory_safety_level::Warn);
+        CHECK_FALSE(declaration_database.default_memory_safety_levels.contains("Unknown"));
     }
 }

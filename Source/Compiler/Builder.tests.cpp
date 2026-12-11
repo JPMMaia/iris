@@ -1993,20 +1993,35 @@ namespace iris::compiler
         REQUIRE(std::filesystem::exists(app_module_path));
         REQUIRE(std::filesystem::exists(library_module_path));
 
-        std::filesystem::file_time_type const first_bitcode_time = std::filesystem::last_write_time(app_bitcode_path);
         std::filesystem::file_time_type const first_app_module_time = std::filesystem::last_write_time(app_module_path);
         std::filesystem::file_time_type const first_library_module_time = std::filesystem::last_write_time(library_module_path);
 
-        std::this_thread::sleep_for(std::chrono::milliseconds{ 1100 });
+        // Each switch affects generated code but not the parse, and leaves the output extension
+        // alone so that the comparisons below are against the very same files. They are turned off
+        // one after another, so every build sees a codegen identity it has not seen before.
+        std::array<std::pair<std::string_view, bool iris::compiler::Compilation_options::*>, 3> const runtime_check_switches
+        {
+            std::pair{ std::string_view{"enable_bounds_checks"}, &iris::compiler::Compilation_options::enable_bounds_checks },
+            std::pair{ std::string_view{"enable_optional_checks"}, &iris::compiler::Compilation_options::enable_optional_checks },
+            std::pair{ std::string_view{"enable_handle_checks"}, &iris::compiler::Compilation_options::enable_handle_checks },
+        };
 
-        // Affects generated code but not the parse, and leaves the output extension alone so that
-        // the comparison below is against the very same file.
-        compilation_options.enable_bounds_checks = false;
-        build(compilation_options);
+        for (auto const& [switch_name, switch_member] : runtime_check_switches)
+        {
+            CAPTURE(switch_name);
 
-        CHECK(std::filesystem::last_write_time(app_bitcode_path) > first_bitcode_time);
-        CHECK(std::filesystem::last_write_time(app_module_path) == first_app_module_time);
-        CHECK(std::filesystem::last_write_time(library_module_path) == first_library_module_time);
+            std::filesystem::file_time_type const previous_bitcode_time = std::filesystem::last_write_time(app_bitcode_path);
+
+            std::this_thread::sleep_for(std::chrono::milliseconds{ 1100 });
+
+            REQUIRE(compilation_options.*switch_member);
+            compilation_options.*switch_member = false;
+            build(compilation_options);
+
+            CHECK(std::filesystem::last_write_time(app_bitcode_path) > previous_bitcode_time);
+            CHECK(std::filesystem::last_write_time(app_module_path) == first_app_module_time);
+            CHECK(std::filesystem::last_write_time(library_module_path) == first_library_module_time);
+        }
     }
 
     // A compiler upgrade cannot be simulated in-process, so the recorded identity is edited

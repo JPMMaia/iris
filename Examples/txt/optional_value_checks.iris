@@ -1,0 +1,11 @@
+module Optional_value_checks;
+
+export function read_value(a: Optional::<Int32>) -> (result: Int32)
+{
+    return a.value;
+}
+
+export function read_pointer(a: Optional::<*Int32>) -> (result: *Int32)
+{
+    return a.value;
+}

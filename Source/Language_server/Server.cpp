@@ -928,6 +928,9 @@ namespace iris::language_server
                             temporaries_allocator
                         );
 
+                    // The artifacts did not change, so the modules keep their default memory
+                    // safety levels. Recomputing them would glob every artifact on each edit.
+                    result.declaration_database.default_memory_safety_levels = std::move(workspace_data.declaration_database.default_memory_safety_levels);
                     workspace_data.declaration_database = std::move(result.declaration_database);
                 }
             }

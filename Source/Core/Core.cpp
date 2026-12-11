@@ -10,6 +10,32 @@ import iris.common;
 
 namespace iris
 {
+    std::optional<Memory_safety_level> parse_memory_safety_level(std::string_view const value)
+    {
+        if (value == "checked")
+            return Memory_safety_level::Checked;
+        if (value == "warn")
+            return Memory_safety_level::Warn;
+        if (value == "unchecked")
+            return Memory_safety_level::Unchecked;
+        return std::nullopt;
+    }
+
+    std::string_view memory_safety_level_to_string(Memory_safety_level const value)
+    {
+        switch (value)
+        {
+            case Memory_safety_level::Checked:
+                return "checked";
+            case Memory_safety_level::Warn:
+                return "warn";
+            case Memory_safety_level::Unchecked:
+                return "unchecked";
+        }
+
+        return "checked";
+    }
+
     // Comparison operator for sorting Source_range_location objects
     bool operator<(Source_range_location const& lhs, Source_range_location const& rhs) noexcept
     {

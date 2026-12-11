@@ -325,6 +325,19 @@ namespace iris::parser
 
         output.comment = extract_leading_comment(tree, module_declaration_node.value(), output_allocator, temporaries_allocator);
 
+        std::pmr::vector<Parse_node> const module_attribute_nodes = get_child_nodes(tree, module_declaration_node.value(), "Declaration_attribute", temporaries_allocator);
+        for (Parse_node const& attribute_node : module_attribute_nodes)
+        {
+            std::optional<Parse_node> const name_node = get_child_node(tree, attribute_node, 0);
+            if (!name_node.has_value() || get_node_value(tree, name_node.value()) != "@memory_safety")
+                continue;
+
+            std::pmr::vector<Parse_node> const argument_nodes = get_child_nodes(tree, attribute_node, "Generic_expression", temporaries_allocator);
+            output.memory_safety_source_range = get_node_source_range(attribute_node);
+            std::string_view const argument = argument_nodes.size() == 1 ? get_node_value(tree, argument_nodes[0]) : std::string_view{};
+            output.memory_safety = std::pmr::string{argument.starts_with('"') ? get_string_content(argument) : argument, output_allocator};
+        }
+
         output.dependencies.alias_imports = create_import_modules(
             tree,
             node,
@@ -2010,6 +2023,15 @@ namespace iris::parser
         else if (expression_type == "Expression_block")
         {
             expression.data = node_to_expression_block(module_info, tree, expression_node, output_allocator, temporaries_allocator);
+        }
+        else if (expression_type == "Expression_unsafe_block")
+        {
+            std::optional<Parse_node> const block_node = get_child_node(tree, expression_node, "Expression_block");
+            iris::Block_expression block_expression = block_node.has_value()
+                ? node_to_expression_block(module_info, tree, block_node.value(), output_allocator, temporaries_allocator)
+                : iris::Block_expression{};
+            block_expression.is_unsafe = true;
+            expression.data = std::move(block_expression);
         }
         else if (expression_type == "Expression_break")
         {

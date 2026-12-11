@@ -13,6 +13,7 @@ import iris.compiler.common;
 import iris.compiler.presets;
 import iris.compiler.target;
 import iris.core;
+import iris.core.declarations;
 
 namespace iris::compiler
 {
@@ -641,6 +642,16 @@ namespace iris::compiler
 
         std::optional<Installer_info> installer = parse_installer(json, name, environment_variables);
 
+        Memory_safety_level memory_safety = Memory_safety_level::Checked;
+        if (json.contains("memory_safety"))
+        {
+            std::string const value = json.at("memory_safety").get<std::string>();
+            std::optional<Memory_safety_level> const level = iris::parse_memory_safety_level(value);
+            if (!level.has_value())
+                throw std::runtime_error(std::format("Artifact '{}': invalid 'memory_safety' value '{}'. Expected 'checked', 'warn' or 'unchecked'.", name, value));
+            memory_safety = level.value();
+        }
+
         std::filesystem::path const root_directory = artifact_file_path.parent_path();
         for (Copy_entry& entry : copy_entries)
         {
@@ -660,6 +671,7 @@ namespace iris::compiler
             .info = std::move(info),
             .copy_entries = std::move(copy_entries),
             .installer = std::move(installer),
+            .memory_safety = memory_safety,
         };
     }
 
@@ -887,6 +899,9 @@ namespace iris::compiler
 
             json["installer"] = std::move(installer_json);
         }
+
+        if (artifact.memory_safety != Memory_safety_level::Checked)
+            json["memory_safety"] = std::string{iris::memory_safety_level_to_string(artifact.memory_safety)};
 
         std::string const json_string = json.dump(4);
         iris::common::write_to_file(artifact_file_path, json_string);
@@ -1346,6 +1361,40 @@ namespace iris::compiler
         }
 
         return std::pmr::vector<std::filesystem::path>{all_included_files.begin(), all_included_files.end(), output_allocator};
+    }
+
+    void fill_default_memory_safety_levels(
+        std::span<Artifact const> const artifacts,
+        std::span<iris::Module const> const core_modules,
+        Declaration_database& declaration_database,
+        std::pmr::polymorphic_allocator<> const& temporaries_allocator
+    )
+    {
+        // Lower enum values are stricter: Checked < Warn < Unchecked.
+        std::pmr::unordered_map<std::pmr::string, Memory_safety_level> source_file_levels{temporaries_allocator};
+
+        for (Artifact const& artifact : artifacts)
+        {
+            std::pmr::vector<std::filesystem::path> const source_files = get_artifact_iris_source_files(artifact, temporaries_allocator, temporaries_allocator);
+            for (std::filesystem::path const& source_file : source_files)
+            {
+                std::pmr::string key{source_file.lexically_normal().generic_string(), temporaries_allocator};
+                auto const [location, inserted] = source_file_levels.try_emplace(std::move(key), artifact.memory_safety);
+                if (!inserted && artifact.memory_safety < location->second)
+                    location->second = artifact.memory_safety;
+            }
+        }
+
+        for (iris::Module const& core_module : core_modules)
+        {
+            if (!core_module.source_file_path.has_value())
+                continue;
+
+            std::pmr::string const key{core_module.source_file_path->lexically_normal().generic_string(), temporaries_allocator};
+            auto const location = source_file_levels.find(key);
+            if (location != source_file_levels.end())
+                declaration_database.default_memory_safety_levels[std::pmr::string{core_module.name}] = location->second;
+        }
     }
 
     std::optional<std::size_t> find_artifact_index_that_includes_source_file(
