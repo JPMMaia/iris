@@ -91,6 +91,28 @@ namespace iris::json
     }
 
     EXPORT template <>
+    JSON to_json(Memory_safety_level const& value)
+    {
+        switch (value)
+        {
+            case Memory_safety_level::Checked: return "Checked";
+            case Memory_safety_level::Warn: return "Warn";
+            case Memory_safety_level::Unchecked: return "Unchecked";
+        default: return "Checked";
+        }
+    }
+
+    EXPORT template <>
+    void from_json(JSON const& data, Memory_safety_level& output)
+    {
+        std::string const& value = data.get<std::string>();
+        if (value == "Checked") { output = Memory_safety_level::Checked; return; }
+        if (value == "Warn") { output = Memory_safety_level::Warn; return; }
+        if (value == "Unchecked") { output = Memory_safety_level::Unchecked; return; }
+        output = Memory_safety_level::Checked;
+    }
+
+    EXPORT template <>
     JSON to_json(Linkage const& value)
     {
         switch (value)
@@ -1109,6 +1131,7 @@ namespace iris::json
     {
         JSON data;
         data["statements"] = to_json(value.statements);
+        data["is_unsafe"] = to_json(value.is_unsafe);
         return data;
     }
 
@@ -1116,6 +1139,7 @@ namespace iris::json
     void from_json(JSON const& data, Block_expression& value)
     {
         if (data.contains("statements")) from_json(data.at("statements"), value.statements);
+        from_json(data.at("is_unsafe"), value.is_unsafe);
     }
 
     EXPORT template <>
@@ -1972,6 +1996,8 @@ namespace iris::json
         data["definitions"] = to_json(value.definitions);
         if (value.comment.has_value()) data["comment"] = to_json(value.comment);
         if (value.source_file_path.has_value()) data["source_file_path"] = to_json(value.source_file_path);
+        if (value.memory_safety.has_value()) data["memory_safety"] = to_json(value.memory_safety);
+        if (value.memory_safety_source_range.has_value()) data["memory_safety_source_range"] = to_json(value.memory_safety_source_range);
         return data;
     }
 
@@ -1988,6 +2014,8 @@ namespace iris::json
         from_json(data.at("definitions"), value.definitions);
         if (data.contains("comment")) from_json(data.at("comment"), value.comment);
         if (data.contains("source_file_path")) from_json(data.at("source_file_path"), value.source_file_path);
+        if (data.contains("memory_safety")) from_json(data.at("memory_safety"), value.memory_safety);
+        if (data.contains("memory_safety_source_range")) from_json(data.at("memory_safety_source_range"), value.memory_safety_source_range);
     }
 
 }

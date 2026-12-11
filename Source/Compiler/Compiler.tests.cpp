@@ -176,6 +176,7 @@ namespace iris
     iris::compiler::Contract_options contract_options = iris::compiler::Contract_options::Log_error_and_abort;
     bool enable_bounds_checks = false;
     bool enable_decimal_overflow_checks = false;
+    bool enable_optional_checks = true;
     bool is_test_mode = false;
     // Compiles with the O2 pipeline that optimized builds use (create_llvm_module runs it).
     bool is_optimized = false;
@@ -231,6 +232,7 @@ namespace iris
       .contract_options = test_options.contract_options,
       .enable_bounds_checks = test_options.enable_bounds_checks,
       .enable_decimal_overflow_checks = test_options.enable_decimal_overflow_checks,
+      .enable_optional_checks = test_options.enable_optional_checks,
       .is_test_mode = test_options.is_test_mode,
     };
 
@@ -1722,6 +1724,38 @@ attributes #1 = {{ nocallback nofree nounwind willreturn memory(argmem: readwrit
 )");
 
     test_create_llvm_module(input_file, module_name_to_file_path_map, expected_llvm_ir);
+  }
+
+  // The .value check on an empty Optional follows enable_optional_checks only: disabling function
+  // contracts must leave it alone.
+  TEST_CASE("Compile Optional value checks follow enable_optional_checks", "[LLVM_IR]")
+  {
+    auto const count_check_failures = [](std::string_view const llvm_ir) -> std::size_t
+    {
+      std::size_t count = 0;
+      std::string_view const label = "optional_value_check_fail:";
+      for (std::size_t position = llvm_ir.find(label); position != std::string_view::npos; position = llvm_ir.find(label, position + label.size()))
+        ++count;
+      return count;
+    };
+
+    for (iris::compiler::Contract_options const contract_options : { iris::compiler::Contract_options::Log_error_and_abort, iris::compiler::Contract_options::Disabled })
+    {
+      for (bool const enable_optional_checks : { false, true })
+      {
+        Test_options const test_options
+        {
+          .contract_options = contract_options,
+          .enable_optional_checks = enable_optional_checks,
+        };
+
+        std::string const llvm_ir = create_llvm_ir_body("optional_value_checks.iris", {}, test_options);
+
+        CAPTURE(contract_options == iris::compiler::Contract_options::Disabled, enable_optional_checks);
+        // One check in read_value (builtin Optional struct), one in read_pointer (null-as-empty pointer).
+        CHECK(count_check_failures(llvm_ir) == (enable_optional_checks ? 2u : 0u));
+      }
+    }
   }
 
   TEST_CASE("Compile Optional pointer assigned from null and from pointers", "[LLVM_IR]")

@@ -120,13 +120,6 @@ argparse::Argument& add_no_debug_argument(argparse::ArgumentParser& command)
         .flag();
 }
 
-argparse::Argument& add_no_bounds_checks_argument(argparse::ArgumentParser& command)
-{
-    return command.add_argument("--no-bounds-checks")
-        .help("Disable bounds checks")
-        .flag();
-}
-
 argparse::Argument& add_optimize_argument(argparse::ArgumentParser& command)
 {
     return command.add_argument("--optimize")
@@ -177,17 +170,6 @@ Target_cpu_arguments get_target_cpu_arguments(
     return output;
 }
 
-argparse::Argument& add_decimal_overflow_checks_arguments(argparse::ArgumentParser& command)
-{
-    command.add_argument("--decimal-overflow-checks")
-        .help("Enable decimal overflow checks (the default in debug builds)")
-        .flag();
-
-    return command.add_argument("--no-decimal-overflow-checks")
-        .help("Disable decimal overflow checks")
-        .flag();
-}
-
 std::optional<bool> get_decimal_overflow_checks(argparse::ArgumentParser const& command)
 {
     if (command.get<bool>("--no-decimal-overflow-checks"))
@@ -219,16 +201,47 @@ std::uint32_t get_jobs_argument(argparse::ArgumentParser const& subprogram)
     return subprogram.get<unsigned int>("--jobs");
 }
 
-argparse::Argument& add_function_contract_options_argument(argparse::ArgumentParser& command)
+void add_function_contract_options_argument(argparse::ArgumentParser& command)
 {
-    return command.add_argument("--function-contracts")
+    command.add_argument("--function-contracts")
         .help("Specify function contracts behaviour. Possible values are 'disabled', and 'log_error_and_abort'.")
         .default_value("log_error_and_abort");
 }
 
+// The switches for the checks the generated code makes at runtime. Each one can be turned off on
+// its own, and --no-runtime-checks turns them all off.
+void add_runtime_check_arguments(argparse::ArgumentParser& command)
+{
+    command.add_argument("--no-bounds-checks")
+        .help("Disable bounds checks")
+        .flag();
+
+    command.add_argument("--decimal-overflow-checks")
+        .help("Enable decimal overflow checks (the default in debug builds)")
+        .flag();
+
+    command.add_argument("--no-decimal-overflow-checks")
+        .help("Disable decimal overflow checks")
+        .flag();
+
+    add_function_contract_options_argument(command);
+
+    command.add_argument("--no-optional-checks")
+        .help("Disable the check that aborts when .value is read from an empty Optional")
+        .flag();
+
+    command.add_argument("--no-handle-checks")
+        .help("Disable the generation check on pool handle access")
+        .flag();
+
+    command.add_argument("--no-runtime-checks")
+        .help("Disable every runtime check: bounds, decimal overflow, function contracts, optional and handle checks. Overrides the other switches and the presets.")
+        .flag();
+}
+
 iris::compiler::Contract_options get_function_contract_options_argument(argparse::ArgumentParser const& subprogram)
 {
-    std::string_view const value = subprogram.get<std::string>("--function-contracts");
+    std::string const value = subprogram.get<std::string>("--function-contracts");
     if (value == "disabled")
         return iris::compiler::Contract_options::Disabled;
 
@@ -385,6 +398,43 @@ iris::compiler::Contract_options get_effective_function_contract_options_argumen
     return get_function_contract_options_argument(subprogram);
 }
 
+struct Runtime_check_arguments
+{
+    bool bounds_checks = true;
+    // Unset means the build's default: on in debug builds.
+    std::optional<bool> decimal_overflow_checks;
+    iris::compiler::Contract_options contract_options = iris::compiler::Contract_options::Log_error_and_abort;
+    bool optional_checks = true;
+    bool handle_checks = true;
+};
+
+Runtime_check_arguments get_runtime_check_arguments(
+    argparse::ArgumentParser const& subprogram,
+    std::optional<iris::compiler::Presets> const& presets
+)
+{
+    if (subprogram.get<bool>("--no-runtime-checks"))
+    {
+        return Runtime_check_arguments
+        {
+            .bounds_checks = false,
+            .decimal_overflow_checks = false,
+            .contract_options = iris::compiler::Contract_options::Disabled,
+            .optional_checks = false,
+            .handle_checks = false,
+        };
+    }
+
+    return Runtime_check_arguments
+    {
+        .bounds_checks = !subprogram.get<bool>("--no-bounds-checks"),
+        .decimal_overflow_checks = get_decimal_overflow_checks(subprogram),
+        .contract_options = get_effective_function_contract_options_argument(subprogram, presets),
+        .optional_checks = !subprogram.get<bool>("--no-optional-checks"),
+        .handle_checks = !subprogram.get<bool>("--no-handle-checks"),
+    };
+}
+
 bool get_effective_output_llvm_ir_argument(
     argparse::ArgumentParser const& subprogram,
     std::optional<iris::compiler::Presets> const& presets
@@ -430,10 +480,8 @@ void print_arguments(int const argc, char const* const* argv)
 iris::compiler::Compilation_options create_compilation_options(
     iris::compiler::Target const& target,
     bool const no_debug,
-    iris::compiler::Contract_options const contract_options,
-    bool const no_bounds_checks,
     bool const optimize,
-    std::optional<bool> const decimal_overflow_checks,
+    Runtime_check_arguments const& runtime_checks,
     Target_cpu_arguments const& target_cpu_arguments
 )
 {
@@ -447,9 +495,11 @@ iris::compiler::Compilation_options create_compilation_options(
         .is_optimized = optimize,
         .debug = !no_debug,
         .output_debug_code_view = output_debug_code_view,
-        .contract_options = contract_options,
-        .enable_bounds_checks = !no_bounds_checks,
-        .enable_decimal_overflow_checks = decimal_overflow_checks.value_or(!no_debug),
+        .contract_options = runtime_checks.contract_options,
+        .enable_bounds_checks = runtime_checks.bounds_checks,
+        .enable_decimal_overflow_checks = runtime_checks.decimal_overflow_checks.value_or(!no_debug),
+        .enable_optional_checks = runtime_checks.optional_checks,
+        .enable_handle_checks = runtime_checks.handle_checks,
     };
 
     return compilation_options;
@@ -745,14 +795,12 @@ static int run_subcommand(argparse::ArgumentParser& program, int const argc, cha
         std::pmr::vector<std::filesystem::path> const header_search_paths = get_effective_header_search_paths_argument(subprogram, presets);
         std::pmr::vector<std::filesystem::path> const repository_paths = get_effective_repository_paths_argument(subprogram, presets);
         bool const no_debug = subprogram.get<bool>("--no-debug");
-        bool const no_bounds_checks = subprogram.get<bool>("--no-bounds-checks");
         bool const optimize = subprogram.get<bool>("--optimize");
         Target_cpu_arguments const target_cpu_arguments = get_target_cpu_arguments(subprogram, presets);
-        iris::compiler::Contract_options const contract_options = get_effective_function_contract_options_argument(subprogram, presets);
+        Runtime_check_arguments const runtime_checks = get_runtime_check_arguments(subprogram, presets);
 
         iris::compiler::Target const target = iris::compiler::get_default_target();
-        std::optional<bool> const decimal_overflow_checks = get_decimal_overflow_checks(subprogram);
-        iris::compiler::Compilation_options const compilation_options = create_compilation_options(target, no_debug, contract_options, no_bounds_checks, optimize, decimal_overflow_checks, target_cpu_arguments);
+        iris::compiler::Compilation_options const compilation_options = create_compilation_options(target, no_debug, optimize, runtime_checks, target_cpu_arguments);
 
         iris::compiler::Builder_options const builder_options =
         {
@@ -787,14 +835,12 @@ static int run_subcommand(argparse::ArgumentParser& program, int const argc, cha
         std::pmr::vector<std::filesystem::path> const header_search_paths = get_effective_header_search_paths_argument(subprogram, presets);
         std::pmr::vector<std::filesystem::path> const repository_paths = get_effective_repository_paths_argument(subprogram, presets);
         bool const debug = subprogram.get<bool>("--debug");
-        bool const no_bounds_checks = subprogram.get<bool>("--no-bounds-checks");
         bool const optimize = subprogram.get<bool>("--optimize");
         Target_cpu_arguments const target_cpu_arguments = get_target_cpu_arguments(subprogram, presets);
-        iris::compiler::Contract_options const contract_options = get_effective_function_contract_options_argument(subprogram, presets);
+        Runtime_check_arguments const runtime_checks = get_runtime_check_arguments(subprogram, presets);
 
         iris::compiler::Target const target = iris::compiler::get_default_target();
-        std::optional<bool> const decimal_overflow_checks = get_decimal_overflow_checks(subprogram);
-        iris::compiler::Compilation_options const compilation_options = create_compilation_options(target, !debug, contract_options, no_bounds_checks, optimize, decimal_overflow_checks, target_cpu_arguments);
+        iris::compiler::Compilation_options const compilation_options = create_compilation_options(target, !debug, optimize, runtime_checks, target_cpu_arguments);
 
         iris::compiler::Builder_options const builder_options =
         {
@@ -846,14 +892,12 @@ static int run_subcommand(argparse::ArgumentParser& program, int const argc, cha
         std::pmr::vector<std::filesystem::path> const header_search_paths = get_effective_header_search_paths_argument(subprogram, presets);
         std::pmr::vector<std::filesystem::path> repository_paths = get_effective_repository_paths_argument(subprogram, presets);
         bool const no_debug = subprogram.get<bool>("--no-debug");
-        bool const no_bounds_checks = subprogram.get<bool>("--no-bounds-checks");
         bool const optimize = subprogram.get<bool>("--optimize");
         Target_cpu_arguments const target_cpu_arguments = get_target_cpu_arguments(subprogram, presets);
-        iris::compiler::Contract_options const contract_options = get_effective_function_contract_options_argument(subprogram, presets);
+        Runtime_check_arguments const runtime_checks = get_runtime_check_arguments(subprogram, presets);
 
         iris::compiler::Target const target = iris::compiler::get_default_target();
-        std::optional<bool> const decimal_overflow_checks = get_decimal_overflow_checks(subprogram);
-        iris::compiler::Compilation_options const compilation_options = create_compilation_options(target, no_debug, contract_options, no_bounds_checks, optimize, decimal_overflow_checks, target_cpu_arguments);
+        iris::compiler::Compilation_options const compilation_options = create_compilation_options(target, no_debug, optimize, runtime_checks, target_cpu_arguments);
 
         iris::compiler::Builder_options const builder_options =
         {
@@ -889,14 +933,12 @@ static int run_subcommand(argparse::ArgumentParser& program, int const argc, cha
         std::pmr::vector<std::filesystem::path> const header_search_paths = get_effective_header_search_paths_argument(subprogram, presets);
         std::pmr::vector<std::filesystem::path> repository_paths = get_effective_repository_paths_argument(subprogram, presets);
         bool const no_debug = subprogram.get<bool>("--no-debug");
-        bool const no_bounds_checks = subprogram.get<bool>("--no-bounds-checks");
         bool const optimize = subprogram.get<bool>("--optimize");
         Target_cpu_arguments const target_cpu_arguments = get_target_cpu_arguments(subprogram, presets);
-        iris::compiler::Contract_options const contract_options = get_effective_function_contract_options_argument(subprogram, presets);
+        Runtime_check_arguments const runtime_checks = get_runtime_check_arguments(subprogram, presets);
 
         iris::compiler::Target const target = iris::compiler::get_default_target();
-        std::optional<bool> const decimal_overflow_checks = get_decimal_overflow_checks(subprogram);
-        iris::compiler::Compilation_options const compilation_options = create_compilation_options(target, no_debug, contract_options, no_bounds_checks, optimize, decimal_overflow_checks, target_cpu_arguments);
+        iris::compiler::Compilation_options const compilation_options = create_compilation_options(target, no_debug, optimize, runtime_checks, target_cpu_arguments);
 
         iris::compiler::Builder_options const builder_options =
         {
@@ -1027,7 +1069,7 @@ static int run_subcommand(argparse::ArgumentParser& program, int const argc, cha
         std::pmr::vector<std::filesystem::path> const repository_paths = get_effective_repository_paths_argument(subprogram, presets);
 
         iris::compiler::Target const target = iris::compiler::get_default_target();
-        iris::compiler::Compilation_options const compilation_options = create_compilation_options(target, false, iris::compiler::Contract_options::Log_error_and_abort, false, false, std::nullopt, Target_cpu_arguments{});
+        iris::compiler::Compilation_options const compilation_options = create_compilation_options(target, false, false, Runtime_check_arguments{}, Target_cpu_arguments{});
 
         iris::compiler::Builder_options const builder_options =
         {
@@ -1131,12 +1173,10 @@ int main(int const argc, char const* const* argv)
     add_header_search_path_argument(build_command);
     add_repository_argument(build_command);
     add_no_debug_argument(build_command);
-    add_no_bounds_checks_argument(build_command);
+    add_runtime_check_arguments(build_command);
     add_optimize_argument(build_command);
     add_target_cpu_arguments(build_command);
-    add_decimal_overflow_checks_arguments(build_command);
     add_output_llvm_ir_argument(build_command);
-    add_function_contract_options_argument(build_command);
     add_jobs_argument(build_command);
     program.add_subparser(build_command);
     
@@ -1150,12 +1190,10 @@ int main(int const argc, char const* const* argv)
     add_header_search_path_argument(build_tests_command);
     add_repository_argument(build_tests_command);
     add_no_debug_argument(build_tests_command);
-    add_no_bounds_checks_argument(build_tests_command);
+    add_runtime_check_arguments(build_tests_command);
     add_optimize_argument(build_tests_command);
     add_target_cpu_arguments(build_tests_command);
-    add_decimal_overflow_checks_arguments(build_tests_command);
     add_output_llvm_ir_argument(build_tests_command);
-    add_function_contract_options_argument(build_tests_command);
     add_jobs_argument(build_tests_command);
     program.add_subparser(build_tests_command);
 
@@ -1169,12 +1207,10 @@ int main(int const argc, char const* const* argv)
     add_header_search_path_argument(test_command);
     add_repository_argument(test_command);
     add_no_debug_argument(test_command);
-    add_no_bounds_checks_argument(test_command);
+    add_runtime_check_arguments(test_command);
     add_optimize_argument(test_command);
     add_target_cpu_arguments(test_command);
-    add_decimal_overflow_checks_arguments(test_command);
     add_output_llvm_ir_argument(test_command);
-    add_function_contract_options_argument(test_command);
     add_jobs_argument(test_command);
     test_command.add_argument("--test-name")
         .help("Run only the test with this name (repeatable). Names are '<module>.<test>'.")
@@ -1210,11 +1246,9 @@ int main(int const argc, char const* const* argv)
     add_build_directory_argument(install_command);
     add_header_search_path_argument(install_command);
     add_repository_argument(install_command);
-    add_no_bounds_checks_argument(install_command);
+    add_runtime_check_arguments(install_command);
     add_optimize_argument(install_command);
     add_target_cpu_arguments(install_command);
-    add_decimal_overflow_checks_arguments(install_command);
-    add_function_contract_options_argument(install_command);
     add_jobs_argument(install_command);
     program.add_subparser(install_command);
 

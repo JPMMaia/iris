@@ -29,6 +29,26 @@ Supported commands that read presets are:
 - `iris download-dependencies`
 - `iris build-dependencies`
 
+### Runtime Checks
+
+The generated code checks some operations at runtime. A failing check prints the source position
+and what went wrong, then aborts. `iris build`, `iris build-tests`, `iris test` and `iris install`
+accept a switch for each check:
+
+| Switch | Turns off | Default |
+|---|---|---|
+| `--no-bounds-checks` | Slice, array, SoA, SIMD and string-view indexing | On |
+| `--no-decimal-overflow-checks` | Decimal arithmetic overflow (`--decimal-overflow-checks` turns it on) | On in debug builds |
+| `--function-contracts disabled` | Preconditions and postconditions | On |
+| `--no-optional-checks` | Reading `.value` of an empty `Optional` | On |
+| `--no-handle-checks` | Generation check on pool handle access (reserved: no check uses it yet) | On |
+| `--no-runtime-checks` | All of the above. Overrides the other switches and `iris_presets.json` | — |
+
+`--function-contracts disabled` doesn't affect the `Optional` check: use `--no-optional-checks`.
+
+Changing a switch rebuilds the generated code, but not the parsed modules. The compile-time
+memory safety rules (`checked`, `warn` and `unchecked` modules) don't depend on these switches.
+
 ---
 
 ## `iris_presets.json` — Local Defaults

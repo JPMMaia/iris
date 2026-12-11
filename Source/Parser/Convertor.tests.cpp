@@ -769,4 +769,10 @@ namespace iris::parser
         test_convertor(input_file);
     }
 
+    TEST_CASE("Converts memory_safety.iris", "[Convertor][Memory_safety]")
+    {
+        std::string_view const input_file = "memory_safety.iris";
+        test_convertor(input_file);
+    }
+
 }

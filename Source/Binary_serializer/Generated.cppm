@@ -759,12 +759,14 @@ namespace iris::binary_serializer
     void serialize(Serializer& serializer, Block_expression const& value)
     {
         serialize(serializer, value.statements);
+        serialize(serializer, value.is_unsafe);
     }
 
     template <>
     void deserialize(Deserializer& deserializer, Block_expression& value)
     {
         deserialize(deserializer, value.statements);
+        deserialize(deserializer, value.is_unsafe);
     }
 
     template <>
@@ -1522,6 +1524,8 @@ namespace iris::binary_serializer
         serialize(serializer, value.definitions);
         serialize(serializer, value.comment);
         serialize(serializer, value.source_file_path);
+        serialize(serializer, value.memory_safety);
+        serialize(serializer, value.memory_safety_source_range);
     }
 
     template <>
@@ -1537,6 +1541,8 @@ namespace iris::binary_serializer
         deserialize(deserializer, value.definitions);
         deserialize(deserializer, value.comment);
         deserialize(deserializer, value.source_file_path);
+        deserialize(deserializer, value.memory_safety);
+        deserialize(deserializer, value.memory_safety_source_range);
     }
 
 }

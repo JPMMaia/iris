@@ -407,6 +407,50 @@ namespace iris::compiler
         };
     }
 
+    Memory_safety_level get_effective_memory_safety_level(
+        iris::Module const& core_module,
+        Scope const& scope,
+        Declaration_database const& declaration_database
+    )
+    {
+        if (scope.is_unsafe)
+            return Memory_safety_level::Unchecked;
+
+        if (core_module.memory_safety.has_value())
+        {
+            std::optional<Memory_safety_level> const level = iris::parse_memory_safety_level(core_module.memory_safety.value());
+            if (level.has_value())
+                return level.value();
+        }
+
+        auto const location = declaration_database.default_memory_safety_levels.find(core_module.name);
+        if (location != declaration_database.default_memory_safety_levels.end())
+            return location->second;
+
+        return Memory_safety_level::Checked;
+    }
+
+    std::optional<iris::compiler::Diagnostic> create_memory_safety_diagnostic(
+        iris::Module const& core_module,
+        Scope const& scope,
+        Declaration_database const& declaration_database,
+        std::optional<iris::Source_range> const& source_range,
+        std::string_view const message
+    )
+    {
+        switch (get_effective_memory_safety_level(core_module, scope, declaration_database))
+        {
+            case Memory_safety_level::Checked:
+                return create_error_diagnostic(core_module.source_file_path, source_range, message);
+            case Memory_safety_level::Warn:
+                return create_warning_diagnostic(core_module.source_file_path, source_range, message);
+            case Memory_safety_level::Unchecked:
+                return std::nullopt;
+        }
+
+        return std::nullopt;
+    }
+
     std::pmr::vector<iris::compiler::Diagnostic> validate_module(
         iris::Module const& core_module,
         Declaration_database const& declaration_database,
@@ -414,6 +458,21 @@ namespace iris::compiler
     )
     {
         // TODO validate module name
+
+        if (core_module.memory_safety.has_value() && !iris::parse_memory_safety_level(core_module.memory_safety.value()).has_value())
+        {
+            return
+            {
+                create_error_diagnostic(
+                    core_module.source_file_path,
+                    core_module.memory_safety_source_range,
+                    std::format(
+                        "Invalid memory safety level '{}'. Expected 'checked', 'warn' or 'unchecked'.",
+                        core_module.memory_safety.value()
+                    )
+                )
+            };
+        }
 
         {
             std::pmr::vector<iris::compiler::Diagnostic> const diagnostics = validate_imports(
@@ -3172,6 +3231,21 @@ namespace iris::compiler
         std::optional<iris::Source_range> const& source_range
     )
     {
+        if (expression.is_unsafe && !parameters.scope.is_unsafe)
+        {
+            Scope unsafe_scope = parameters.scope;
+            unsafe_scope.is_unsafe = true;
+
+            return validate_statements(
+                parameters.core_module,
+                parameters.function_declaration,
+                unsafe_scope,
+                expression.statements,
+                parameters.declaration_database,
+                parameters.temporaries_allocator
+            );
+        }
+
         return validate_statements(
             parameters.core_module,
             parameters.function_declaration,

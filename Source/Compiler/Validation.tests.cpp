@@ -17,6 +17,7 @@ import iris.common.filesystem_common;
 import iris.compiler;
 import iris.compiler.analysis;
 import iris.compiler.diagnostic;
+import iris.compiler.validation;
 import iris.core;
 import iris.core.declarations;
 import iris.core.types;
@@ -11757,5 +11758,181 @@ function f(a: Simd::<Float32>, b: Simd::<Uint32>) -> ()
         };
 
         test_validate_module(input, {}, expected_diagnostics);
+    }
+
+    TEST_CASE("Validates the memory safety level of a module", "[Validation][Memory_safety]")
+    {
+        std::string_view const input = R"(@memory_safety("bogus")
+module Test;
+)";
+
+        std::pmr::vector<iris::compiler::Diagnostic> const expected_diagnostics =
+        {
+            iris::compiler::Diagnostic
+            {
+                .range = create_source_range(1, 1, 1, 24),
+                .source = Diagnostic_source::Compiler,
+                .severity = Diagnostic_severity::Error,
+                .message = "Invalid memory safety level 'bogus'. Expected 'checked', 'warn' or 'unchecked'.",
+                .related_information = {},
+            }
+        };
+
+        test_validate_module(input, {}, expected_diagnostics);
+    }
+
+    TEST_CASE("Accepts valid memory safety levels and unsafe blocks", "[Validation][Memory_safety]")
+    {
+        for (std::string_view const level : { "checked", "warn", "unchecked" })
+        {
+            std::string const input = std::format(R"(@memory_safety("{}")
+module Test;
+
+function f() -> (result: Int32)
+{{
+    var a = 1;
+    unsafe
+    {{
+        var b = a;
+        unsafe
+        {{
+            var c = b;
+        }}
+    }}
+    return a;
+}}
+)", level);
+
+            test_validate_module(input, {}, {});
+        }
+    }
+
+    TEST_CASE("Gets the effective memory safety level", "[Validation][Memory_safety]")
+    {
+        iris::Module core_module = {};
+        core_module.name = "Test";
+
+        Declaration_database declaration_database = create_declaration_database();
+        Scope scope = {};
+
+        CHECK(get_effective_memory_safety_level(core_module, scope, declaration_database) == Memory_safety_level::Checked);
+
+        declaration_database.default_memory_safety_levels[std::pmr::string{"Test"}] = Memory_safety_level::Warn;
+        CHECK(get_effective_memory_safety_level(core_module, scope, declaration_database) == Memory_safety_level::Warn);
+
+        core_module.memory_safety = std::pmr::string{"checked"};
+        CHECK(get_effective_memory_safety_level(core_module, scope, declaration_database) == Memory_safety_level::Checked);
+
+        core_module.memory_safety = std::pmr::string{"unchecked"};
+        CHECK(get_effective_memory_safety_level(core_module, scope, declaration_database) == Memory_safety_level::Unchecked);
+
+        core_module.memory_safety = std::pmr::string{"checked"};
+        scope.is_unsafe = true;
+        CHECK(get_effective_memory_safety_level(core_module, scope, declaration_database) == Memory_safety_level::Unchecked);
+    }
+
+    TEST_CASE("Reports memory safety violations according to the effective level", "[Validation][Memory_safety]")
+    {
+        iris::Module core_module = {};
+        core_module.name = "Test";
+
+        Declaration_database const declaration_database = create_declaration_database();
+        Scope scope = {};
+        iris::Source_range const range = create_source_range(3, 5, 3, 10);
+
+        {
+            core_module.memory_safety = std::pmr::string{"checked"};
+            std::optional<Diagnostic> const diagnostic = create_memory_safety_diagnostic(core_module, scope, declaration_database, range, "Violation.");
+            REQUIRE(diagnostic.has_value());
+            CHECK(diagnostic->severity == Diagnostic_severity::Error);
+            CHECK(diagnostic->range == range);
+            CHECK(diagnostic->message == "Violation.");
+        }
+
+        {
+            core_module.memory_safety = std::pmr::string{"warn"};
+            std::optional<Diagnostic> const diagnostic = create_memory_safety_diagnostic(core_module, scope, declaration_database, range, "Violation.");
+            REQUIRE(diagnostic.has_value());
+            CHECK(diagnostic->severity == Diagnostic_severity::Warning);
+        }
+
+        {
+            core_module.memory_safety = std::pmr::string{"unchecked"};
+            CHECK(!create_memory_safety_diagnostic(core_module, scope, declaration_database, range, "Violation.").has_value());
+        }
+
+        {
+            core_module.memory_safety = std::pmr::string{"checked"};
+            scope.is_unsafe = true;
+            CHECK(!create_memory_safety_diagnostic(core_module, scope, declaration_database, range, "Violation.").has_value());
+        }
+    }
+
+    TEST_CASE("Unsafe blocks apply to nested blocks and lambdas", "[Validation][Memory_safety]")
+    {
+        std::string_view const input = R"(module Test;
+
+lambda Action() -> ();
+
+function f() -> ()
+{
+    var outside = 1;
+    unsafe
+    {
+        var inside = 2;
+        {
+            var nested = 3;
+        }
+        var action: Action = lambda() => {
+            var in_lambda = 4;
+        };
+    }
+    var after = 5;
+}
+)";
+
+        std::optional<iris::Module> core_module = iris::parser::parse_and_convert_to_module(input, std::nullopt, {}, {});
+        REQUIRE(core_module.has_value());
+
+        Declaration_database declaration_database = create_declaration_database();
+        add_declarations(declaration_database, core_module.value());
+
+        iris::Function_definition const& definition = core_module->definitions.function_definitions[0];
+        iris::Function_declaration const& declaration = core_module->export_declarations.function_declarations.empty()
+            ? core_module->internal_declarations.function_declarations[0]
+            : core_module->export_declarations.function_declarations[0];
+
+        std::pmr::unordered_map<std::pmr::string, Memory_safety_level> levels;
+
+        Scope scope = {};
+        visit_statements_using_scope_including_lambda_bodies(
+            core_module->name,
+            &declaration,
+            scope,
+            definition.statements,
+            declaration_database,
+            [&](iris::Statement const& statement, Scope const& statement_scope) -> void
+            {
+                if (statement.expressions.empty())
+                    return;
+
+                iris::Expression const& expression = statement.expressions[0];
+                std::optional<std::string_view> name;
+                if (std::holds_alternative<iris::Variable_declaration_expression>(expression.data))
+                    name = std::get<iris::Variable_declaration_expression>(expression.data).name;
+                else if (std::holds_alternative<iris::Variable_declaration_with_type_expression>(expression.data))
+                    name = std::get<iris::Variable_declaration_with_type_expression>(expression.data).name;
+
+                if (name.has_value())
+                    levels[std::pmr::string{name.value()}] = get_effective_memory_safety_level(core_module.value(), statement_scope, declaration_database);
+            }
+        );
+
+        CHECK(levels.at("outside") == Memory_safety_level::Checked);
+        CHECK(levels.at("inside") == Memory_safety_level::Unchecked);
+        CHECK(levels.at("nested") == Memory_safety_level::Unchecked);
+        CHECK(levels.at("action") == Memory_safety_level::Unchecked);
+        CHECK(levels.at("in_lambda") == Memory_safety_level::Unchecked);
+        CHECK(levels.at("after") == Memory_safety_level::Checked);
     }
 }

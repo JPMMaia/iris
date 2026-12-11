@@ -9,6 +9,25 @@ import iris.core.declarations;
 
 namespace iris::compiler
 {
+    // The memory safety level that applies at a point in code: 'unchecked' inside an 'unsafe'
+    // block, otherwise the module's @memory_safety attribute, otherwise its artifact's default,
+    // otherwise 'checked'.
+    export Memory_safety_level get_effective_memory_safety_level(
+        iris::Module const& core_module,
+        Scope const& scope,
+        Declaration_database const& declaration_database
+    );
+
+    // Reports a memory safety rule violation: an error when the effective level is 'checked', a
+    // warning when it is 'warn', and nothing when it is 'unchecked'.
+    export std::optional<iris::compiler::Diagnostic> create_memory_safety_diagnostic(
+        iris::Module const& core_module,
+        Scope const& scope,
+        Declaration_database const& declaration_database,
+        std::optional<iris::Source_range> const& source_range,
+        std::string_view message
+    );
+
     export std::pmr::vector<iris::compiler::Diagnostic> validate_module(
         iris::Module const& core_module,
         Declaration_database const& declaration_database,

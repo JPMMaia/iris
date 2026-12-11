@@ -20,7 +20,7 @@ module.exports = grammar({
 
   rules: {
     Module: $ => seq($.Module_declaration, repeat($.Import), repeat($.Declaration)),
-    Module_declaration: $ => seq("module", $.Module_name, ";"),
+    Module_declaration: $ => seq(repeat($.Declaration_attribute), "module", $.Module_name, ";"),
     Module_name: $ => $.Identifier_with_dots,
     Import: $ => seq("import", $.Import_name, "as", $.Import_alias, ";"),
     Import_name: $ => $.Identifier_with_dots,
@@ -130,6 +130,7 @@ module.exports = grammar({
       seq($.Expression_assert, ";"),
       seq($.Expression_assignment, ";"),
       $.Expression_block,
+      $.Expression_unsafe_block,
       seq($.Expression_break, ";"),
       seq($.Expression_call, ";"),
       $.Expression_compile_time,
@@ -200,6 +201,7 @@ module.exports = grammar({
       prec.left(10, seq($.Generic_expression, "%", $.Generic_expression)),
     ),
     Expression_block: $ => seq("{", repeat($.Statement), "}"),
+    Expression_unsafe_block: $ => seq("unsafe", $.Expression_block),
     Expression_break: $ => seq("break", optional($.Expression_break_loop_count)),
     Expression_break_loop_count: $ => $.Number,
     Expression_call: $ => prec.left(13, seq($.Generic_expression, $.Expression_call_arguments)),

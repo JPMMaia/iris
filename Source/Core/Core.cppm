@@ -413,6 +413,17 @@ namespace iris
         friend bool operator==(Function_condition const& lhs, Function_condition const& rhs);
     };
 
+    export enum class Memory_safety_level
+    {
+        Checked,
+        Warn,
+        Unchecked
+    };
+
+    export std::optional<Memory_safety_level> parse_memory_safety_level(std::string_view value);
+
+    export std::string_view memory_safety_level_to_string(Memory_safety_level value);
+
     export enum class Linkage
     {
         External,
@@ -569,6 +580,7 @@ namespace iris
     export struct Block_expression
     {
         std::pmr::vector<Statement> statements;
+        bool is_unsafe = false;
 
         friend bool operator==(Block_expression const&, Block_expression const&) = default;
     };
@@ -1103,6 +1115,8 @@ namespace iris
         Module_definitions definitions;
         std::optional<std::pmr::string> comment;
         std::optional<std::filesystem::path> source_file_path;
+        std::optional<std::pmr::string> memory_safety;
+        std::optional<Source_range> memory_safety_source_range;
 
         friend bool operator==(Module const&, Module const&) = default;
     };

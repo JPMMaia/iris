@@ -862,6 +862,13 @@ namespace iris
         Format_options const& options
     )
     {
+        if (expression.is_unsafe)
+        {
+            add_text(buffer, "unsafe");
+            add_new_line(buffer);
+            add_indentation(buffer, outside_indentation);
+        }
+
         add_format_expression_block(buffer, expression.statements, outside_indentation, options);
     }
 
@@ -2821,6 +2828,14 @@ namespace iris
         if (core_module.comment.has_value())
         {
             add_comment(buffer, core_module.comment.value(), 0);
+            add_new_line(buffer);
+        }
+
+        if (core_module.memory_safety.has_value())
+        {
+            add_text(buffer, "@memory_safety(\"");
+            add_text(buffer, core_module.memory_safety.value());
+            add_text(buffer, "\")");
             add_new_line(buffer);
         }
 

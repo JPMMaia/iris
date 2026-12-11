@@ -257,6 +257,35 @@ namespace iris::binary_serializer
         CHECK(input == output.value());
     }
 
+    TEST_CASE("Test binary serialization of memory safety data")
+    {
+        std::pmr::polymorphic_allocator<> output_allocator;
+        std::pmr::polymorphic_allocator<> temporaries_allocator;
+
+        iris::Module input = create_core_module();
+        input.memory_safety = "unchecked";
+        input.memory_safety_source_range = iris::create_source_range(1, 1, 1, 28);
+
+        iris::Statement unsafe_statement;
+        unsafe_statement.expressions.push_back(iris::Expression{ .data = iris::Block_expression{ .statements = {}, .is_unsafe = true } });
+        input.definitions.function_definitions[0].statements.push_back(std::move(unsafe_statement));
+
+        std::optional<std::pmr::vector<std::byte>> const data = serialize_module(
+            input,
+            output_allocator,
+            temporaries_allocator
+        );
+        REQUIRE(data.has_value());
+
+        std::optional<iris::Module> const output = deserialize_module(
+            data.value()
+        );
+        REQUIRE(output.has_value());
+
+        CHECK(input == output.value());
+        CHECK(output->memory_safety == std::optional<std::pmr::string>{"unchecked"});
+    }
+
     TEST_CASE("Test binary serialization of instanced declarations")
     {
         std::pmr::polymorphic_allocator<> output_allocator;

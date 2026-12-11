@@ -212,6 +212,8 @@ namespace iris::compiler
         add_key_token(codegen_key_builder, contract_options_to_string(compilation_options.contract_options));
         add_key_token(codegen_key_builder, compilation_options.enable_bounds_checks);
         add_key_token(codegen_key_builder, compilation_options.enable_decimal_overflow_checks);
+        add_key_token(codegen_key_builder, compilation_options.enable_optional_checks);
+        add_key_token(codegen_key_builder, compilation_options.enable_handle_checks);
         add_key_token(codegen_key_builder, compilation_options.is_test_mode);
 
         std::uint64_t const codegen_identity = finish_cache_key(codegen_key_builder);
@@ -266,6 +268,8 @@ namespace iris::compiler
                 {"contract_options", contract_options_to_string(compilation_options.contract_options)},
                 {"enable_bounds_checks", compilation_options.enable_bounds_checks},
                 {"enable_decimal_overflow_checks", compilation_options.enable_decimal_overflow_checks},
+                {"enable_optional_checks", compilation_options.enable_optional_checks},
+                {"enable_handle_checks", compilation_options.enable_handle_checks},
                 {"is_test_mode", compilation_options.is_test_mode},
             };
 
@@ -1508,6 +1512,7 @@ namespace iris::compiler
         create_directory_if_it_does_not_exist(builder.build_directory_path / "artifacts");
 
         Declaration_database declaration_database = create_declaration_database();
+        fill_default_memory_safety_levels(artifacts, core_modules, declaration_database, temporaries_allocator);
 
         C_header_groups const c_header_groups = get_c_headers(artifacts, builder.header_search_paths, temporaries_allocator, temporaries_allocator);
         std::pmr::unordered_map<std::pmr::string, std::filesystem::path> const output_header_paths = create_output_header_paths(builder, artifacts, core_modules, temporaries_allocator, temporaries_allocator);

@@ -29,6 +29,13 @@
       "type": "SEQ",
       "members": [
         {
+          "type": "REPEAT",
+          "content": {
+            "type": "SYMBOL",
+            "name": "Declaration_attribute"
+          }
+        },
+        {
           "type": "STRING",
           "value": "module"
         },
@@ -1753,6 +1760,10 @@
           "name": "Expression_block"
         },
         {
+          "type": "SYMBOL",
+          "name": "Expression_unsafe_block"
+        },
+        {
           "type": "SEQ",
           "members": [
             {
@@ -2549,6 +2560,19 @@
         {
           "type": "STRING",
           "value": "}"
+        }
+      ]
+    },
+    "Expression_unsafe_block": {
+      "type": "SEQ",
+      "members": [
+        {
+          "type": "STRING",
+          "value": "unsafe"
+        },
+        {
+          "type": "SYMBOL",
+          "name": "Expression_block"
         }
       ]
     },
