@@ -707,6 +707,18 @@ namespace iris::c
         {
             return std::nullopt;
         }
+        case CXType_NullPtr:
+        {
+            // C23 nullptr_t (declared by clang's stddef.h) has the same representation as void*.
+            return iris::Type_reference
+            {
+                .data = iris::Pointer_type
+                {
+                    .element_type = {},
+                    .is_mutable = true
+                }
+            };
+        }
         case CXType_Elaborated:
         {
             CXType const named_type = clang_Type_getNamedType(type);

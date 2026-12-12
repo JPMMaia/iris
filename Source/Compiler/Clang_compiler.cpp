@@ -23,6 +23,27 @@ namespace iris::compiler
         if (!std::filesystem::exists(absolute_path))
             iris::common::print_message_and_exit(std::format("Could not find clang in '{}'", absolute_path.generic_string()));
 
+        if (use_clang_cl)
+        {
+            // Without its resource directory, clang-cl falls back to MSVC's intrinsic headers, which only
+            // declare the SSE intrinsics, so any C++ source that uses them (for example through wmemcmp
+            // in <wchar.h>) fails to link with undefined _mm_* symbols.
+            std::filesystem::path const resource_parent_directory = absolute_path.parent_path() / "lib" / "clang";
+            bool found_resource_directory = false;
+            std::error_code error_code;
+            for (std::filesystem::directory_entry const& entry : std::filesystem::directory_iterator{resource_parent_directory, error_code})
+            {
+                if (std::filesystem::exists(entry.path() / "include" / "emmintrin.h"))
+                {
+                    found_resource_directory = true;
+                    break;
+                }
+            }
+
+            if (!found_resource_directory)
+                iris::common::print_message_and_exit(std::format("Could not find the clang resource directory: '{}' must contain '<version>/include/emmintrin.h'", resource_parent_directory.generic_string()));
+        }
+
         return absolute_path;
     }
 
@@ -45,7 +66,10 @@ namespace iris::compiler
         {
             if (use_clang_cl)
             {
-                arguments.push_back("/clang:-isystem" + std::pmr::string{value});
+                // /imsvc adds the directory as if it were part of %INCLUDE%, that is after clang's resource
+                // directory. -isystem would put it before, so MSVC's intrinsic headers (emmintrin.h, ...), which
+                // only declare the SSE intrinsics, would hide clang's, which define them.
+                arguments.push_back("/imsvc" + std::pmr::string{value});
             }
             else
             {
