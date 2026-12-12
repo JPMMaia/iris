@@ -50,7 +50,7 @@ export default function (pi: ExtensionAPI) {
   // Also allow manual re-check via /vs-env command
   pi.registerCommand("vs-env", {
     description: "Re-check Visual Studio Dev Environment status",
-    execute: async (_args, ctx) => {
+    handler: async (_args, ctx) => {
       checkVsDevEnv(ctx);
       ctx.ui.notify("VS Dev Env status refreshed", "info");
     },
