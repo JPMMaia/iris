@@ -1148,6 +1148,44 @@ static int run_subcommand(argparse::ArgumentParser& program, int const argc, cha
             iris::compiler::build_dependencies(project);
         }
     }
+    else if (program.is_subcommand_used("check"))
+    {
+        print_arguments(argc, argv);
+
+        argparse::ArgumentParser const& subprogram = program.at<argparse::ArgumentParser>("check");
+        std::optional<iris::compiler::Presets> const presets = get_local_presets();
+        iris::compiler::Environment_variables const environment_variables = get_effective_environment_variables(presets);
+
+        std::filesystem::path const build_directory_path = get_effective_build_directory_argument(subprogram, presets);
+        std::pmr::vector<std::filesystem::path> const header_search_paths = get_effective_header_search_paths_argument(subprogram, presets);
+        std::pmr::vector<std::filesystem::path> const repository_paths = get_effective_repository_paths_argument(subprogram, presets);
+        std::optional<std::string> const module_name = subprogram.present<std::string>("module");
+
+        iris::compiler::Target const target = iris::compiler::get_default_target();
+        // Validation-only mode does not compile, so compilation options are irrelevant here.
+        iris::compiler::Compilation_options const compilation_options = create_compilation_options(target, true, false, Runtime_check_arguments{}, Target_cpu_arguments{});
+
+        iris::compiler::Builder_options const builder_options =
+        {
+            .output_llvm_ir = true,
+            .environment_variables = environment_variables,
+            .job_count = get_jobs_argument(subprogram),
+        };
+
+        iris::compiler::Builder builder = iris::compiler::create_builder(
+            target,
+            build_directory_path,
+            header_search_paths,
+            repository_paths,
+            compilation_options,
+            builder_options,
+            {}
+        );
+
+        std::optional<std::string> const artifact_name = subprogram.present<std::string>("artifact_name");
+        std::pmr::vector<std::filesystem::path> const artifact_paths = select_artifact_paths(artifact_name, environment_variables);
+        iris::compiler::validate_only(builder, artifact_paths, module_name);
+    }
 
     return 0;
 }
@@ -1179,6 +1217,21 @@ int main(int const argc, char const* const* argv)
     add_output_llvm_ir_argument(build_command);
     add_jobs_argument(build_command);
     program.add_subparser(build_command);
+
+    // iris check [artifact_name] [--module=<module_name>] [--build-directory=<build_directory>] [--header-search-path=<header_search_path>]... [--repository=<repository_path>]... [-j/--jobs=<job_count>]
+    argparse::ArgumentParser check_command("check");
+    check_command.add_description("Validate memory-safety and other validation issues in artifacts without compiling.");
+    check_command.add_argument("artifact_name")
+        .help("Optional artifact name")
+        .nargs(argparse::nargs_pattern::optional);
+    check_command.add_argument("--module")
+        .help("Optional module name to limit validation to a single module")
+        .nargs(argparse::nargs_pattern::optional);
+    add_build_directory_argument(check_command);
+    add_header_search_path_argument(check_command);
+    add_repository_argument(check_command);
+    add_jobs_argument(check_command);
+    program.add_subparser(check_command);
     
     // iris build-tests [artifact_name] [--build-directory=<build_directory>] [--header-search-path=<header-search-path>]... [--repository=<repository_path>]...
     argparse::ArgumentParser build_tests_command("build-tests");
