@@ -3403,7 +3403,26 @@ namespace iris::compiler
             };
         }
 
-        std::optional<iris::Type_reference> const element_type = get_expression_type(module_name, nullptr, scope, data.array_data[0], std::nullopt, declaration_database);
+        // Each element expects the element type of the list's own expected type, as in code
+        // generation, so that an element such as `{ ... }` knows what it instantiates.
+        std::optional<iris::Type_reference> expected_element_type = std::nullopt;
+        if (expected_expression_type.has_value())
+        {
+            if (std::holds_alternative<iris::Constant_array_type>(expected_expression_type->data))
+            {
+                iris::Constant_array_type const& array_type = std::get<iris::Constant_array_type>(expected_expression_type->data);
+                if (!array_type.value_type.empty())
+                    expected_element_type = array_type.value_type[0];
+            }
+            else if (std::holds_alternative<iris::Array_slice_type>(expected_expression_type->data))
+            {
+                iris::Array_slice_type const& slice_type = std::get<iris::Array_slice_type>(expected_expression_type->data);
+                if (!slice_type.element_type.empty())
+                    expected_element_type = slice_type.element_type[0];
+            }
+        }
+
+        std::optional<iris::Type_reference> const element_type = get_expression_type(module_name, function_declaration, scope, data.array_data[0], expected_element_type, declaration_database);
         if (!element_type.has_value())
             return std::nullopt;
 
@@ -3830,7 +3849,8 @@ namespace iris::compiler
         if (!type_to_instantiate.has_value())
             return std::nullopt;
 
-        if (std::holds_alternative<iris::Array_slice_type>(type_to_instantiate->data))
+        // A String_view has the layout of an Array_slice, so `{}` gives an empty view.
+        if (std::holds_alternative<iris::Array_slice_type>(type_to_instantiate->data) || iris::is_string_view_type_reference(type_to_instantiate.value()))
         {
             return Type_info
             {
