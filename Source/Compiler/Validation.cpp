@@ -6582,6 +6582,24 @@ namespace iris::compiler
         std::optional<iris::Type_reference> const type_to_instantiate = get_expression_type_from_type_info(parameters.expression_types, parameters.expression_index);
         if (!type_to_instantiate.has_value())
         {
+            // `lhs = { ... }` takes its type from lhs. When lhs has no type, its own error
+            // (validated after this one) names the real problem, so don't report this one.
+            bool const is_assigned_to_untyped_left_hand_side = std::any_of(
+                parameters.statement.expressions.begin(),
+                parameters.statement.expressions.end(),
+                [&](iris::Expression const& current_expression) -> bool
+                {
+                    if (!std::holds_alternative<iris::Assignment_expression>(current_expression.data))
+                        return false;
+
+                    iris::Assignment_expression const& assignment_expression = std::get<iris::Assignment_expression>(current_expression.data);
+                    return assignment_expression.right_hand_side.expression_index == parameters.expression_index &&
+                        !get_expression_type_from_type_info(parameters.expression_types, assignment_expression.left_hand_side).has_value();
+                }
+            );
+            if (is_assigned_to_untyped_left_hand_side)
+                return {};
+
             return
             {
                 create_error_diagnostic(
@@ -7384,6 +7402,22 @@ namespace iris::compiler
         return underlying_type.has_value() && is_pointer(underlying_type.value());
     }
 
+    // An Array_slice or a String_view points at memory it does not own, so its elements are
+    // addressable even when the view itself is a temporary.
+    static bool is_slice_or_string_view_expression(
+        Validate_expression_parameters const& parameters,
+        iris::Expression_index const expression_index
+    )
+    {
+        std::optional<iris::Type_reference> const type = get_expression_type_from_type_info(parameters.expression_types, expression_index);
+        if (!type.has_value())
+            return false;
+
+        std::optional<iris::Type_reference> const underlying_type = get_underlying_type(parameters.declaration_database, type.value());
+        return underlying_type.has_value() &&
+            (std::holds_alternative<iris::Array_slice_type>(underlying_type->data) || iris::is_string_view_type_reference(underlying_type.value()));
+    }
+
     static bool can_take_address_of_expression(
         Validate_expression_parameters const& parameters,
         iris::Expression const& expression
@@ -7399,9 +7433,10 @@ namespace iris::compiler
         }
         else if (std::holds_alternative<iris::Access_array_expression>(expression.data))
         {
-            // p[i] names memory that p points at, whatever expression produced p.
+            // p[i] and slice[i] name memory that p or slice points at, whatever expression produced it.
+            // A constant array's elements live inside the array, so it must be addressable itself.
             iris::Access_array_expression const& access_expression = std::get<iris::Access_array_expression>(expression.data);
-            if (is_pointer_expression(parameters, access_expression.expression))
+            if (is_pointer_expression(parameters, access_expression.expression) || is_slice_or_string_view_expression(parameters, access_expression.expression))
                 return true;
 
             iris::Expression const& left_expression = statement.expressions[access_expression.expression.expression_index];
@@ -7737,6 +7772,7 @@ namespace iris::compiler
         if (
             std::holds_alternative<iris::Instantiate_expression>(right_hand_side.data) &&
             !std::holds_alternative<iris::Array_slice_type>(type.data) &&
+            !iris::is_string_view_type_reference(type) &&
             !std::holds_alternative<iris::Optional_type>(type.data) &&
             !std::holds_alternative<iris::Fixed_capacity_array_type>(type.data) &&
             !std::holds_alternative<iris::Soa_array_type>(type.data) &&

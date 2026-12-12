@@ -5874,6 +5874,110 @@ function run(raw: *mutable Void, pair: *mutable Pair) -> ()
         test_validate_module(input, {}, expected_diagnostics);
     }
 
+    TEST_CASE("Allows taking the address of an element of a temporary slice or string view", "[Validation][Unary_expression]")
+    {
+        std::string_view const input = R"(module Test;
+
+function get_slice(s: Array_slice::<mutable Int32>) -> (r: Array_slice::<mutable Int32>)
+{
+    return s;
+}
+
+function get_string_view(s: String_view) -> (r: String_view)
+{
+    return s;
+}
+
+function run(s: Array_slice::<mutable Int32>, t: String_view) -> ()
+{
+    var a = &get_slice(s)[0u64];
+    var b = &(get_slice(s)[1u64]);
+    var c = &get_string_view(t)[0u64];
+}
+)";
+
+        test_validate_module(input, {}, {});
+    }
+
+    TEST_CASE("Reports the dereference error when assigning an instantiate expression through a non-pointer", "[Validation][Unary_expression]")
+    {
+        std::string_view const input = R"(module Test;
+
+struct P { x: Int32 = 0; }
+
+function f(s: Array_slice::<mutable P>) -> ()
+{
+    *s = explicit { x: 1 };
+}
+)";
+
+        std::pmr::vector<iris::compiler::Diagnostic> expected_diagnostics =
+        {
+            iris::compiler::Diagnostic
+            {
+                .range = create_source_range(7, 5, 7, 6),
+                .source = Diagnostic_source::Compiler,
+                .severity = Diagnostic_severity::Error,
+                .message = "Cannot apply unary operation '*' to expression.",
+                .related_information = {},
+            },
+        };
+
+        test_validate_module(input, {}, expected_diagnostics);
+    }
+
+    TEST_CASE("Validates instantiate expressions of String_view", "[Validation][Instantiate_expression]")
+    {
+        std::string_view const input = R"(module Test;
+
+struct Cursor
+{
+    text: String_view = {};
+}
+
+function f() -> ()
+{
+    var a: String_view = {};
+    var c: Cursor = {};
+    var d: Cursor = explicit { text: {} };
+}
+)";
+
+        test_validate_module(input, {}, {});
+    }
+
+    TEST_CASE("Validates constant arrays of instantiate expressions", "[Validation][Constant_array_expression]")
+    {
+        std::string_view const input = R"(module Test;
+
+struct J
+{
+    a: Int32 = 0;
+    b: *Int32 = null;
+}
+
+struct Inner
+{
+    x: Int32 = 0;
+}
+
+struct Outer
+{
+    inner: Inner = {};
+    y: Int32 = 0;
+}
+
+function f(p: *Int32) -> ()
+{
+    var a: Constant_array::<J, 1> = [explicit { a: 1, b: p }];
+    var b: Constant_array::<J, 2> = [{ a: 1, b: p }, {}];
+    var c: Constant_array::<Outer, 2> = [{ inner: { x: 1 }, y: 2 }, explicit { inner: explicit { x: 3 }, y: 4 }];
+}
+)";
+
+        test_validate_module(input, {}, {});
+    }
+
     TEST_CASE("Rejects taking the address of an element or field of a temporary value", "[Validation][Unary_expression]")
     {
         std::string_view const input = R"(module Test;

@@ -1,0 +1,36 @@
+module Docs_bugs_regressions;
+
+struct Cursor
+{
+    text: String_view = {};
+}
+
+struct J
+{
+    a: Int32 = 0;
+    b: *Int32 = null;
+}
+
+function get_slice(s: Array_slice::<mutable Int32>) -> (r: Array_slice::<mutable Int32>)
+{
+    return s;
+}
+
+export function instantiate_string_view() -> (length: Uint64)
+{
+    var view: String_view = {};
+    var cursor: Cursor = {};
+    return view.length + cursor.text.length;
+}
+
+export function constant_array_of_instantiate(p: *Int32) -> (a: Int32)
+{
+    var jobs: Constant_array::<J, 2> = [explicit { a: 1, b: p }, {}];
+    return jobs[0u64].a + jobs[1u64].a;
+}
+
+export function address_of_slice_rvalue_element(s: Array_slice::<mutable Int32>) -> ()
+{
+    var p = &get_slice(s)[1u64];
+    *p = 3;
+}

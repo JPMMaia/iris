@@ -2072,6 +2072,45 @@ attributes #1 = {{ nocallback nofree nounwind willreturn memory(argmem: readwrit
     test_create_llvm_module(input_file, module_name_to_file_path_map, expected_llvm_ir, { .debug = true });
   }
 
+  TEST_CASE("Compile String_view instantiate and constant arrays of instantiate expressions and addresses of slice rvalue elements", "[LLVM_IR]")
+  {
+    std::string const llvm_ir = create_llvm_ir_body("docs_bugs_regressions.iris", {});
+
+    std::optional<std::string> const instantiate_string_view = get_function_definition(llvm_ir, "Docs_bugs_regressions_instantiate_string_view");
+    std::optional<std::string> const constant_array_of_instantiate = get_function_definition(llvm_ir, "Docs_bugs_regressions_constant_array_of_instantiate");
+    std::optional<std::string> const address_of_slice_rvalue_element = get_function_definition(llvm_ir, "Docs_bugs_regressions_address_of_slice_rvalue_element");
+
+    REQUIRE(instantiate_string_view.has_value());
+    REQUIRE(constant_array_of_instantiate.has_value());
+    REQUIRE(address_of_slice_rvalue_element.has_value());
+
+    auto const count_occurrences = [](std::string_view const text, std::string_view const pattern) -> std::size_t
+    {
+      std::size_t count = 0;
+      for (std::size_t location = text.find(pattern); location != std::string_view::npos; location = text.find(pattern, location + pattern.size()))
+        count += 1;
+      return count;
+    };
+
+    // `{}` gives an empty view, { null, 0 }, both for the local and for the member default.
+    CAPTURE(instantiate_string_view.value());
+    CHECK(count_occurrences(instantiate_string_view.value(), "store ptr null, ptr") == 2);
+    CHECK(count_occurrences(instantiate_string_view.value(), "store i64 0, ptr") == 2);
+
+    // Each `{ ... }` element is built as a J and stored into the array.
+    CAPTURE(constant_array_of_instantiate.value());
+    CHECK(constant_array_of_instantiate->find("%jobs = alloca [2 x %struct.Docs_bugs_regressions_J]") != std::string::npos);
+    CHECK(constant_array_of_instantiate->find("store i32 1, ptr") != std::string::npos);
+    CHECK(constant_array_of_instantiate->find("store ptr null, ptr") != std::string::npos);
+    CHECK(count_occurrences(constant_array_of_instantiate.value(), "store %struct.Docs_bugs_regressions_J ") == 2);
+
+    // `&get_slice(s)[1]` is an address into the memory the returned slice points at.
+    CAPTURE(address_of_slice_rvalue_element.value());
+    CHECK(address_of_slice_rvalue_element->find("call { ptr, i64 } @Docs_bugs_regressions_get_slice(") != std::string::npos);
+    CHECK(address_of_slice_rvalue_element->find("%array_slice_element_pointer = getelementptr i32, ptr ") != std::string::npos);
+    CHECK(address_of_slice_rvalue_element->find("store ptr %array_slice_element_pointer, ptr %p") != std::string::npos);
+  }
+
   TEST_CASE("Compile Array Slices Instantiate", "[LLVM_IR]")
   {
     char const* const input_file = "array_slices_instantiate.iris";
