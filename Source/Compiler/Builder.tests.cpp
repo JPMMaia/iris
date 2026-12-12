@@ -293,7 +293,7 @@ namespace iris::compiler
             auto const iterator = std::remove_if(
                 compile_command.arguments.begin(),
                 compile_command.arguments.end(),
-                [](std::pmr::string const& argument) -> bool { return argument.starts_with("/clang:-isystemC:/Program Files"); }
+                [](std::pmr::string const& argument) -> bool { return argument.starts_with("/imsvcC:/Program Files"); }
             );
             compile_command.arguments.erase(iterator, compile_command.arguments.end());
         }
