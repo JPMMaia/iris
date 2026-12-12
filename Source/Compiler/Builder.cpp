@@ -839,6 +839,83 @@ namespace iris::compiler
         print_profiler_timings(get_profiler(builder));
     }
 
+    void validate_only(
+        Builder& builder,
+        std::span<std::filesystem::path const> const artifact_file_paths,
+        std::optional<std::string_view> const module_name
+    )
+    {
+        start_timer(get_profiler(builder), "validate_only");
+
+        std::pmr::polymorphic_allocator<> output_allocator;
+        std::pmr::polymorphic_allocator<> temporaries_allocator;
+
+        std::filesystem::path const hl_build_directory = get_hl_build_directory(
+            builder.build_directory_path
+        );
+        create_directory_if_it_does_not_exist(hl_build_directory);
+
+        builder.build_identity = update_build_state(builder, hl_build_directory);
+
+        std::pmr::vector<Artifact> const artifacts = get_sorted_artifacts(
+            artifact_file_paths,
+            builder.repositories,
+            builder.is_test_mode,
+            builder.environment_variables,
+            output_allocator,
+            temporaries_allocator
+        );
+
+        std::pmr::vector<std::filesystem::path> const source_file_paths = get_artifacts_source_files(
+            artifacts,
+            builder.is_test_mode,
+            output_allocator,
+            temporaries_allocator
+        );
+
+        std::pmr::vector<iris::Module> core_modules = parse_source_files_and_cache(
+            builder,
+            source_file_paths,
+            output_allocator,
+            temporaries_allocator
+        );
+
+        Modules_and_declaration_database modules_and_declaration_database = import_and_export_c_headers(
+            builder,
+            artifacts,
+            core_modules,
+            false,
+            output_allocator,
+            temporaries_allocator
+        );
+
+        // The declaration database holds pointers into core_modules, so modules must be
+        // validated in place and never moved.
+        std::span<iris::Module> modules_to_validate = core_modules;
+        if (module_name.has_value())
+        {
+            auto const location = std::find_if(
+                core_modules.begin(),
+                core_modules.end(),
+                [&](iris::Module const& core_module) -> bool { return core_module.name == module_name.value(); }
+            );
+            if (location == core_modules.end())
+                iris::common::print_message_and_exit(std::format("Module '{}' not found.", module_name.value()));
+
+            modules_to_validate = std::span<iris::Module>{&*location, 1};
+        }
+
+        validate_modules_and_exit_if_needed(
+            modules_to_validate,
+            modules_and_declaration_database.declaration_database,
+            temporaries_allocator
+        );
+
+        end_timer(get_profiler(builder), "validate_only");
+
+        print_profiler_timings(get_profiler(builder));
+    }
+
     void add_artifact_dependencies(
         std::pmr::vector<Artifact>& dependencies,
         Artifact const& artifact,

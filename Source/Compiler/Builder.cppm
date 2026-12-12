@@ -139,10 +139,16 @@ namespace iris::compiler
         std::pmr::polymorphic_allocator<> const& temporaries_allocator
     );
 
-    void validate_modules_and_exit_if_needed(
+    export void validate_modules_and_exit_if_needed(
         std::span<iris::Module> const core_modules,
         Declaration_database& declaration_database,
         std::pmr::polymorphic_allocator<> const& temporaries_allocator
+    );
+
+    export void validate_only(
+        Builder& builder,
+        std::span<std::filesystem::path const> const artifact_file_paths,
+        std::optional<std::string_view> const module_name
     );
 
     export bool compile_cpp_and_write_to_bitcode_files(
