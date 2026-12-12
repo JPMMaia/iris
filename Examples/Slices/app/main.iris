@@ -169,6 +169,98 @@ function test_an_array_element_of_an_array_converts_to_a_slice() -> ()
     check(sum(rows[1]) == 7);
 }
 
+// A module-level array converts to a slice with the array's length, like a local one does.
+mutable global_values: Constant_array::<Int32, 4> = [1, 2, 3, 4];
+
+struct Item
+{
+    value: Int32 = 0;
+}
+
+struct Item_holder
+{
+    items: Array_slice::<Item> = {};
+}
+
+mutable global_items: Constant_array::<Item, 2> = [];
+
+@test
+function test_a_global_array_converts_to_a_local_slice() -> ()
+{
+    var all: Array_slice::<Int32> = global_values;
+    check(all.length == 4u64);
+    check(all[0u64] == 1);
+    check(all[3u64] == 4);
+}
+
+@test
+function test_a_global_array_converts_to_a_slice_argument() -> ()
+{
+    check(sum(global_values) == 10);
+}
+
+@test
+function test_a_global_array_converts_to_a_mutable_slice_argument() -> ()
+{
+    fill(global_values, 6);
+    check(global_values[2] == 6);
+
+    global_values = [1, 2, 3, 4];
+}
+
+@test
+function test_a_global_array_of_structs_converts_to_a_slice_field() -> ()
+{
+    global_items[1u64].value = 7;
+
+    mutable holder: Item_holder = {};
+    holder.items = global_items;
+    check(holder.items.length == 2u64);
+    check(holder.items[1u64].value == 7);
+}
+
+function length_through_pointer(values: *Constant_array::<Int32, 4>) -> (length: Uint64)
+{
+    var all: Array_slice::<Int32> = *values;
+    return all.length;
+}
+
+function sum_through_pointer(values: *Constant_array::<Int32, 4>) -> (total: Int32)
+{
+    var all: Array_slice::<Int32> = *values;
+    return sum(all);
+}
+
+function length_through_mutable_pointer(values: *mutable Constant_array::<Int32, 4>) -> (length: Uint64)
+{
+    var all: Array_slice::<mutable Int32> = *values;
+    return all.length;
+}
+
+function fill_through_mutable_pointer(values: *mutable Constant_array::<Int32, 4>) -> (total: Int32)
+{
+    var all: Array_slice::<mutable Int32> = *values;
+    fill(all, 2);
+    return sum(*values);
+}
+
+function sum_through_pointer_argument(values: *Constant_array::<Int32, 4>) -> (total: Int32)
+{
+    return sum((*values));
+}
+
+@test
+function test_a_dereferenced_array_pointer_converts_to_a_slice() -> ()
+{
+    mutable values: Constant_array::<Int32, 4> = [1, 2, 3, 4];
+    check(length_through_pointer(&values) == 4u64);
+    check(sum_through_pointer(&values) == 10);
+    check(sum_through_pointer_argument(&values) == 10);
+    check(length_through_mutable_pointer(&values) == 4u64);
+    check(fill_through_mutable_pointer(&values) == 8);
+    check(values[0] == 2);
+}
+
 @unique_name("main")
 export function main() -> (result: Int32)
 {

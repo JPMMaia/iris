@@ -8320,12 +8320,17 @@ namespace iris::compiler
 
                 llvm::Value* const load_address = load_if_needed(value_expression, expression.expression.expression_index, statement, parameters).value;
 
-                return Value_and_type
-                {
-                    .name = "",
-                    .value = load_address,
-                    .type = core_pointee_type
-                };
+                // load_address is the pointee's address, so a dereferenced Constant_array can be
+                // viewed as an Array_slice directly.
+                return convert_to_expected_type_if_needed(
+                    Value_and_type
+                    {
+                        .name = "",
+                        .value = load_address,
+                        .type = core_pointee_type
+                    },
+                    parameters
+                );
             }
             break;
         }
@@ -8794,7 +8799,14 @@ namespace iris::compiler
                     parameters
                 );
                 if (global_variable.has_value())
+                {
+                    // Converting to a slice materializes a temporary, which needs a function to
+                    // live in. At module scope the value is constant-folded instead.
+                    if (parameters.llvm_parent_function != nullptr)
+                        return convert_to_expected_type_if_needed(*global_variable, parameters);
+
                     return *global_variable;
+                }
             }
         }
 

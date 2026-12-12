@@ -806,7 +806,7 @@ namespace iris::compiler
             {}
         );
 
-        std::array<std::string_view, 10> const passing_tests
+        std::array<std::string_view, 15> const passing_tests
         {
             "test_copy_copies_every_element",
             "test_copy_into_a_longer_destination_leaves_the_rest",
@@ -818,6 +818,11 @@ namespace iris::compiler
             "test_a_member_array_through_a_pointer_converts_to_a_slice",
             "test_a_nested_member_array_converts_to_a_slice",
             "test_an_array_element_of_an_array_converts_to_a_slice",
+            "test_a_global_array_converts_to_a_local_slice",
+            "test_a_global_array_converts_to_a_slice_argument",
+            "test_a_global_array_converts_to_a_mutable_slice_argument",
+            "test_a_global_array_of_structs_converts_to_a_slice_field",
+            "test_a_dereferenced_array_pointer_converts_to_a_slice",
         };
 
         for (std::string_view const test_name : passing_tests)
