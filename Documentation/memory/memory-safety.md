@@ -43,7 +43,7 @@ unsafe
 
 ## Bounds (Spatial Safety)
 
-Indexing an `Array_slice`, `String_view`, `Constant_array`, `Fixed_capacity_array` or SoA view is checked against its length at run time, and so are `view(start, end)` ranges. Out-of-bounds accesses abort with a message such as `Out-of-bounds array slice access in 'my_module.my_function'!`. Build with `--no-bounds-checks` to remove the checks.
+Indexing an `Array_slice`, `String_view`, `Constant_array`, `Fixed_capacity_array` or SoA view is checked against its length at run time, and so are `view(start, end)` ranges on slices, string views, SoA views and arrays. For a `Fixed_capacity_array` the length is the number of elements pushed, not the capacity. Out-of-bounds accesses abort with a message such as `Out-of-bounds array slice access in 'my_module.my_function'!` or `Out-of-bounds view in 'my_module.my_function'!`. Build with `--no-bounds-checks` to remove the checks.
 
 A checked module rejects the operations that skip those checks:
 
@@ -58,6 +58,8 @@ A checked module rejects the operations that skip those checks:
 | `create_array_slice_from_pointer(reinterpret_as::<*U>(slice.data), ...)` to see a slice as another element type | [`reinterpret_slice::<U>(slice)`](array-slices.md#reinterpreting-a-slice), which computes the length and checks the element types |
 
 Taking an address (`&value`), passing pointers to C functions, and reading `slice.data` are allowed: they do not index anything. So are `reinterpret_as` from one pointer type to another (including function pointers) and from a pointer to an integer: they change how memory is read, which is type safety rather than bounds, and indexing the result is checked by its own rule.
+
+`reinterpret_slice` is allowed too, with no run-time check: both element types must be plain data, and the target element must evenly divide the source element in size and need no more alignment, so the new length is exact and every element is aligned.
 
 C functions such as `memcpy` stay callable, but nothing checks the length you pass them. Between slices, prefer `iris.slice.copy(destination, source)`, which checks it.
 
