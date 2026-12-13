@@ -436,6 +436,54 @@ export function run(values: Array_slice::<Int32>) -> ()
         CHECK(find_completion_item(result, "view"));
     }
 
+    TEST_CASE("Completes view on a Constant_array", "[Language_server][Completion]")
+    {
+        std::string_view const source =
+            R"(module A;
+
+export function run() -> ()
+{
+    var values: Constant_array::<Int32, 4> = [1, 2, 3, 4];
+    var middle = values.$CURSOR_POSITIONview(1u64, 2u64);
+}
+)";
+
+        lsp::TextDocument_CompletionResult const result = run_completion_test(source);
+        CHECK(find_completion_item(result, "view"));
+    }
+
+    TEST_CASE("Completes view on a pointer to a Constant_array", "[Language_server][Completion]")
+    {
+        std::string_view const source =
+            R"(module A;
+
+export function run(values: *Constant_array::<Int32, 4>) -> ()
+{
+    var middle = values->$CURSOR_POSITIONview(1u64, 2u64);
+}
+)";
+
+        lsp::TextDocument_CompletionResult const result = run_completion_test(source);
+        CHECK(find_completion_item(result, "view"));
+    }
+
+    TEST_CASE("Completes view on a Fixed_capacity_array", "[Language_server][Completion]")
+    {
+        std::string_view const source =
+            R"(module A;
+
+export function run() -> ()
+{
+    mutable values: Fixed_capacity_array::<Int32, 4> = {};
+    var middle = values.$CURSOR_POSITIONview(0u64, 0u64);
+}
+)";
+
+        lsp::TextDocument_CompletionResult const result = run_completion_test(source);
+        CHECK(find_completion_item(result, "push"));
+        CHECK(find_completion_item(result, "view"));
+    }
+
     TEST_CASE("Completes view on a Soa_array_view", "[Language_server][Completion]")
     {
         std::string_view const source =
