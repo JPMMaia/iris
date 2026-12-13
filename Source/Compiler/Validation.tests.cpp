@@ -6618,6 +6618,226 @@ export function run() -> ()
         test_validate_module(input, {}, expected_diagnostics);
     }
 
+    TEST_CASE("Validates that a non-mutable Constant_array does not convert to a mutable slice", "[Validation][Array_slices]")
+    {
+        std::string_view const input = R"(module Array_slices;
+
+struct Holder
+{
+    values: Constant_array::<Int32, 2> = [0, 0];
+}
+
+struct Slice_holder
+{
+    slice: Array_slice::<mutable Int32> = {};
+}
+
+var global_values: Constant_array::<Int32, 2> = [1, 2];
+
+function write(values: Array_slice::<mutable Int32>) -> ()
+{
+}
+
+function return_slice(holder: *Holder) -> (result: Array_slice::<mutable Int32>)
+{
+    return holder->values;
+}
+
+export function run(holder: *Holder) -> ()
+{
+    var local: Constant_array::<Int32, 2> = [1, 2];
+    write(local);
+    write(holder->values);
+    var slice: Array_slice::<mutable Int32> = holder->values;
+    mutable other: Array_slice::<mutable Int32> = {};
+    other = local;
+    var instance: Slice_holder = { slice: holder->values };
+    write(global_values);
+    var get = lambda(h: *Holder) -> Array_slice::<mutable Int32> => h->values;
+}
+)";
+
+        std::string_view const message = "Cannot create a mutable slice of a non-mutable array. Declare the array 'mutable', or use 'Array_slice::<T>'.";
+
+        std::pmr::vector<iris::compiler::Diagnostic> expected_diagnostics =
+        {
+            iris::compiler::Diagnostic
+            {
+                .range = create_source_range(21, 12, 21, 26),
+                .source = Diagnostic_source::Compiler,
+                .severity = Diagnostic_severity::Error,
+                .message = std::pmr::string{message},
+                .related_information = {},
+            },
+            {
+                .range = create_source_range(27, 11, 27, 16),
+                .source = Diagnostic_source::Compiler,
+                .severity = Diagnostic_severity::Error,
+                .message = std::pmr::string{message},
+                .related_information = {},
+            },
+            {
+                .range = create_source_range(28, 11, 28, 25),
+                .source = Diagnostic_source::Compiler,
+                .severity = Diagnostic_severity::Error,
+                .message = std::pmr::string{message},
+                .related_information = {},
+            },
+            {
+                .range = create_source_range(29, 47, 29, 61),
+                .source = Diagnostic_source::Compiler,
+                .severity = Diagnostic_severity::Error,
+                .message = std::pmr::string{message},
+                .related_information = {},
+            },
+            {
+                .range = create_source_range(31, 13, 31, 18),
+                .source = Diagnostic_source::Compiler,
+                .severity = Diagnostic_severity::Error,
+                .message = std::pmr::string{message},
+                .related_information = {},
+            },
+            {
+                .range = create_source_range(32, 43, 32, 57),
+                .source = Diagnostic_source::Compiler,
+                .severity = Diagnostic_severity::Error,
+                .message = std::pmr::string{message},
+                .related_information = {},
+            },
+            {
+                .range = create_source_range(33, 11, 33, 24),
+                .source = Diagnostic_source::Compiler,
+                .severity = Diagnostic_severity::Error,
+                .message = std::pmr::string{message},
+                .related_information = {},
+            },
+            {
+                .range = create_source_range(34, 69, 34, 78),
+                .source = Diagnostic_source::Compiler,
+                .severity = Diagnostic_severity::Error,
+                .message = std::pmr::string{message},
+                .related_information = {},
+            },
+        };
+
+        test_validate_module(input, {}, expected_diagnostics);
+    }
+
+    TEST_CASE("Validates that a mutable or temporary Constant_array converts to a mutable slice", "[Validation][Array_slices]")
+    {
+        std::string_view const input = R"(module Array_slices;
+
+struct Holder
+{
+    values: Constant_array::<Int32, 2> = [0, 0];
+}
+
+mutable global_values: Constant_array::<Int32, 2> = [1, 2];
+
+function write(values: Array_slice::<mutable Int32>) -> ()
+{
+}
+
+function read(values: Array_slice::<Int32>) -> ()
+{
+}
+
+function make_array() -> (result: Constant_array::<Int32, 2>)
+{
+    return [1, 2];
+}
+
+function return_slice(holder: *mutable Holder) -> (result: Array_slice::<mutable Int32>)
+{
+    return holder->values;
+}
+
+export function run(holder: *mutable Holder, immutable_holder: *Holder, array_pointer: *mutable Constant_array::<Int32, 2>) -> ()
+{
+    mutable local: Constant_array::<Int32, 2> = [1, 2];
+    write(local);
+    write(holder->values);
+    var slice: Array_slice::<mutable Int32> = holder->values;
+    mutable other: Array_slice::<mutable Int32> = {};
+    other = local;
+    write(global_values);
+    write(*array_pointer);
+    write([1, 2]);
+    write(make_array());
+    var constant: Constant_array::<Int32, 2> = [1, 2];
+    read(constant);
+    read(immutable_holder->values);
+    var read_slice: Array_slice::<Int32> = immutable_holder->values;
+    var get = lambda(h: *mutable Holder) -> Array_slice::<mutable Int32> => h->values;
+}
+)";
+
+        std::pmr::vector<iris::compiler::Diagnostic> expected_diagnostics = {};
+
+        test_validate_module(input, {}, expected_diagnostics);
+    }
+
+    TEST_CASE("Validates that a non-mutable Fixed_capacity_array does not convert to a mutable slice", "[Validation][Fixed_capacity_array]")
+    {
+        std::string_view const input = R"(module Test;
+
+struct Holder
+{
+    values: Fixed_capacity_array::<Int32, 4> = {};
+}
+
+function write(values: Array_slice::<mutable Int32>) -> ()
+{
+}
+
+function read(values: Array_slice::<Int32>) -> ()
+{
+}
+
+export function run(holder: *Holder, mutable_holder: *mutable Holder) -> ()
+{
+    var local: Fixed_capacity_array::<Int32, 4> = {};
+    write(local);
+    write(holder->values);
+    var slice: Array_slice::<mutable Int32> = holder->values;
+    read(local);
+    mutable mutable_local: Fixed_capacity_array::<Int32, 4> = {};
+    write(mutable_local);
+    write(mutable_holder->values);
+}
+)";
+
+        std::string_view const message = "Cannot create a mutable slice of a non-mutable array. Declare the array 'mutable', or use 'Array_slice::<T>'.";
+
+        std::pmr::vector<iris::compiler::Diagnostic> expected_diagnostics =
+        {
+            iris::compiler::Diagnostic
+            {
+                .range = create_source_range(19, 11, 19, 16),
+                .source = Diagnostic_source::Compiler,
+                .severity = Diagnostic_severity::Error,
+                .message = std::pmr::string{message},
+                .related_information = {},
+            },
+            {
+                .range = create_source_range(20, 11, 20, 25),
+                .source = Diagnostic_source::Compiler,
+                .severity = Diagnostic_severity::Error,
+                .message = std::pmr::string{message},
+                .related_information = {},
+            },
+            {
+                .range = create_source_range(21, 47, 21, 61),
+                .source = Diagnostic_source::Compiler,
+                .severity = Diagnostic_severity::Error,
+                .message = std::pmr::string{message},
+                .related_information = {},
+            },
+        };
+
+        test_validate_module(input, {}, expected_diagnostics);
+    }
+
     TEST_CASE("Validates that Array_slice elements are of the correct type", "[Validation][Array_slices]")
     {
         std::string_view const input = R"(module Array_slices;

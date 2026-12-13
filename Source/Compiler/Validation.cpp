@@ -390,6 +390,91 @@ namespace iris::compiler
         return are_compatible_types(declaration_database, destination, source);
     }
 
+    // A temporary array (a literal or a value produced by a call) is visible to nobody else, so it
+    // may back a mutable slice even though its expression is not mutable.
+    static bool is_temporary_array_expression(
+        iris::Statement const& statement,
+        iris::Expression_index const expression_index
+    )
+    {
+        if (expression_index.expression_index >= statement.expressions.size())
+            return false;
+
+        iris::Expression const& expression = statement.expressions[expression_index.expression_index];
+
+        if (std::holds_alternative<iris::Parenthesis_expression>(expression.data))
+            return is_temporary_array_expression(statement, std::get<iris::Parenthesis_expression>(expression.data).expression);
+
+        return
+            std::holds_alternative<iris::Constant_array_expression>(expression.data) ||
+            std::holds_alternative<iris::Call_expression>(expression.data) ||
+            std::holds_alternative<iris::Instance_call_expression>(expression.data) ||
+            std::holds_alternative<iris::Instantiate_expression>(expression.data);
+    }
+
+    // An array that cannot be modified through the source expression must not convert to a slice
+    // that can modify its elements.
+    static std::optional<iris::compiler::Diagnostic> validate_array_to_slice_mutability(
+        iris::Module const& core_module,
+        Declaration_database const& declaration_database,
+        iris::Statement const& statement,
+        std::optional<iris::Type_reference> const& destination_type,
+        iris::Expression_index const source,
+        std::optional<Type_info> const& source_type_info,
+        std::optional<iris::Source_range> const& source_range
+    )
+    {
+        if (!destination_type.has_value() || !source_type_info.has_value() || source_type_info->is_mutable)
+            return std::nullopt;
+
+        std::optional<iris::Type_reference> const underlying_destination_type = get_underlying_type(declaration_database, destination_type.value());
+        if (!underlying_destination_type.has_value() || !std::holds_alternative<iris::Array_slice_type>(underlying_destination_type->data))
+            return std::nullopt;
+
+        if (!std::get<iris::Array_slice_type>(underlying_destination_type->data).is_mutable)
+            return std::nullopt;
+
+        std::optional<iris::Type_reference> const underlying_source_type = get_underlying_type(declaration_database, source_type_info->type);
+        if (!underlying_source_type.has_value())
+            return std::nullopt;
+
+        bool const is_array =
+            std::holds_alternative<iris::Constant_array_type>(underlying_source_type->data) ||
+            std::holds_alternative<iris::Fixed_capacity_array_type>(underlying_source_type->data);
+        if (!is_array)
+            return std::nullopt;
+
+        if (is_temporary_array_expression(statement, source))
+            return std::nullopt;
+
+        return create_error_diagnostic(
+            core_module.source_file_path,
+            source_range,
+            "Cannot create a mutable slice of a non-mutable array. Declare the array 'mutable', or use 'Array_slice::<T>'."
+        );
+    }
+
+    static std::optional<iris::compiler::Diagnostic> validate_array_to_slice_mutability(
+        Validate_expression_parameters const& parameters,
+        std::optional<iris::Type_reference> const& destination_type,
+        iris::Expression_index const source,
+        std::optional<iris::Source_range> const& source_range
+    )
+    {
+        if (source.expression_index >= parameters.expression_types.size())
+            return std::nullopt;
+
+        return validate_array_to_slice_mutability(
+            parameters.core_module,
+            parameters.declaration_database,
+            parameters.statement,
+            destination_type,
+            source,
+            parameters.expression_types[source.expression_index],
+            source_range
+        );
+    }
+
     std::array<std::string_view, 15> get_reserved_keywords()
     {
         return
@@ -2312,6 +2397,30 @@ namespace iris::compiler
             };
         }
 
+        {
+            std::optional<Type_info> const body_type_info = get_expression_type_info(
+                parameters.core_module.name,
+                parameters.function_declaration,
+                body_scope,
+                lambda_expression.body,
+                lambda_expression.body.expressions[0],
+                std::nullopt,
+                parameters.declaration_database
+            );
+
+            std::optional<iris::compiler::Diagnostic> diagnostic = validate_array_to_slice_mutability(
+                parameters.core_module,
+                parameters.declaration_database,
+                lambda_expression.body,
+                expected_return_type,
+                iris::Expression_index{ .expression_index = 0 },
+                body_type_info,
+                lambda_expression.body.expressions[0].source_range
+            );
+            if (diagnostic.has_value())
+                return { std::move(diagnostic.value()) };
+        }
+
         return {};
     }
 
@@ -3418,6 +3527,18 @@ namespace iris::compiler
                     )
                 )
             };
+        }
+
+        if (!is_simd_compound_assignment)
+        {
+            std::optional<iris::compiler::Diagnostic> diagnostic = validate_array_to_slice_mutability(
+                parameters,
+                left_hand_side_type_optional,
+                expression.right_hand_side,
+                parameters.statement.expressions[expression.right_hand_side.expression_index].source_range
+            );
+            if (diagnostic.has_value())
+                return { std::move(diagnostic.value()) };
         }
 
         std::optional<Type_info> left_hand_side_type_info = parameters.expression_types[expression.left_hand_side.expression_index];
@@ -4675,6 +4796,17 @@ namespace iris::compiler
                         )
                     }
                 );
+            }
+            else if (!take_address_of)
+            {
+                std::optional<iris::compiler::Diagnostic> diagnostic = validate_array_to_slice_mutability(
+                    parameters,
+                    parameter_type,
+                    iris::Expression_index{ .expression_index = expression_index },
+                    parameters.statement.expressions[expression_index].source_range
+                );
+                if (diagnostic.has_value())
+                    diagnostics.push_back(std::move(diagnostic.value()));
             }
         }
 
@@ -6740,6 +6872,17 @@ namespace iris::compiler
                 };
             }
 
+            {
+                std::optional<iris::compiler::Diagnostic> diagnostic = validate_array_to_slice_mutability(
+                    parameters,
+                    member_type,
+                    pair.value,
+                    member_value_expression.source_range
+                );
+                if (diagnostic.has_value())
+                    return { std::move(diagnostic.value()) };
+            }
+
             std::size_t const original_index = std::distance(member_infos.begin(), location);
             if (member_index > 0)
             {
@@ -7161,6 +7304,15 @@ namespace iris::compiler
                     )
                 };
             }
+
+            std::optional<iris::compiler::Diagnostic> diagnostic = validate_array_to_slice_mutability(
+                parameters,
+                expected_type,
+                expression.expression.value(),
+                parameters.statement.expressions[expression.expression->expression_index].source_range
+            );
+            if (diagnostic.has_value())
+                return { std::move(diagnostic.value()) };
         }
         else
         {
@@ -7834,6 +7986,15 @@ namespace iris::compiler
                     )
                 };
             }
+
+            std::optional<iris::compiler::Diagnostic> diagnostic = validate_array_to_slice_mutability(
+                parameters,
+                type,
+                expression.right_hand_side,
+                right_hand_side.source_range
+            );
+            if (diagnostic.has_value())
+                return { std::move(diagnostic.value()) };
         }
 
         return {};
