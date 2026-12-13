@@ -48,6 +48,23 @@ var buffer: Array_slice::<mutable Int32> = storage;
 var middle = buffer.view(1u64, 3u64);   // elements 1 and 2, checked against buffer.length
 ```
 
+A mutable slice needs an array you can modify: a `mutable` local or global, or one you reach through a `*mutable` pointer. The same rule applies to `Fixed_capacity_array`. A non-mutable array only converts to a read-only `Array_slice::<T>`:
+
+```iris
+function fill(values: Array_slice::<mutable Int32>) -> () { ... }
+
+function update(holder: *Holder, mutable_holder: *mutable Holder) -> ()
+{
+    var fixed: Constant_array::<Int32, 2> = [1, 2];
+    fill(fixed);                    // error: cannot create a mutable slice of a non-mutable array
+    fill(holder->values);           // error: holder points to data that cannot be modified
+    fill(mutable_holder->values);   // ok
+    var read: Array_slice::<Int32> = fixed;   // ok: read-only slice
+}
+```
+
+A temporary array, such as an array literal (`fill([1, 2])`) or a value returned by a call, can back a mutable slice, because no other code can see it.
+
 ### From a Pointer
 
 `create_array_slice_from_pointer` wraps a raw pointer and a length. The compiler cannot check the length, so a [checked module](memory-safety.md) only allows it in an `unsafe` block:
