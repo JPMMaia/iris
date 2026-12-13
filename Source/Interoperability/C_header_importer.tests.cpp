@@ -2417,7 +2417,7 @@ struct my_namespace_Comparator
         CHECK(lambda.output_parameter_names[0] == "result");
     }
 
-    TEST_CASE("Import C header with IRIS_META lambda comment — lambda with no parameters", "[C_header_importer][Lambda]")
+    TEST_CASE("Import C header with IRIS_META lambda comment - lambda with no parameters", "[C_header_importer][Lambda]")
     {
         std::filesystem::path const root_directory_path = std::filesystem::temp_directory_path() / "c_header_importer" / "lambda_import_no_params";
         std::filesystem::create_directories(root_directory_path);
@@ -2453,7 +2453,7 @@ struct my_namespace_Callback
         CHECK(lambda.output_parameter_names.empty());
     }
 
-    TEST_CASE("Import C header with IRIS_META lambda comment — multiple lambdas", "[C_header_importer][Lambda]")
+    TEST_CASE("Import C header with IRIS_META lambda comment - multiple lambdas", "[C_header_importer][Lambda]")
     {
         std::filesystem::path const root_directory_path = std::filesystem::temp_directory_path() / "c_header_importer" / "lambda_import_multiple";
         std::filesystem::create_directories(root_directory_path);

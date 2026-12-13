@@ -999,7 +999,7 @@ namespace my::namespace
         test_cpp_exporter(input, "input.h", cpp_expected);
     }
 
-    TEST_CASE("Export Lambda — Lambda declaration exports as struct with function pointer and user_data", "[C_header_exporter][Lambda]")
+    TEST_CASE("Export Lambda - Lambda declaration exports as struct with function pointer and user_data", "[C_header_exporter][Lambda]")
     {
         std::string_view const input = R"RAW(module my.namespace;
 
@@ -1024,7 +1024,7 @@ struct Array_slice_my_namespace_Comparator
         test_c_exporter(input, {}, {}, expected);
     }
 
-    TEST_CASE("Export Lambda — Lambda with multiple parameter types exports correctly", "[C_header_exporter][Lambda]")
+    TEST_CASE("Export Lambda - Lambda with multiple parameter types exports correctly", "[C_header_exporter][Lambda]")
     {
         std::string_view const input = R"RAW(module my.namespace;
 
@@ -1049,7 +1049,7 @@ struct Array_slice_my_namespace_Predicate
         test_c_exporter(input, {}, {}, expected);
     }
 
-    TEST_CASE("Export Lambda — Lambda with no parameters and no return type exports correctly", "[C_header_exporter][Lambda]")
+    TEST_CASE("Export Lambda - Lambda with no parameters and no return type exports correctly", "[C_header_exporter][Lambda]")
     {
         std::string_view const input = R"RAW(module my.namespace;
 
@@ -1074,7 +1074,7 @@ struct Array_slice_my_namespace_Callback
         test_c_exporter(input, {}, {}, expected);
     }
 
-    TEST_CASE("Export Lambda — Functions accepting lambda types generate proper C signatures", "[C_header_exporter][Lambda]")
+    TEST_CASE("Export Lambda - Functions accepting lambda types generate proper C signatures", "[C_header_exporter][Lambda]")
     {
         std::string_view const input = R"RAW(module my.namespace;
 
@@ -1107,7 +1107,7 @@ int32_t my_namespace_apply(struct my_namespace_Comparator cmp, int32_t x, int32_
         test_c_exporter(input, {}, {}, expected);
     }
 
-    TEST_CASE("Export Lambda — Multiple lambda declarations with different signatures", "[C_header_exporter][Lambda]")
+    TEST_CASE("Export Lambda - Multiple lambda declarations with different signatures", "[C_header_exporter][Lambda]")
     {
         std::string_view const input = R"RAW(module my.namespace;
 
@@ -1160,7 +1160,7 @@ struct Array_slice_my_namespace_Callback
         test_c_exporter(input, {}, {}, expected);
     }
 
-    TEST_CASE("Export Lambda — Lambda in struct member exports correctly", "[C_header_exporter][Lambda]")
+    TEST_CASE("Export Lambda - Lambda in struct member exports correctly", "[C_header_exporter][Lambda]")
     {
         std::string_view const input = R"RAW(module my.namespace;
 
@@ -1206,7 +1206,7 @@ struct Array_slice_my_namespace_Sorter
         test_c_exporter(input, {}, {}, expected);
     }
 
-    TEST_CASE("Export Lambda — Lambda with pointer and reference parameter types", "[C_header_exporter][Lambda]")
+    TEST_CASE("Export Lambda - Lambda with pointer and reference parameter types", "[C_header_exporter][Lambda]")
     {
         std::string_view const input = R"RAW(module my.namespace;
 

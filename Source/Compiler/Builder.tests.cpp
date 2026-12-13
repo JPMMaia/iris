@@ -213,34 +213,34 @@ namespace iris::compiler
         return count;
     }
 
-    // Several tests only differ in the arguments they pass to the same test executable. They share
-    // one build per project, made by whichever of them runs first.
-    static std::filesystem::path const& get_test_framework_my_library_test_build(iris::compiler::Target const& target)
+    // Several tests only differ in the arguments they pass to the same test executable. Each builds
+    // into its own temporary directory: ctest runs every test case in its own process, in parallel,
+    // and test_builder starts by deleting its directory, so a shared one is deleted under the test
+    // that is still using it.
+    static std::filesystem::path get_test_framework_my_library_test_build(iris::compiler::Target const& target, std::string_view const temporary_directory_name)
     {
-        static std::filesystem::path const build_directory_path = test_builder(
+        return test_builder(
             "Test_framework",
             {"my_library/iris_artifact.json"},
             target,
             std::pmr::vector<std::filesystem::path>{ g_examples_directory / "Test_framework" / "iris_repository.json" },
             std::pmr::vector<std::filesystem::path>{ std::filesystem::path{"bin"} / get_binary_name("my_library.iris.test", target) },
-            "Test_framework_my_library_test",
+            temporary_directory_name,
             {.is_test_mode = true}
         );
-        return build_directory_path;
     }
 
-    static std::filesystem::path const& get_test_framework_crash_test_build(iris::compiler::Target const& target)
+    static std::filesystem::path get_test_framework_crash_test_build(iris::compiler::Target const& target, std::string_view const temporary_directory_name)
     {
-        static std::filesystem::path const build_directory_path = test_builder(
+        return test_builder(
             "Test_framework_crash",
             {"crashrepro/iris_artifact.json"},
             target,
             std::pmr::vector<std::filesystem::path>{ g_examples_directory / "Test_framework_crash" / "iris_repository.json" },
             std::pmr::vector<std::filesystem::path>{ std::filesystem::path{"bin"} / get_binary_name("crashrepro.iris.test", target) },
-            "Test_framework_crash_test",
+            temporary_directory_name,
             {.is_test_mode = true}
         );
-        return build_directory_path;
     }
 
     void test_compile_commands(
@@ -650,7 +650,7 @@ namespace iris::compiler
         iris::compiler::Target const target = iris::compiler::get_default_target();
 
         Test_run_output const result = run_test_executable_and_capture(
-            get_test_framework_my_library_test_build(target),
+            get_test_framework_my_library_test_build(target, "Test_framework_my_library_summary"),
             target,
             "my_library.iris.test",
             {},
@@ -667,7 +667,7 @@ namespace iris::compiler
         iris::compiler::Target const target = iris::compiler::get_default_target();
 
         Test_run_output const result = run_test_executable_and_capture(
-            get_test_framework_crash_test_build(target),
+            get_test_framework_crash_test_build(target, "Test_framework_crash_continue"),
             target,
             "crashrepro.iris.test",
             {},
@@ -693,7 +693,7 @@ namespace iris::compiler
         iris::compiler::Target const target = iris::compiler::get_default_target();
 
         Test_run_output const result = run_test_executable_and_capture(
-            get_test_framework_crash_test_build(target),
+            get_test_framework_crash_test_build(target, "Test_framework_crash_stop_on_crash"),
             target,
             "crashrepro.iris.test",
             " --stop-on-crash",
@@ -714,7 +714,7 @@ namespace iris::compiler
         iris::compiler::Target const target = iris::compiler::get_default_target();
 
         Test_run_output const result = run_test_executable_and_capture(
-            get_test_framework_my_library_test_build(target),
+            get_test_framework_my_library_test_build(target, "Test_framework_my_library_unknown_test_name"),
             target,
             "my_library.iris.test",
             " --test-name=my_library.no_such_test",
