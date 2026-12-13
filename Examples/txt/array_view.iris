@@ -1,0 +1,11 @@
+module Array_view;
+
+export function constant_array_view(values: *mutable Constant_array::<Int32, 4>, start: Uint64, end: Uint64) -> (result: Array_slice::<mutable Int32>)
+{
+    return values->view(start, end);
+}
+
+export function fixed_capacity_array_view(values: *Fixed_capacity_array::<Int32, 4>, start: Uint64, end: Uint64) -> (result: Array_slice::<Int32>)
+{
+    return values->view(start, end);
+}

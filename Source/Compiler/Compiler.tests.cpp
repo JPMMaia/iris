@@ -1542,6 +1542,129 @@ attributes #1 = {{ nocallback nofree nounwind willreturn memory(argmem: write) }
     test_create_llvm_module(input_file, module_name_to_file_path_map, expected_llvm_ir);
   }
 
+  TEST_CASE("Compile view of a Constant_array and a Fixed_capacity_array", "[LLVM_IR]")
+  {
+    char const* const input_file = "array_view.iris";
+
+    std::pmr::unordered_map<std::pmr::string, std::filesystem::path> const module_name_to_file_path_map
+    {
+    };
+
+    std::string const expected_llvm_ir = R"(
+%struct.iris_builtin_Generic_array_slice = type { ptr, i64 }
+%struct.iris_builtin_Fixed_capacity_array_Int32_4 = type { [4 x i32], i64 }
+
+@iris_error_string = private unnamed_addr constant [79 x i8] c"array_view.iris:5:12: Out-of-bounds view in 'Array_view.constant_array_view'!\0A\00"
+@stderr = external global ptr
+@iris_error_string.1 = private unnamed_addr constant [86 x i8] c"array_view.iris:10:12: Out-of-bounds view in 'Array_view.fixed_capacity_array_view'!\0A\00"
+
+; Function Attrs: convergent
+define { ptr, i64 } @Array_view_constant_array_view(ptr noundef %"arguments[0].values", i64 noundef %"arguments[1].start", i64 noundef %"arguments[2].end") #0 {
+entry:
+  %values = alloca ptr, align 8
+  %start = alloca i64, align 8
+  %end = alloca i64, align 8
+  %0 = alloca %struct.iris_builtin_Generic_array_slice, align 8
+  %view = alloca %struct.iris_builtin_Generic_array_slice, align 8
+  store ptr %"arguments[0].values", ptr %values, align 8
+  store i64 %"arguments[1].start", ptr %start, align 8
+  store i64 %"arguments[2].end", ptr %end, align 8
+  %1 = load ptr, ptr %values, align 8
+  %data_pointer = getelementptr [4 x i32], ptr %1, i32 0, i32 0
+  %2 = getelementptr inbounds %struct.iris_builtin_Generic_array_slice, ptr %0, i32 0, i32 0
+  store ptr %data_pointer, ptr %2, align 8
+  %3 = getelementptr inbounds %struct.iris_builtin_Generic_array_slice, ptr %0, i32 0, i32 1
+  store i64 4, ptr %3, align 8
+  %4 = load i64, ptr %start, align 8
+  %5 = load i64, ptr %end, align 8
+  %6 = getelementptr inbounds nuw %struct.iris_builtin_Generic_array_slice, ptr %0, i32 0, i32 0
+  %7 = load ptr, ptr %6, align 8
+  %8 = getelementptr inbounds nuw %struct.iris_builtin_Generic_array_slice, ptr %0, i32 0, i32 1
+  %9 = load i64, ptr %8, align 8
+  %view_range_is_ordered = icmp ule i64 %4, %5
+  %view_range_is_inside = icmp ule i64 %5, %9
+  %view_range_in_bounds = and i1 %view_range_is_ordered, %view_range_is_inside
+  br i1 %view_range_in_bounds, label %view_range_check_pass, label %view_range_check_fail
+
+view_range_check_pass:                            ; preds = %entry
+  %view_data = getelementptr i32, ptr %7, i64 %4
+  %view_length = sub i64 %5, %4
+  %10 = getelementptr inbounds nuw %struct.iris_builtin_Generic_array_slice, ptr %view, i32 0, i32 0
+  store ptr %view_data, ptr %10, align 8
+  %11 = getelementptr inbounds nuw %struct.iris_builtin_Generic_array_slice, ptr %view, i32 0, i32 1
+  store i64 %view_length, ptr %11, align 8
+  %12 = load { ptr, i64 }, ptr %view, align 8
+  ret { ptr, i64 } %12
+
+view_range_check_fail:                            ; preds = %entry
+  %stderr_pointer = load ptr, ptr @stderr, align 8
+  %13 = call i32 @fputs(ptr @iris_error_string, ptr %stderr_pointer)
+  %14 = call i32 @fflush(ptr null)
+  call void @abort()
+  unreachable
+}
+
+; Function Attrs: convergent
+define { ptr, i64 } @Array_view_fixed_capacity_array_view(ptr noundef %"arguments[0].values", i64 noundef %"arguments[1].start", i64 noundef %"arguments[2].end") #0 {
+entry:
+  %values = alloca ptr, align 8
+  %start = alloca i64, align 8
+  %end = alloca i64, align 8
+  %0 = alloca %struct.iris_builtin_Generic_array_slice, align 8
+  %view = alloca %struct.iris_builtin_Generic_array_slice, align 8
+  store ptr %"arguments[0].values", ptr %values, align 8
+  store i64 %"arguments[1].start", ptr %start, align 8
+  store i64 %"arguments[2].end", ptr %end, align 8
+  %1 = load ptr, ptr %values, align 8
+  %2 = getelementptr inbounds nuw %struct.iris_builtin_Fixed_capacity_array_Int32_4, ptr %1, i32 0, i32 0
+  %fixed_capacity_array_element_pointer = getelementptr [4 x i32], ptr %2, i32 0, i64 0
+  %3 = getelementptr inbounds nuw %struct.iris_builtin_Fixed_capacity_array_Int32_4, ptr %1, i32 0, i32 1
+  %4 = load i64, ptr %3, align 8
+  %5 = getelementptr inbounds %struct.iris_builtin_Generic_array_slice, ptr %0, i32 0, i32 0
+  store ptr %fixed_capacity_array_element_pointer, ptr %5, align 8
+  %6 = getelementptr inbounds %struct.iris_builtin_Generic_array_slice, ptr %0, i32 0, i32 1
+  store i64 %4, ptr %6, align 8
+  %7 = load i64, ptr %start, align 8
+  %8 = load i64, ptr %end, align 8
+  %9 = getelementptr inbounds nuw %struct.iris_builtin_Generic_array_slice, ptr %0, i32 0, i32 0
+  %10 = load ptr, ptr %9, align 8
+  %11 = getelementptr inbounds nuw %struct.iris_builtin_Generic_array_slice, ptr %0, i32 0, i32 1
+  %12 = load i64, ptr %11, align 8
+  %view_range_is_ordered = icmp ule i64 %7, %8
+  %view_range_is_inside = icmp ule i64 %8, %12
+  %view_range_in_bounds = and i1 %view_range_is_ordered, %view_range_is_inside
+  br i1 %view_range_in_bounds, label %view_range_check_pass, label %view_range_check_fail
+
+view_range_check_pass:                            ; preds = %entry
+  %view_data = getelementptr i32, ptr %10, i64 %7
+  %view_length = sub i64 %8, %7
+  %13 = getelementptr inbounds nuw %struct.iris_builtin_Generic_array_slice, ptr %view, i32 0, i32 0
+  store ptr %view_data, ptr %13, align 8
+  %14 = getelementptr inbounds nuw %struct.iris_builtin_Generic_array_slice, ptr %view, i32 0, i32 1
+  store i64 %view_length, ptr %14, align 8
+  %15 = load { ptr, i64 }, ptr %view, align 8
+  ret { ptr, i64 } %15
+
+view_range_check_fail:                            ; preds = %entry
+  %stderr_pointer = load ptr, ptr @stderr, align 8
+  %16 = call i32 @fputs(ptr @iris_error_string.1, ptr %stderr_pointer)
+  %17 = call i32 @fflush(ptr null)
+  call void @abort()
+  unreachable
+}
+
+declare i32 @fputs(ptr, ptr)
+
+declare i32 @fflush(ptr)
+
+declare void @abort()
+
+attributes #0 = { convergent "no-trapping-math"="true" "stack-protector-buffer-size"="0" "target-features"="+cx8,+mmx,+sse,+sse2,+x87" }
+)";
+
+    test_create_llvm_module(input_file, module_name_to_file_path_map, expected_llvm_ir, { .enable_bounds_checks = true });
+  }
+
   TEST_CASE("Compile Optional type", "[LLVM_IR]")
   {
     char const* const input_file = "optional_type_codegen.iris";

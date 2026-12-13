@@ -4678,6 +4678,52 @@ namespace iris::compiler
         };
     }
 
+    // <array>.view(start, end) on a Constant_array or a Fixed_capacity_array: the array is converted
+    // to a slice, as an assignment to a slice would, and the slice is then viewed.
+    static Value_and_type create_array_view_value(
+        Value_and_type const& receiver_value,
+        Type_reference const& array_type,
+        bool const is_mutable,
+        iris::Call_expression const& expression,
+        Statement const& statement,
+        Expression_parameters const& parameters
+    )
+    {
+        if (parameters.llvm_parent_function == nullptr)
+            throw Compile_error{ "view() requires a parent function.", parameters.source_position };
+
+        if (expression.arguments.size() != 2)
+            throw Compile_error{ "view() of an array expects 2 arguments.", parameters.source_position };
+
+        std::optional<Type_reference> const element_type = get_element_or_pointee_type(array_type);
+        if (!element_type.has_value())
+            throw Compile_error{ "Array element type is not specified for view().", parameters.source_position };
+
+        // A value returned by a call is not a place, so it gets one.
+        Value_and_type receiver = receiver_value;
+        receiver.type = array_type;
+        if (!receiver.value->getType()->isPointerTy())
+        {
+            llvm::Type* const array_llvm_type = type_reference_to_llvm_type(parameters.llvm_context, parameters.llvm_data_layout, array_type, parameters.type_database);
+            llvm::AllocaInst* const temporary = create_alloca_instruction(parameters.llvm_builder, parameters.llvm_data_layout, *parameters.llvm_parent_function, array_llvm_type, "view_array");
+            create_store_instruction(parameters.llvm_builder, parameters.llvm_data_layout, receiver.value, temporary);
+            receiver.value = temporary;
+        }
+
+        Type_reference const slice_type = create_array_slice_type_reference({element_type.value()}, is_mutable);
+
+        Expression_parameters slice_parameters = parameters;
+        slice_parameters.expression_type = slice_type;
+        Value_and_type const slice_value = convert_to_expected_type_if_needed(receiver, slice_parameters);
+
+        return create_sub_view_value(slice_value, slice_type, expression, statement, parameters);
+    }
+
+    static bool is_viewable_array_type(Type_reference const& type)
+    {
+        return std::holds_alternative<Constant_array_type>(type.data) || std::holds_alternative<Fixed_capacity_array_type>(type.data);
+    }
+
     std::optional<Value_and_type> create_builtin_call_expression_value(
         Call_expression const& expression,
         Statement const& statement,
@@ -4734,6 +4780,23 @@ namespace iris::compiler
                         throw Compile_error{ "view() of a view or a slice expects 2 arguments.", parameters.source_position };
 
                     return create_sub_view_value(receiver_value, underlying_view_receiver_type.value(), expression, statement, parameters);
+                }
+
+                if (underlying_view_receiver_type.has_value() && is_viewable_array_type(underlying_view_receiver_type.value()))
+                {
+                    Scope const scope = create_type_analysis_scope(parameters);
+                    std::optional<Type_info> const receiver_type_info = get_expression_type_info(
+                        parameters.core_module.name,
+                        parameters.function_declaration.has_value() ? parameters.function_declaration.value() : nullptr,
+                        scope,
+                        statement,
+                        statement.expressions[access_expression.expression.expression_index],
+                        std::nullopt,
+                        parameters.declaration_database
+                    );
+                    bool const is_mutable = receiver_type_info.has_value() && receiver_type_info->is_mutable;
+
+                    return create_array_view_value(receiver_value, underlying_view_receiver_type.value(), is_mutable, expression, statement, parameters);
                 }
 
                 if (expression.arguments.size() != 0 && expression.arguments.size() != 2)
@@ -4821,6 +4884,47 @@ namespace iris::compiler
                     .value = soa_view_alloca,
                     .type = soa_array_view_type_reference
                 };
+            }
+        }
+        else if (std::holds_alternative<iris::Dereference_and_access_expression>(left_hand_side.data))
+        {
+            // `p->view(start, end)`: the pointer's value is the address of the array to view.
+            iris::Dereference_and_access_expression const& access_expression = std::get<iris::Dereference_and_access_expression>(left_hand_side.data);
+
+            if (access_expression.member_name == "view")
+            {
+                Scope const scope = create_type_analysis_scope(parameters);
+                std::optional<Type_reference> const pointer_type = get_expression_type(
+                    parameters.core_module.name,
+                    parameters.function_declaration.has_value() ? parameters.function_declaration.value() : nullptr,
+                    scope,
+                    statement,
+                    statement.expressions[access_expression.expression.expression_index],
+                    std::nullopt,
+                    parameters.declaration_database
+                );
+
+                if (pointer_type.has_value() && std::holds_alternative<Pointer_type>(pointer_type->data))
+                {
+                    Pointer_type const& pointer = std::get<Pointer_type>(pointer_type->data);
+                    std::optional<Type_reference> const array_type =
+                        pointer.element_type.empty() ?
+                        std::nullopt :
+                        get_underlying_type(parameters.declaration_database, pointer.element_type[0]);
+
+                    if (array_type.has_value() && is_viewable_array_type(array_type.value()))
+                    {
+                        Value_and_type const pointer_value = create_loaded_expression_value(access_expression.expression.expression_index, statement, parameters);
+                        Value_and_type const array_value
+                        {
+                            .name = "",
+                            .value = pointer_value.value,
+                            .type = array_type.value(),
+                        };
+
+                        return create_array_view_value(array_value, array_type.value(), pointer.is_mutable, expression, statement, parameters);
+                    }
+                }
             }
         }
 

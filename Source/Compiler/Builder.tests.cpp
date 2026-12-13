@@ -806,7 +806,7 @@ namespace iris::compiler
             {}
         );
 
-        std::array<std::string_view, 15> const passing_tests
+        std::array<std::string_view, 18> const passing_tests
         {
             "test_copy_copies_every_element",
             "test_copy_into_a_longer_destination_leaves_the_rest",
@@ -823,6 +823,9 @@ namespace iris::compiler
             "test_a_global_array_converts_to_a_mutable_slice_argument",
             "test_a_global_array_of_structs_converts_to_a_slice_field",
             "test_a_dereferenced_array_pointer_converts_to_a_slice",
+            "test_view_of_a_constant_array",
+            "test_view_of_a_fixed_capacity_array",
+            "test_view_through_a_member_and_a_pointer",
         };
 
         for (std::string_view const test_name : passing_tests)
@@ -1081,9 +1084,11 @@ namespace iris::compiler
             std::string_view message;
         };
 
-        std::array<Expected_check_failure, 6> const view_and_range_failures
+        std::array<Expected_check_failure, 8> const view_and_range_failures
         {
             Expected_check_failure{ "test_a_soa_view_that_ends_past_its_receiver", "Out-of-bounds view in 'pipeline_asserts.test_a_soa_view_that_ends_past_its_receiver'!" },
+            Expected_check_failure{ "test_a_constant_array_view_that_ends_past_its_end", "Out-of-bounds view in 'pipeline_asserts.test_a_constant_array_view_that_ends_past_its_end'!" },
+            Expected_check_failure{ "test_a_fixed_capacity_array_view_past_its_length", "Out-of-bounds view in 'pipeline_asserts.test_a_fixed_capacity_array_view_past_its_length'!" },
             Expected_check_failure{ "test_a_slice_view_that_starts_after_it_ends", "Out-of-bounds view in 'pipeline_asserts.test_a_slice_view_that_starts_after_it_ends'!" },
             Expected_check_failure{ "test_an_index_past_the_end_of_a_string_view", "Out-of-bounds String_view access in 'pipeline_asserts.test_an_index_past_the_end_of_a_string_view'!" },
             Expected_check_failure{ "test_a_string_view_view_that_ends_past_its_receiver", "Out-of-bounds view in 'pipeline_asserts.test_a_string_view_view_that_ends_past_its_receiver'!" },

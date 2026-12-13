@@ -2364,6 +2364,35 @@ namespace iris::compiler
         };
     }
 
+    // A view of a Constant_array or a Fixed_capacity_array is a slice of its elements, which can be
+    // changed through the slice when the array can be changed.
+    static std::optional<Type_info> get_array_view_type_info(
+        iris::Type_reference const& array_type,
+        bool const is_mutable
+    )
+    {
+        std::optional<iris::Type_reference> element_type = std::nullopt;
+        if (std::holds_alternative<iris::Constant_array_type>(array_type.data))
+        {
+            iris::Constant_array_type const& constant_array_type = std::get<iris::Constant_array_type>(array_type.data);
+            if (!constant_array_type.value_type.empty())
+                element_type = constant_array_type.value_type[0];
+        }
+        else if (std::holds_alternative<iris::Fixed_capacity_array_type>(array_type.data))
+        {
+            element_type = iris::get_fixed_capacity_array_value_type(array_type);
+        }
+
+        if (!element_type.has_value())
+            return std::nullopt;
+
+        return Type_info
+        {
+            .type = create_array_slice_type_reference({element_type.value()}, is_mutable),
+            .is_mutable = false,
+        };
+    }
+
     // A range is typed as its elements, the type of its bounds.
     static std::optional<Type_info> get_range_expression_type_info(
         std::string_view const module_name,
@@ -2706,6 +2735,10 @@ namespace iris::compiler
                     .is_mutable = false,
                 };
             }
+            else if (data.member_name == "view")
+            {
+                return get_view_member_type_info();
+            }
             else if (std::optional<std::string_view> const method_name = get_fixed_capacity_array_method_builtin_name(data.member_name); method_name.has_value())
             {
                 return Type_info
@@ -2714,6 +2747,13 @@ namespace iris::compiler
                     .is_mutable = false,
                 };
             }
+
+            return std::nullopt;
+        }
+        else if (std::holds_alternative<iris::Constant_array_type>(type_reference.value().data))
+        {
+            if (data.member_name == "view")
+                return get_view_member_type_info();
 
             return std::nullopt;
         }
@@ -3278,12 +3318,30 @@ namespace iris::compiler
                 if (!receiver_type_info.has_value())
                     return std::nullopt;
 
+                // `p->view(start, end)` views the array that p points at, which can be changed
+                // through a *mutable pointer.
+                if (std::holds_alternative<iris::Dereference_and_access_expression>(callable_expression.data) && std::holds_alternative<iris::Pointer_type>(receiver_type_info->type.data))
+                {
+                    iris::Pointer_type const& pointer_type = std::get<iris::Pointer_type>(receiver_type_info->type.data);
+                    if (pointer_type.element_type.empty())
+                        return std::nullopt;
+
+                    receiver_type_info = Type_info
+                    {
+                        .type = pointer_type.element_type[0],
+                        .is_mutable = pointer_type.is_mutable,
+                    };
+                }
+
                 std::optional<iris::Type_reference> const underlying_receiver_type = get_underlying_type(
                     declaration_database,
                     receiver_type_info->type
                 );
                 if (!underlying_receiver_type.has_value())
                     return std::nullopt;
+
+                if (std::holds_alternative<iris::Constant_array_type>(underlying_receiver_type->data) || std::holds_alternative<iris::Fixed_capacity_array_type>(underlying_receiver_type->data))
+                    return get_array_view_type_info(underlying_receiver_type.value(), receiver_type_info->is_mutable);
 
                 // A view of a view or of a slice has the receiver's own type.
                 if (std::holds_alternative<iris::Soa_array_view_type>(underlying_receiver_type->data) || std::holds_alternative<iris::Array_slice_type>(underlying_receiver_type->data) || iris::is_string_view_type_reference(underlying_receiver_type.value()))
@@ -3467,6 +3525,10 @@ namespace iris::compiler
                     .is_mutable = false,
                 };
             }
+            else if (data.member_name == "view")
+            {
+                return get_view_member_type_info();
+            }
             else if (std::optional<std::string_view> const method_name = get_fixed_capacity_array_method_builtin_name(data.member_name); method_name.has_value())
             {
                 return Type_info
@@ -3475,6 +3537,15 @@ namespace iris::compiler
                     .is_mutable = false,
                 };
             }
+
+            return std::nullopt;
+        }
+
+        // `p->view(start, end)` on a *Constant_array.
+        if (std::holds_alternative<iris::Constant_array_type>(left_side_value_type->data))
+        {
+            if (data.member_name == "view")
+                return get_view_member_type_info();
 
             return std::nullopt;
         }

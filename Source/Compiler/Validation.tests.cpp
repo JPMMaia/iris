@@ -6838,6 +6838,119 @@ export function run(holder: *Holder, mutable_holder: *mutable Holder) -> ()
         test_validate_module(input, {}, expected_diagnostics);
     }
 
+    TEST_CASE("Validates view on a Constant_array and a Fixed_capacity_array", "[Validation][Array_slices]")
+    {
+        std::string_view const input = R"(module Array_slices;
+
+struct Holder
+{
+    values: Constant_array::<Int32, 4> = [0, 0, 0, 0];
+    items: Fixed_capacity_array::<Int32, 4> = {};
+}
+
+function read(holder: *Holder, copy: Holder, array: *Constant_array::<Int32, 4>, fixed: *Fixed_capacity_array::<Int32, 4>, count: Uint64) -> ()
+{
+    var local: Constant_array::<Int32, 4> = [1, 2, 3, 4];
+    var a: Array_slice::<Int32> = local.view(0u64, 2u64);
+    var b: Array_slice::<Int32> = holder->values.view(1u64, count);
+    var c: Array_slice::<Int32> = holder->items.view(0u64, 1u64);
+    var d: Array_slice::<Int32> = copy.values.view(0u64, 4u64);
+    var e: Array_slice::<Int32> = array->view(0u64, 4u64);
+    var f: Array_slice::<Int32> = fixed->view(0u64, 1u64);
+    var g = local.view(1u64, 3u64);
+    var h: Int32 = g[0u64];
+    var i: Int32 = local.view(2u64, 4u64)[1u64];
+}
+
+function write(holder: *mutable Holder, array: *mutable Constant_array::<Int32, 4>, fixed: *mutable Fixed_capacity_array::<Int32, 4>) -> ()
+{
+    mutable local: Constant_array::<Int32, 4> = [1, 2, 3, 4];
+    var a: Array_slice::<mutable Int32> = local.view(0u64, 2u64);
+    a[0u64] = 5;
+    var b: Array_slice::<mutable Int32> = holder->values.view(1u64, 2u64);
+    var c: Array_slice::<mutable Int32> = holder->items.view(0u64, 1u64);
+    var d: Array_slice::<mutable Int32> = array->view(0u64, 4u64);
+    var e: Array_slice::<mutable Int32> = fixed->view(0u64, 1u64);
+    local.view(2u64, 4u64)[0u64] = 6;
+    mutable items: Fixed_capacity_array::<Int32, 4> = {};
+    var f: Array_slice::<mutable Int32> = items.view(0u64, 0u64);
+    var g: Array_slice::<Int32> = items.view(0u64, 0u64);
+}
+)";
+
+        std::pmr::vector<iris::compiler::Diagnostic> expected_diagnostics = {};
+
+        test_validate_module(input, {}, expected_diagnostics);
+    }
+
+    TEST_CASE("Validates that a view of a non-mutable array is read-only and takes a start and an end", "[Validation][Array_slices]")
+    {
+        std::string_view const input = R"(module Array_slices;
+
+struct Holder
+{
+    values: Constant_array::<Int32, 4> = [0, 0, 0, 0];
+    items: Fixed_capacity_array::<Int32, 4> = {};
+}
+
+function run(holder: *Holder, array: *Constant_array::<Int32, 4>, fixed: *Fixed_capacity_array::<Int32, 4>) -> ()
+{
+    var local: Constant_array::<Int32, 4> = [1, 2, 3, 4];
+    var a: Array_slice::<mutable Int32> = local.view(0u64, 2u64);
+    var b: Array_slice::<mutable Int32> = holder->values.view(0u64, 2u64);
+    var c: Array_slice::<mutable Int32> = holder->items.view(0u64, 1u64);
+    var d: Array_slice::<mutable Int32> = array->view(0u64, 2u64);
+    var e: Array_slice::<mutable Int32> = fixed->view(0u64, 1u64);
+    local.view(0u64, 2u64)[0u64] = 1;
+    var f = local.view();
+    var g = holder->items.view(1u64);
+    var h = local.size;
+    var i = array->size;
+}
+)";
+
+        auto const create_type_mismatch = [](iris::Source_range const range) -> iris::compiler::Diagnostic
+        {
+            return iris::compiler::Diagnostic
+            {
+                .range = range,
+                .source = Diagnostic_source::Compiler,
+                .severity = Diagnostic_severity::Error,
+                .code = Diagnostic_code::Type_mismatch,
+                .message = "Expression type 'Array_slice::<Int32>' does not match expected type 'Array_slice::<mutable Int32>'.",
+                .related_information = {},
+            };
+        };
+
+        auto const create_error = [](iris::Source_range const range, std::string_view const message) -> iris::compiler::Diagnostic
+        {
+            return iris::compiler::Diagnostic
+            {
+                .range = range,
+                .source = Diagnostic_source::Compiler,
+                .severity = Diagnostic_severity::Error,
+                .message = std::pmr::string{message},
+                .related_information = {},
+            };
+        };
+
+        std::pmr::vector<iris::compiler::Diagnostic> expected_diagnostics =
+        {
+            create_type_mismatch(create_source_range(12, 43, 12, 65)),
+            create_type_mismatch(create_source_range(13, 43, 13, 74)),
+            create_type_mismatch(create_source_range(14, 43, 14, 73)),
+            create_type_mismatch(create_source_range(15, 43, 15, 66)),
+            create_type_mismatch(create_source_range(16, 43, 16, 66)),
+            create_error(create_source_range(17, 5, 17, 37), "Cannot modify non-mutable value."),
+            create_error(create_source_range(18, 13, 18, 25), "Function expects 2 arguments (start and end), but 0 were provided."),
+            create_error(create_source_range(19, 13, 19, 37), "Function expects 2 arguments (start and end), but 1 were provided."),
+            create_error(create_source_range(20, 13, 20, 23), "Member 'size' does not exist in the type 'Constant_array::<Int32, 4>'."),
+            create_error(create_source_range(21, 13, 21, 24), "Member 'size' does not exist in the type 'Constant_array::<Int32, 4>'."),
+        };
+
+        test_validate_module(input, {}, expected_diagnostics);
+    }
+
     TEST_CASE("Validates that Array_slice elements are of the correct type", "[Validation][Array_slices]")
     {
         std::string_view const input = R"(module Array_slices;

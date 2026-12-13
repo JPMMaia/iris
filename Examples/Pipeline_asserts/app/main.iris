@@ -142,6 +142,26 @@ function test_a_string_view_view_that_ends_past_its_receiver() -> ()
 }
 
 @test
+function test_a_constant_array_view_that_ends_past_its_end() -> ()
+{
+    var values: Constant_array::<Int32, 3> = [1, 2, 3];
+    mutable end = 3u64;
+    end += 1u64;
+    var tail = values.view(1u64, end);
+    check(tail.length == 3u64);
+}
+
+@test
+function test_a_fixed_capacity_array_view_past_its_length() -> ()
+{
+    mutable values: Fixed_capacity_array::<Int32, 4> = {};
+    values.push(1);
+    values.push(2);
+    var all = values.view(0u64, 3u64);
+    check(all.length == 3u64);
+}
+
+@test
 function test_an_index_past_the_end_of_a_soa_sub_view() -> ()
 {
     mutable particles: Soa_array::<Particle, 4> = [];

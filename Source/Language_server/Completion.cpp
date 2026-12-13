@@ -679,6 +679,20 @@ namespace iris::language_server
             items.push_back(create_completion_item("push", lsp::CompletionItemKind::Method));
             items.push_back(create_completion_item("pop", lsp::CompletionItemKind::Method));
             items.push_back(create_completion_item("clear", lsp::CompletionItemKind::Method));
+            items.push_back(create_completion_item("view", lsp::CompletionItemKind::Method));
+
+            return lsp::CompletionList
+            {
+                .isIncomplete = false,
+                .items = std::move(items),
+                .itemDefaults = std::nullopt,
+            };
+        }
+
+        if (is_constant_array_type_reference(expression_type))
+        {
+            std::vector<lsp::CompletionItem> items = {};
+            items.push_back(create_completion_item("view", lsp::CompletionItemKind::Method));
 
             return lsp::CompletionList
             {

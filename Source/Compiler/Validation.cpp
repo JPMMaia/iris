@@ -2425,8 +2425,9 @@ namespace iris::compiler
     }
 
 
-    // `p->member` where p points at a Fixed_capacity_array: only its public members exist.
-    static std::pmr::vector<iris::compiler::Diagnostic> validate_fixed_capacity_array_dereference_and_access_expression(
+    // `p->member` where p points at a Fixed_capacity_array or a Constant_array: only their public
+    // members exist.
+    static std::pmr::vector<iris::compiler::Diagnostic> validate_array_dereference_and_access_expression(
         Validate_expression_parameters const& parameters,
         iris::Dereference_and_access_expression const& expression,
         std::optional<iris::Source_range> const& source_range
@@ -2437,13 +2438,27 @@ namespace iris::compiler
             return {};
 
         iris::Pointer_type const& pointer = std::get<iris::Pointer_type>(pointer_type->data);
-        if (pointer.element_type.empty() || !std::holds_alternative<iris::Fixed_capacity_array_type>(pointer.element_type[0].data))
+        if (pointer.element_type.empty())
             return {};
 
-        bool const is_known_member =
-            expression.member_name == "length" ||
-            expression.member_name == "capacity" ||
-            iris::get_fixed_capacity_array_method_builtin_name(expression.member_name).has_value();
+        bool is_known_member = false;
+        if (std::holds_alternative<iris::Fixed_capacity_array_type>(pointer.element_type[0].data))
+        {
+            is_known_member =
+                expression.member_name == "length" ||
+                expression.member_name == "capacity" ||
+                expression.member_name == "view" ||
+                iris::get_fixed_capacity_array_method_builtin_name(expression.member_name).has_value();
+        }
+        else if (std::holds_alternative<iris::Constant_array_type>(pointer.element_type[0].data))
+        {
+            is_known_member = expression.member_name == "view";
+        }
+        else
+        {
+            return {};
+        }
+
         if (is_known_member)
             return {};
 
@@ -2866,7 +2881,7 @@ namespace iris::compiler
         else if (std::holds_alternative<iris::Dereference_and_access_expression>(expression.data))
         {
             iris::Dereference_and_access_expression const& value = std::get<iris::Dereference_and_access_expression>(expression.data);
-            return validate_fixed_capacity_array_dereference_and_access_expression(parameters, value, expression.source_range);
+            return validate_array_dereference_and_access_expression(parameters, value, expression.source_range);
         }
 
         return {};
@@ -2995,9 +3010,30 @@ namespace iris::compiler
                 bool const is_known_member =
                     access_expression.member_name == "length" ||
                     access_expression.member_name == "capacity" ||
+                    access_expression.member_name == "view" ||
                     iris::get_fixed_capacity_array_method_builtin_name(access_expression.member_name).has_value();
 
                 if (!is_known_member)
+                {
+                    std::pmr::string const type_full_name = iris::format_type_reference(parameters.core_module.dependencies, left_hand_side_type.value(), parameters.temporaries_allocator, parameters.temporaries_allocator);
+
+                    return
+                    {
+                        create_error_diagnostic(
+                            parameters.core_module.source_file_path,
+                            source_range,
+                            std::format(
+                                "Member '{}' does not exist in the type '{}'.",
+                                access_expression.member_name,
+                                type_full_name
+                            )
+                        )
+                    };
+                }
+            }
+            else if (std::holds_alternative<iris::Constant_array_type>(left_hand_side_type->data))
+            {
+                if (access_expression.member_name != "view")
                 {
                     std::pmr::string const type_full_name = iris::format_type_reference(parameters.core_module.dependencies, left_hand_side_type.value(), parameters.temporaries_allocator, parameters.temporaries_allocator);
 
@@ -4403,23 +4439,36 @@ namespace iris::compiler
             }
             else if (builtin_type_reference.value == "soa_array_view")
             {
-                // A Soa_array can be viewed whole, but a view of a view or of a slice needs its range.
+                // A Soa_array can be viewed whole, but a view of a view, a slice or an array needs
+                // its range.
                 iris::Expression const& callee_expression = parameters.statement.expressions[expression.expression.expression_index];
-                std::optional<iris::Expression_index> const receiver_index =
-                    std::holds_alternative<iris::Access_expression>(callee_expression.data) ?
-                    std::optional<iris::Expression_index>{ std::get<iris::Access_expression>(callee_expression.data).expression } :
-                    std::nullopt;
-                std::optional<iris::Type_reference> const receiver_type =
+                bool const is_through_pointer = std::holds_alternative<iris::Dereference_and_access_expression>(callee_expression.data);
+                std::optional<iris::Expression_index> receiver_index = std::nullopt;
+                if (std::holds_alternative<iris::Access_expression>(callee_expression.data))
+                    receiver_index = std::get<iris::Access_expression>(callee_expression.data).expression;
+                else if (is_through_pointer)
+                    receiver_index = std::get<iris::Dereference_and_access_expression>(callee_expression.data).expression;
+
+                std::optional<iris::Type_reference> receiver_type =
                     receiver_index.has_value() ?
                     get_expression_type_from_type_info(parameters.expression_types, receiver_index.value()) :
                     std::nullopt;
+                if (is_through_pointer && receiver_type.has_value())
+                    receiver_type = remove_pointer(receiver_type.value());
+
                 std::optional<iris::Type_reference> const underlying_receiver_type =
                     receiver_type.has_value() ?
                     get_underlying_type(parameters.declaration_database, receiver_type.value()) :
                     std::nullopt;
                 bool const is_sub_view =
                     underlying_receiver_type.has_value() &&
-                    (std::holds_alternative<iris::Soa_array_view_type>(underlying_receiver_type->data) || std::holds_alternative<iris::Array_slice_type>(underlying_receiver_type->data) || iris::is_string_view_type_reference(underlying_receiver_type.value()));
+                    (
+                        std::holds_alternative<iris::Soa_array_view_type>(underlying_receiver_type->data) ||
+                        std::holds_alternative<iris::Array_slice_type>(underlying_receiver_type->data) ||
+                        iris::is_string_view_type_reference(underlying_receiver_type.value()) ||
+                        std::holds_alternative<iris::Constant_array_type>(underlying_receiver_type->data) ||
+                        std::holds_alternative<iris::Fixed_capacity_array_type>(underlying_receiver_type->data)
+                    );
 
                 if (is_sub_view && expression.arguments.size() != 2)
                 {

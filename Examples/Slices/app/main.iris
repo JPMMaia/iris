@@ -261,6 +261,89 @@ function test_a_dereferenced_array_pointer_converts_to_a_slice() -> ()
     check(values[0] == 2);
 }
 
+// array.view(start, end) is the slice of the array's elements from start to end.
+
+@test
+function test_view_of_a_constant_array() -> ()
+{
+    mutable values: Constant_array::<Int32, 5> = [1, 2, 3, 4, 5];
+
+    var middle = values.view(1u64, 4u64);
+    check(middle.length == 3u64);
+    check(middle[0u64] == 2);
+    check(middle[2u64] == 4);
+    check(sum(values.view(3u64, 5u64)) == 9);
+
+    var writable: Array_slice::<mutable Int32> = values.view(2u64, 4u64);
+    writable[0u64] = 30;
+    values.view(0u64, 1u64)[0u64] = 10;
+    check(values[0] == 10);
+    check(values[2] == 30);
+
+    var empty = values.view(5u64, 5u64);
+    check(empty.length == 0u64);
+}
+
+@test
+function test_view_of_a_fixed_capacity_array() -> ()
+{
+    mutable values: Fixed_capacity_array::<Int32, 4> = {};
+    values.push(1);
+    values.push(2);
+    values.push(3);
+
+    var tail = values.view(1u64, 3u64);
+    check(tail.length == 2u64);
+    check(tail[0u64] == 2);
+    check(tail[1u64] == 3);
+
+    fill(values.view(0u64, 2u64), 7);
+    check(values[0u64] == 7);
+    check(values[1u64] == 7);
+    check(values[2u64] == 3);
+}
+
+struct Array_holder
+{
+    values: Constant_array::<Int32, 4> = [1, 2, 3, 4];
+    items: Fixed_capacity_array::<Int32, 4> = {};
+}
+
+function sum_of_view(holder: *Array_holder, start: Uint64, end: Uint64) -> (total: Int32)
+{
+    return sum(holder->values.view(start, end));
+}
+
+function sum_of_array_view(values: *Constant_array::<Int32, 4>, start: Uint64, end: Uint64) -> (total: Int32)
+{
+    return sum(values->view(start, end));
+}
+
+function fill_items_view(items: *mutable Fixed_capacity_array::<Int32, 4>, value: Int32) -> ()
+{
+    fill(items->view(0u64, items->length), value);
+}
+
+@test
+function test_view_through_a_member_and_a_pointer() -> ()
+{
+    mutable holder: Array_holder = {};
+    check(sum(holder.values.view(0u64, 2u64)) == 3);
+    check(sum_of_view(&holder, 1u64, 4u64) == 9);
+    check(sum_of_array_view(&holder.values, 2u64, 4u64) == 7);
+
+    fill(holder.values.view(2u64, 4u64), 0);
+    check(holder.values[2] == 0);
+    check(holder.values[3] == 0);
+
+    holder.items.push(5);
+    holder.items.push(6);
+    fill_items_view(&holder.items, 9);
+    check(holder.items[0u64] == 9);
+    check(holder.items[1u64] == 9);
+    check(holder.items.view(1u64, 2u64)[0u64] == 9);
+}
+
 @unique_name("main")
 export function main() -> (result: Int32)
 {
