@@ -1,0 +1,12 @@
+module Reinterpret_slice_padding;
+
+struct Padded
+{
+    tag: Uint8 = 0u8;
+    value: Uint32 = 0u32;
+}
+
+export function to_bytes(values: Array_slice::<Padded>) -> (result: Array_slice::<Uint8>)
+{
+    return reinterpret_slice::<Uint8>(values);
+}

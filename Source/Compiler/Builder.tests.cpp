@@ -806,7 +806,7 @@ namespace iris::compiler
             {}
         );
 
-        std::array<std::string_view, 18> const passing_tests
+        std::array<std::string_view, 20> const passing_tests
         {
             "test_copy_copies_every_element",
             "test_copy_into_a_longer_destination_leaves_the_rest",
@@ -826,6 +826,8 @@ namespace iris::compiler
             "test_view_of_a_constant_array",
             "test_view_of_a_fixed_capacity_array",
             "test_view_through_a_member_and_a_pointer",
+            "test_reinterpret_slice_computes_the_length",
+            "test_reinterpret_slice_writes_through_to_the_source",
         };
 
         for (std::string_view const test_name : passing_tests)

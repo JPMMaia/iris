@@ -719,6 +719,7 @@ namespace iris
                name == "create_stack_array_uninitialized" ||
                name == "offset_pointer" ||
                name == "reinterpret_as" ||
+               name == "reinterpret_slice" ||
                name == "create_soa_array_view_from_pointer" ||
                name == "calculate_soa_array_size_bytes";
     }

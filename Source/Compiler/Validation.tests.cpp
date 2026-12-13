@@ -12619,4 +12619,126 @@ function f() -> ()
         CHECK(levels.at("in_lambda") == Memory_safety_level::Unchecked);
         CHECK(levels.at("after") == Memory_safety_level::Checked);
     }
+
+    TEST_CASE("Validates reinterpret_slice type arguments, element types and mutability", "[Validation][Reinterpret_slice]")
+    {
+        std::string_view const input = R"(module Test;
+
+struct Holder
+{
+    pointer: *Int32 = null;
+}
+
+struct With_slice
+{
+    values: Array_slice::<Uint8> = {};
+}
+
+enum Color
+{
+    red = 0,
+    green = 1,
+}
+
+export function run(values: Array_slice::<Int32>, holders: Array_slice::<Holder>, text: String_view, number: Int32) -> ()
+{
+    var a = reinterpret_slice::<Uint8, Uint16>(values);
+    var b = reinterpret_slice::<Uint8>(number);
+    var c = reinterpret_slice::<Uint8>(holders);
+    var d = reinterpret_slice::<With_slice>(values);
+    var e = reinterpret_slice::<Bool>(values);
+    var f = reinterpret_slice::<Color>(values);
+    var g = reinterpret_slice::<mutable Uint8>(values);
+    var h = reinterpret_slice::<mutable Uint8>(text);
+    var array: Constant_array::<Int32, 2> = [1, 2];
+    var i = reinterpret_slice::<mutable Uint8>(array);
+    var j = reinterpret_slice::<Uint8>();
+}
+)";
+
+        auto const create = [](iris::Source_range const range, std::string_view const message) -> iris::compiler::Diagnostic
+        {
+            return iris::compiler::Diagnostic
+            {
+                .range = range,
+                .source = Diagnostic_source::Compiler,
+                .severity = Diagnostic_severity::Error,
+                .message = std::pmr::string{message},
+                .related_information = {},
+            };
+        };
+
+        std::pmr::vector<iris::compiler::Diagnostic> const expected_diagnostics =
+        {
+            create(create_source_range(21, 13, 21, 55), "Function expects 1 type arguments, but 2 were provided."),
+            create(create_source_range(22, 13, 22, 47), "'reinterpret_slice' expects an Array_slice, String_view, Constant_array or Fixed_capacity_array, but got 'Int32'."),
+            create(create_source_range(23, 13, 23, 48), "'reinterpret_slice' needs plain-data element types: 'Holder' contains a pointer, a slice or a view."),
+            create(create_source_range(24, 13, 24, 52), "'reinterpret_slice' needs plain-data element types: 'With_slice' contains a pointer, a slice or a view."),
+            create(create_source_range(25, 13, 25, 46), "'reinterpret_slice' cannot produce 'Bool' elements: not every bit pattern is a valid value of that type."),
+            create(create_source_range(26, 13, 26, 47), "'reinterpret_slice' cannot produce 'Color' elements: not every bit pattern is a valid value of that type."),
+            create(create_source_range(27, 13, 27, 55), "Cannot reinterpret a non-mutable source as a mutable slice. Use 'reinterpret_slice::<U>'."),
+            create(create_source_range(28, 13, 28, 53), "Cannot reinterpret a non-mutable source as a mutable slice. Use 'reinterpret_slice::<U>'."),
+            create(create_source_range(30, 13, 30, 54), "Cannot reinterpret a non-mutable source as a mutable slice. Use 'reinterpret_slice::<U>'."),
+            create(create_source_range(31, 13, 31, 41), "Function expects 1 arguments, but 0 were provided."),
+        };
+
+        test_validate_module(input, {}, expected_diagnostics);
+    }
+
+    TEST_CASE("Validates that reinterpret_slice has one type argument", "[Validation][Reinterpret_slice]")
+    {
+        std::string_view const input = R"(module Test;
+
+export function run(values: Array_slice::<Int32>) -> ()
+{
+    var bytes = reinterpret_slice(values);
+}
+)";
+
+        std::pmr::vector<iris::compiler::Diagnostic> expected_diagnostics =
+        {
+            iris::compiler::Diagnostic
+            {
+                .range = create_source_range(5, 17, 5, 42),
+                .source = Diagnostic_source::Compiler,
+                .severity = Diagnostic_severity::Error,
+                .message = "Expression does not evaluate to a callable expression.",
+                .related_information = {},
+            },
+        };
+
+        test_validate_module(input, {}, expected_diagnostics);
+    }
+
+    TEST_CASE("reinterpret_slice of plain data is allowed in a checked module", "[Validation][Reinterpret_slice][Memory_safety][Spatial_safety]")
+    {
+        std::string_view const input = R"(module Test;
+
+struct Vector3
+{
+    x: Float32 = 0.0f32;
+    y: Float32 = 0.0f32;
+    z: Float32 = 0.0f32;
+}
+
+export function run(positions: Array_slice::<Float32>, heights: Array_slice::<Decimal7>, text: String_view, flags: Array_slice::<Bool>, words: Array_slice::<mutable Uint32>, vectors: Array_slice::<Vector3>, lanes: Array_slice::<Simd::<Float32, 4>>) -> ()
+{
+    var position_bytes = reinterpret_slice::<Uint8>(positions);
+    var raw = reinterpret_slice::<Int64>(heights);
+    var ratios: Constant_array::<Float32, 2> = [1.0f32, 2.0f32];
+    var ratio_bytes = reinterpret_slice::<Uint8>(ratios);
+    var text_bytes = reinterpret_slice::<Uint8>(text);
+    var flag_bytes = reinterpret_slice::<Uint8>(flags);
+    var word_bytes = reinterpret_slice::<mutable Uint8>(words);
+    var floats = reinterpret_slice::<Float32>(vectors);
+    var lane_values = reinterpret_slice::<Float32>(lanes);
+    mutable storage: Constant_array::<Uint32, 2> = [1u32, 2u32];
+    var storage_bytes = reinterpret_slice::<mutable Uint8>(storage);
+    var typed: Array_slice::<mutable Uint8> = word_bytes;
+    var read_only: Array_slice::<Uint8> = position_bytes;
+}
+)";
+
+        test_validate_module(input, {}, {});
+    }
 }

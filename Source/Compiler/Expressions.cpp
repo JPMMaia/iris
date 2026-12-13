@@ -1571,6 +1571,41 @@ namespace iris::compiler
         llvm_builder.SetInsertPoint(pass_block);
     }
 
+    // Whether a value of this type has bytes that belong to no member (or unused bits, such as the
+    // high bits of an i7). Those bytes have no defined value, so reading them as other elements gives
+    // nondeterministic results.
+    static bool has_padding_bytes(
+        llvm::Type* const type,
+        llvm::DataLayout const& data_layout
+    )
+    {
+        if (llvm::StructType* const struct_type = llvm::dyn_cast<llvm::StructType>(type))
+        {
+            std::uint64_t members_size = 0;
+            for (llvm::Type* const element_type : struct_type->elements())
+            {
+                if (has_padding_bytes(element_type, data_layout))
+                    return true;
+                members_size += data_layout.getTypeAllocSize(element_type).getFixedValue();
+            }
+            return members_size != data_layout.getTypeAllocSize(struct_type).getFixedValue();
+        }
+
+        if (llvm::ArrayType* const array_type = llvm::dyn_cast<llvm::ArrayType>(type))
+            return has_padding_bytes(array_type->getElementType(), data_layout);
+
+        if (llvm::FixedVectorType* const vector_type = llvm::dyn_cast<llvm::FixedVectorType>(type))
+        {
+            llvm::Type* const element_type = vector_type->getElementType();
+            if (has_padding_bytes(element_type, data_layout))
+                return true;
+            std::uint64_t const elements_size = data_layout.getTypeAllocSize(element_type).getFixedValue() * vector_type->getNumElements();
+            return elements_size != data_layout.getTypeAllocSize(vector_type).getFixedValue();
+        }
+
+        return data_layout.getTypeSizeInBits(type).getFixedValue() != data_layout.getTypeAllocSizeInBits(type).getFixedValue();
+    }
+
     // A Fixed_capacity_array is laid out as { values: [N x T], length: i64 }.
     // A value returned by a call is not a place, so it gets one.
     static llvm::Value* get_fixed_capacity_array_pointer(
@@ -4724,6 +4759,166 @@ namespace iris::compiler
         return std::holds_alternative<Constant_array_type>(type.data) || std::holds_alternative<Fixed_capacity_array_type>(type.data);
     }
 
+    // reinterpret_slice::<U>(source): the same memory as an Array_slice::<U>. The data pointer is kept,
+    // and the length is the source's length times size(T) / size(U). U's size must divide T's and U's
+    // alignment must not exceed T's, so the result is correct for every source. Validation has already
+    // checked that T and U are plain data.
+    static Value_and_type create_reinterpret_slice_value(
+        Call_expression const& expression,
+        Instance_call_expression const& instance_call_expression,
+        Statement const& statement,
+        Expression_parameters const& parameters
+    )
+    {
+        if (expression.arguments.size() != 1)
+            throw Compile_error{ "reinterpret_slice() expects one argument!", parameters.source_position };
+
+        if (parameters.llvm_parent_function == nullptr)
+            throw Compile_error{ "reinterpret_slice() requires a parent function.", parameters.source_position };
+
+        llvm::IRBuilder<>& llvm_builder = parameters.llvm_builder;
+        llvm::DataLayout const& data_layout = parameters.llvm_data_layout;
+        llvm::Type* const uint64_type = llvm::Type::getInt64Ty(parameters.llvm_context);
+        llvm::Type* const pointer_type = llvm::PointerType::get(parameters.llvm_context, 0);
+
+        Value_and_type const destination_element_type_value = create_statement_value(instance_call_expression.arguments[0], parameters);
+        if (!destination_element_type_value.type.has_value())
+            throw Compile_error{ "Cannot deduce the element type of reinterpret_slice().", parameters.source_position };
+        Type_reference const& destination_element_type = destination_element_type_value.type.value();
+        bool const is_mutable = !instance_call_expression.arguments_mutability.empty() && instance_call_expression.arguments_mutability.front();
+
+        // The source, as a { data, length } slice.
+        Expression_parameters source_parameters = parameters;
+        source_parameters.expression_type = std::nullopt;
+        Value_and_type source_value = create_expression_value(expression.arguments[0].expression_index, statement, source_parameters);
+        std::optional<Type_reference> const underlying_source_type =
+            source_value.type.has_value() ?
+            get_underlying_type(parameters.declaration_database, source_value.type.value()) :
+            std::nullopt;
+        if (!underlying_source_type.has_value())
+            throw Compile_error{ "Cannot deduce the source type of reinterpret_slice().", parameters.source_position };
+
+        Type_reference source_element_type;
+        if (std::holds_alternative<Array_slice_type>(underlying_source_type->data))
+        {
+            Array_slice_type const& slice_type = std::get<Array_slice_type>(underlying_source_type->data);
+            if (slice_type.element_type.empty())
+                throw Compile_error{ "Array_slice element type is not specified for reinterpret_slice().", parameters.source_position };
+            source_element_type = slice_type.element_type[0];
+            source_value.type = underlying_source_type;
+        }
+        else if (is_string_view_type_reference(underlying_source_type.value()))
+        {
+            source_element_type = create_fundamental_type_type_reference(Fundamental_type::C_char);
+            source_value.type = underlying_source_type;
+        }
+        else if (is_viewable_array_type(underlying_source_type.value()))
+        {
+            std::optional<Type_reference> const element_type = get_element_or_pointee_type(underlying_source_type.value());
+            if (!element_type.has_value())
+                throw Compile_error{ "Array element type is not specified for reinterpret_slice().", parameters.source_position };
+            source_element_type = element_type.value();
+
+            // A value returned by a call is not a place, so it gets one.
+            source_value.type = underlying_source_type;
+            if (!source_value.value->getType()->isPointerTy())
+            {
+                llvm::Type* const array_llvm_type = type_reference_to_llvm_type(parameters.llvm_context, data_layout, underlying_source_type.value(), parameters.type_database);
+                llvm::AllocaInst* const temporary = create_alloca_instruction(llvm_builder, data_layout, *parameters.llvm_parent_function, array_llvm_type, "reinterpret_slice_array");
+                create_store_instruction(llvm_builder, data_layout, source_value.value, temporary);
+                source_value.value = temporary;
+            }
+
+            Expression_parameters slice_parameters = parameters;
+            slice_parameters.expression_type = create_array_slice_type_reference({source_element_type}, is_mutable);
+            source_value = convert_to_expected_type_if_needed(source_value, slice_parameters);
+        }
+        else
+        {
+            throw Compile_error{ "reinterpret_slice() expects an Array_slice, String_view, Constant_array or Fixed_capacity_array.", parameters.source_position };
+        }
+
+        llvm::Type* const slice_llvm_type = llvm::StructType::get(parameters.llvm_context, { pointer_type, uint64_type });
+
+        llvm::Value* source_slice = source_value.value;
+        if (!source_slice->getType()->isPointerTy())
+        {
+            llvm::AllocaInst* const temporary = create_alloca_instruction(llvm_builder, data_layout, *parameters.llvm_parent_function, source_slice->getType(), "reinterpret_slice_source");
+            create_store_instruction(llvm_builder, data_layout, source_slice, temporary);
+            source_slice = temporary;
+        }
+
+        llvm::Value* const data = create_load_instruction(llvm_builder, data_layout, pointer_type, llvm_builder.CreateStructGEP(slice_llvm_type, source_slice, 0));
+        llvm::Value* const length = create_load_instruction(llvm_builder, data_layout, uint64_type, llvm_builder.CreateStructGEP(slice_llvm_type, source_slice, 1));
+
+        // Layout of both element types.
+        llvm::Type* const source_element_llvm_type = type_reference_to_llvm_type(parameters.llvm_context, data_layout, source_element_type, parameters.type_database);
+        llvm::Type* const destination_element_llvm_type = type_reference_to_llvm_type(parameters.llvm_context, data_layout, destination_element_type, parameters.type_database);
+
+        auto const format_type = [&](Type_reference const& type) -> std::pmr::string
+        {
+            return iris::format_type_reference(parameters.core_module.dependencies, type, {}, {});
+        };
+
+        if (has_padding_bytes(source_element_llvm_type, data_layout))
+            throw Compile_error{ std::format("reinterpret_slice: '{}' has padding bytes, which have no defined value.", format_type(source_element_type)), parameters.source_position };
+
+        if (has_padding_bytes(destination_element_llvm_type, data_layout))
+            throw Compile_error{ std::format("reinterpret_slice: '{}' has padding bytes, which have no defined value.", format_type(destination_element_type)), parameters.source_position };
+
+        std::uint64_t const source_size = data_layout.getTypeAllocSize(source_element_llvm_type).getFixedValue();
+        std::uint64_t const destination_size = data_layout.getTypeAllocSize(destination_element_llvm_type).getFixedValue();
+        std::uint64_t const source_alignment = data_layout.getABITypeAlign(source_element_llvm_type).value();
+        std::uint64_t const destination_alignment = data_layout.getABITypeAlign(destination_element_llvm_type).value();
+
+        if (source_size == 0 || destination_size == 0)
+            throw Compile_error{ "reinterpret_slice() does not support element types of size zero.", parameters.source_position };
+
+        // Every source element must split into whole U elements, and every U element must be aligned
+        // wherever a source element is. Then the view is correct for any source, and no run-time check
+        // is needed. Going the other way (bytes to wider values) would depend on the source's length
+        // and address, which are only known at run time: copy the elements instead.
+        if (source_size % destination_size != 0)
+            throw Compile_error{
+                std::format(
+                    "reinterpret_slice: the {}-byte size of '{}' does not divide the {}-byte size of '{}', so the result could end in a partial element. Copy the elements instead.",
+                    destination_size,
+                    format_type(destination_element_type),
+                    source_size,
+                    format_type(source_element_type)
+                ),
+                parameters.source_position
+            };
+
+        if (destination_alignment > source_alignment)
+            throw Compile_error{
+                std::format(
+                    "reinterpret_slice: '{}' needs {}-byte alignment, but '{}' only guarantees {}. Copy the elements instead.",
+                    format_type(destination_element_type),
+                    destination_alignment,
+                    format_type(source_element_type),
+                    source_alignment
+                ),
+                parameters.source_position
+            };
+
+        std::uint64_t const ratio = source_size / destination_size;
+        llvm::Value* const new_length = ratio == 1 ? length : llvm_builder.CreateMul(length, llvm_builder.getInt64(ratio), "reinterpret_slice_length");
+
+        Type_reference const result_type = create_array_slice_type_reference({destination_element_type}, is_mutable);
+        llvm::Type* const result_llvm_type = type_reference_to_llvm_type(parameters.llvm_context, data_layout, result_type, parameters.type_database);
+        llvm::AllocaInst* const result_alloca = create_alloca_instruction(llvm_builder, data_layout, *parameters.llvm_parent_function, result_llvm_type, "reinterpret_slice");
+        create_store_instruction(llvm_builder, data_layout, data, llvm_builder.CreateStructGEP(result_llvm_type, result_alloca, 0));
+        create_store_instruction(llvm_builder, data_layout, new_length, llvm_builder.CreateStructGEP(result_llvm_type, result_alloca, 1));
+
+        return Value_and_type
+        {
+            .name = "",
+            .value = result_alloca,
+            .type = result_type
+        };
+    }
+
     std::optional<Value_and_type> create_builtin_call_expression_value(
         Call_expression const& expression,
         Statement const& statement,
@@ -4978,6 +5173,10 @@ namespace iris::compiler
                         .value = reinterpret_llvm_value(parameters.llvm_builder, loaded_value.value, destination_llvm_type),
                         .type = destination_type_value.type
                     };
+                }
+                else if (variable_expression.name == "reinterpret_slice")
+                {
+                    return create_reinterpret_slice_value(expression, instance_call_expression, statement, parameters);
                 }
                 else if (variable_expression.name == "create_soa_array_view_from_pointer")
                 {

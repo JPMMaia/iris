@@ -344,6 +344,40 @@ function test_view_through_a_member_and_a_pointer() -> ()
     check(holder.items.view(1u64, 2u64)[0u64] == 9);
 }
 
+@test
+function test_reinterpret_slice_computes_the_length() -> ()
+{
+    // 67305985 is 0x04030201: its bytes are 1, 2, 3, 4 on a little-endian target.
+    var values: Constant_array::<Uint32, 2> = [67305985u32, 8u32];
+
+    var bytes = reinterpret_slice::<Uint8>(values);
+    check(bytes.length == 8u64);
+    check(bytes[0u64] == 1u8);
+    check(bytes[3u64] == 4u8);
+
+    var same_size = reinterpret_slice::<Int32>(values);
+    check(same_size.length == 2u64);
+    check(same_size[1u64] == 8);
+
+    var halves = reinterpret_slice::<Uint16>(values);
+    check(halves.length == 4u64);
+    check(halves[0u64] == 513u16);
+    check(halves[1u64] == 1027u16);
+}
+
+@test
+function test_reinterpret_slice_writes_through_to_the_source() -> ()
+{
+    mutable values: Constant_array::<Uint32, 2> = [0u32, 0u32];
+
+    var bytes = reinterpret_slice::<mutable Uint8>(values);
+    bytes[0u64] = 1u8;
+    bytes[5u64] = 1u8;
+
+    check(values[0] == 1u32);
+    check(values[1] == 256u32);
+}
+
 @unique_name("main")
 export function main() -> (result: Int32)
 {

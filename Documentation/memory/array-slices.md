@@ -40,13 +40,15 @@ take([]);      // empty slice
 take([4]);     // one-element slice
 ```
 
-Assign an array to a slice variable to keep the slice:
+Assign an array to a slice variable to keep the slice, or call `view(start, end)` on the array for part of it:
 
 ```iris
 mutable storage: Constant_array::<Int32, 4> = [0, 0, 0, 0];
 var buffer: Array_slice::<mutable Int32> = storage;
-var middle = buffer.view(1u64, 3u64);   // elements 1 and 2, checked against buffer.length
+var middle = storage.view(1u64, 3u64);   // elements 1 and 2, checked against the array's length
 ```
+
+`view` works on a `Fixed_capacity_array` too, where the range is checked against the number of elements pushed. See [Arrays](arrays.md#viewing-part-of-an-array--viewstart-end).
 
 A mutable slice needs an array you can modify: a `mutable` local or global, or one you reach through a `*mutable` pointer. The same rule applies to `Fixed_capacity_array`. A non-mutable array only converts to a read-only `Array_slice::<T>`:
 
@@ -112,6 +114,24 @@ var destination: Array_slice::<mutable Int32> = storage;
 slice.copy(destination, source);              // element type deduced: storage is [1, 2, 3, 0]
 slice.copy::<Int32>(destination.view(1u64, 4u64), destination.view(0u64, 3u64));   // overlapping
 ```
+
+## Reinterpreting a Slice
+
+`reinterpret_slice::<U>(source)` looks at the same memory as an `Array_slice::<U>`, for example to hash or write values as bytes. `source` can be an `Array_slice`, a `String_view`, a `Constant_array` or a `Fixed_capacity_array`. The compiler computes the length from the element sizes, so you never write it:
+
+```iris
+var position_bytes = reinterpret_slice::<Uint8>(positions);      // Float32 -> Uint8: length * 4
+var raw = reinterpret_slice::<Int64>(heights);                   // Decimal7 -> Int64: same length
+var bits = reinterpret_slice::<mutable Uint32>(float_buffer);    // Float32 -> Uint32: same length
+```
+
+`reinterpret_slice::<mutable U>` gives a mutable slice and needs a mutable source: a mutable slice, or an array declared `mutable`.
+
+Both element types must be plain data: integers, floats, decimals, `Simd` of those, and structs or `Constant_array`s made only of them. Pointers, slices, views and `String_view` are rejected, because reinterpreting them could create an address or a length. The result type `U` cannot be `Bool` or an enum, because some bit patterns are not valid values of those types. The source may hold them, so reading a `Bool` slice as `Uint8` is fine. A struct with padding bytes is rejected, because the padding has no defined value.
+
+The size of `U` must divide the size of the source's element type, and `U` must not need more alignment than it. Then every source element splits into whole `U` elements that are correctly aligned, so the result is right for any source and nothing is checked at run time. The other direction, such as reading `Uint8` bytes as `Uint32`, is a compile error: whether the bytes split evenly and are aligned depends on the source's length and address, which are only known at run time. Copy the elements instead, for example with `iris.slice.copy` into a `Uint32` array.
+
+`reinterpret_slice` is allowed in a checked module. Use it instead of `create_array_slice_from_pointer(reinterpret_as::<*U>(slice.data), ...)`.
 
 ## Slices in Structs
 

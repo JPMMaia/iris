@@ -2562,6 +2562,96 @@ namespace iris::compiler
         return false;
     }
 
+    // Whether reinterpret_slice may see a value of this type as other bytes, or other bytes as it.
+    // Plain data holds no pointer, slice or view, so reinterpreting it cannot create an address or a
+    // length. When allow_invalid_bit_patterns is false, every bit pattern of the type must also be a
+    // valid value, which rules out Bool and enums. Size, alignment and padding are checked when the
+    // code is generated, since they depend on the target's data layout.
+    static bool is_reinterpretable_plain_data_type(
+        Declaration_database const& declaration_database,
+        iris::Type_reference const& type,
+        bool const allow_invalid_bit_patterns,
+        std::uint32_t const depth
+    )
+    {
+        if (depth > 16)
+            return false;
+
+        std::optional<iris::Type_reference> const underlying_type = get_underlying_type(declaration_database, type);
+        if (!underlying_type.has_value())
+            return false;
+
+        iris::Type_reference const& value = underlying_type.value();
+
+        if (std::holds_alternative<iris::Integer_type>(value.data))
+        {
+            std::uint32_t const number_of_bits = std::get<iris::Integer_type>(value.data).number_of_bits;
+            return number_of_bits == 8 || number_of_bits == 16 || number_of_bits == 32 || number_of_bits == 64 || number_of_bits == 128;
+        }
+
+        if (std::holds_alternative<iris::Decimal_type>(value.data))
+            return true;
+
+        if (std::holds_alternative<iris::Fundamental_type>(value.data))
+        {
+            switch (std::get<iris::Fundamental_type>(value.data))
+            {
+            case iris::Fundamental_type::Byte:
+            case iris::Fundamental_type::Float16:
+            case iris::Fundamental_type::Float32:
+            case iris::Fundamental_type::Float64:
+            case iris::Fundamental_type::C_char:
+            case iris::Fundamental_type::C_schar:
+            case iris::Fundamental_type::C_uchar:
+            case iris::Fundamental_type::C_short:
+            case iris::Fundamental_type::C_ushort:
+            case iris::Fundamental_type::C_int:
+            case iris::Fundamental_type::C_uint:
+            case iris::Fundamental_type::C_long:
+            case iris::Fundamental_type::C_ulong:
+            case iris::Fundamental_type::C_longlong:
+            case iris::Fundamental_type::C_ulonglong:
+                return true;
+            case iris::Fundamental_type::Bool:
+            case iris::Fundamental_type::C_bool:
+                return allow_invalid_bit_patterns;
+            default:
+                return false;
+            }
+        }
+
+        if (std::holds_alternative<iris::Simd_type>(value.data))
+        {
+            iris::Simd_type const& simd_type = std::get<iris::Simd_type>(value.data);
+            return !simd_type.element_type.empty() && is_reinterpretable_plain_data_type(declaration_database, simd_type.element_type[0], allow_invalid_bit_patterns, depth + 1);
+        }
+
+        if (std::holds_alternative<iris::Constant_array_type>(value.data))
+        {
+            iris::Constant_array_type const& array_type = std::get<iris::Constant_array_type>(value.data);
+            return !array_type.value_type.empty() && is_reinterpretable_plain_data_type(declaration_database, array_type.value_type[0], allow_invalid_bit_patterns, depth + 1);
+        }
+
+        if (std::holds_alternative<iris::Custom_type_reference>(value.data))
+        {
+            iris::Custom_type_reference const& custom_type_reference = std::get<iris::Custom_type_reference>(value.data);
+            std::optional<Declaration> const declaration = find_underlying_declaration(declaration_database, custom_type_reference.module_reference.name, custom_type_reference.name);
+            if (!declaration.has_value())
+                return false;
+
+            if (std::holds_alternative<iris::Struct_declaration const*>(declaration->data))
+            {
+                iris::Struct_declaration const& struct_declaration = *std::get<iris::Struct_declaration const*>(declaration->data);
+                return std::all_of(struct_declaration.member_types.begin(), struct_declaration.member_types.end(), [&](iris::Type_reference const& member_type) { return is_reinterpretable_plain_data_type(declaration_database, member_type, allow_invalid_bit_patterns, depth + 1); });
+            }
+
+            if (std::holds_alternative<iris::Enum_declaration const*>(declaration->data))
+                return allow_invalid_bit_patterns;
+        }
+
+        return false;
+    }
+
     // A pointer, a function pointer or null.
     static bool is_plain_pointer(
         Declaration_database const& declaration_database,
@@ -3749,6 +3839,10 @@ namespace iris::compiler
                 {
                     return std::pair<std::string_view, iris::Instance_call_expression>{"reinterpret_as", instance_call_expression};
                 }
+                else if (variable_expression.name == "reinterpret_slice")
+                {
+                    return std::pair<std::string_view, iris::Instance_call_expression>{"reinterpret_slice", instance_call_expression};
+                }
             }
         }
 
@@ -4303,6 +4397,110 @@ namespace iris::compiler
         return diagnostics;
     }
 
+    // reinterpret_slice::<U>(source) and reinterpret_slice::<mutable U>(source). The compiler computes
+    // the length, so only the element types and the mutability need checking here.
+    static std::pmr::vector<iris::compiler::Diagnostic> validate_reinterpret_slice_call(
+        Validate_expression_parameters const& parameters,
+        iris::Call_expression const& expression,
+        iris::Instance_call_expression const& instance_call_expression,
+        std::optional<iris::Source_range> const& source_range
+    )
+    {
+        auto const report = [&](std::string message) -> std::pmr::vector<iris::compiler::Diagnostic>
+        {
+            return { create_error_diagnostic(parameters.core_module.source_file_path, source_range, std::move(message)) };
+        };
+
+        auto const format_type = [&](iris::Type_reference const& type) -> std::pmr::string
+        {
+            return iris::format_type_reference(parameters.core_module.dependencies, type, parameters.temporaries_allocator, parameters.temporaries_allocator);
+        };
+
+        if (instance_call_expression.arguments.size() != 1)
+            return report(std::format("Function expects {} type arguments, but {} were provided.", 1, instance_call_expression.arguments.size()));
+
+        // The argument count is checked against the function type.
+        if (expression.arguments.size() != 1)
+            return {};
+
+        iris::Expression_index const source = expression.arguments[0];
+        if (source.expression_index >= parameters.expression_types.size() || !parameters.expression_types[source.expression_index].has_value())
+            return {};
+
+        Type_info const& source_type_info = parameters.expression_types[source.expression_index].value();
+        std::optional<iris::Type_reference> const underlying_source_type = get_underlying_type(parameters.declaration_database, source_type_info.type);
+        if (!underlying_source_type.has_value())
+            return {};
+
+        std::optional<iris::Type_reference> source_element_type;
+        bool is_source_mutable = false;
+
+        if (std::holds_alternative<iris::Array_slice_type>(underlying_source_type->data))
+        {
+            iris::Array_slice_type const& slice_type = std::get<iris::Array_slice_type>(underlying_source_type->data);
+            if (!slice_type.element_type.empty())
+                source_element_type = slice_type.element_type[0];
+            is_source_mutable = slice_type.is_mutable;
+        }
+        else if (iris::is_string_view_type_reference(underlying_source_type.value()))
+        {
+            source_element_type = create_fundamental_type_type_reference(iris::Fundamental_type::C_char);
+            is_source_mutable = false;
+        }
+        else if (std::holds_alternative<iris::Constant_array_type>(underlying_source_type->data))
+        {
+            iris::Constant_array_type const& array_type = std::get<iris::Constant_array_type>(underlying_source_type->data);
+            if (!array_type.value_type.empty())
+                source_element_type = array_type.value_type[0];
+            is_source_mutable = source_type_info.is_mutable || is_temporary_array_expression(parameters.statement, source);
+        }
+        else if (std::holds_alternative<iris::Fixed_capacity_array_type>(underlying_source_type->data))
+        {
+            iris::Fixed_capacity_array_type const& array_type = std::get<iris::Fixed_capacity_array_type>(underlying_source_type->data);
+            if (!array_type.value_type.empty())
+                source_element_type = array_type.value_type[0];
+            is_source_mutable = source_type_info.is_mutable || is_temporary_array_expression(parameters.statement, source);
+        }
+        else
+        {
+            return report(std::format("'reinterpret_slice' expects an Array_slice, String_view, Constant_array or Fixed_capacity_array, but got '{}'.", format_type(source_type_info.type)));
+        }
+
+        if (!source_element_type.has_value())
+            return {};
+
+        std::optional<iris::Type_reference> destination_element_type;
+        {
+            iris::Statement const& argument = instance_call_expression.arguments[0];
+            if (!argument.expressions.empty() && std::holds_alternative<iris::Type_expression>(argument.expressions[0].data))
+                destination_element_type = std::get<iris::Type_expression>(argument.expressions[0].data).type;
+            else if (std::optional<Type_info> const result_type_info = parameters.expression_types[parameters.expression_index]; result_type_info.has_value() && std::holds_alternative<iris::Array_slice_type>(result_type_info->type.data))
+            {
+                iris::Array_slice_type const& result_slice_type = std::get<iris::Array_slice_type>(result_type_info->type.data);
+                if (!result_slice_type.element_type.empty())
+                    destination_element_type = result_slice_type.element_type[0];
+            }
+        }
+
+        if (!destination_element_type.has_value())
+            return {};
+
+        if (!is_reinterpretable_plain_data_type(parameters.declaration_database, source_element_type.value(), true, 0))
+            return report(std::format("'reinterpret_slice' needs plain-data element types: '{}' contains a pointer, a slice or a view.", format_type(source_element_type.value())));
+
+        if (!is_reinterpretable_plain_data_type(parameters.declaration_database, destination_element_type.value(), true, 0))
+            return report(std::format("'reinterpret_slice' needs plain-data element types: '{}' contains a pointer, a slice or a view.", format_type(destination_element_type.value())));
+
+        if (!is_reinterpretable_plain_data_type(parameters.declaration_database, destination_element_type.value(), false, 0))
+            return report(std::format("'reinterpret_slice' cannot produce '{}' elements: not every bit pattern is a valid value of that type.", format_type(destination_element_type.value())));
+
+        bool const is_destination_mutable = !instance_call_expression.arguments_mutability.empty() && instance_call_expression.arguments_mutability.front();
+        if (is_destination_mutable && !is_source_mutable)
+            return report("Cannot reinterpret a non-mutable source as a mutable slice. Use 'reinterpret_slice::<U>'.");
+
+        return {};
+    }
+
     std::pmr::vector<iris::compiler::Diagnostic> validate_call_expression(
         Validate_expression_parameters const& parameters,
         iris::Call_expression const& expression,
@@ -4627,6 +4825,12 @@ namespace iris::compiler
                             )
                         };
                     }
+                }
+                else if (builtin_instance_call->first == "reinterpret_slice")
+                {
+                    std::pmr::vector<iris::compiler::Diagnostic> diagnostics = validate_reinterpret_slice_call(parameters, expression, builtin_instance_call->second, source_range);
+                    if (!diagnostics.empty())
+                        return diagnostics;
                 }
                 else if (builtin_instance_call->first == "create_soa_array_view_from_pointer")
                 {

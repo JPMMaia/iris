@@ -79,3 +79,5 @@ A [checked module](../memory/memory-safety.md) only allows `reinterpret_as` in a
 - to or from a slice, a string view, an SoA view, or a struct, union, array or optional that contains a pointer, because that can change a length or an address.
 
 Numeric bitcasts like the one above, pointer-to-pointer casts (`*Void` to `*T`, data pointer to function pointer) and pointer-to-integer casts are always allowed.
+
+To see a whole slice as another element type, for example as bytes, use [`reinterpret_slice::<U>(slice)`](../memory/array-slices.md#reinterpreting-a-slice). It computes the new length and checks both element types, so it needs no `unsafe` block.

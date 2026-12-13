@@ -1,0 +1,21 @@
+module Reinterpret_slice;
+
+export function to_bytes(values: Array_slice::<Float32>) -> (result: Array_slice::<Uint8>)
+{
+    return reinterpret_slice::<Uint8>(values);
+}
+
+export function to_same_size(values: Array_slice::<mutable Float32>) -> (result: Array_slice::<mutable Uint32>)
+{
+    return reinterpret_slice::<mutable Uint32>(values);
+}
+
+export function wide_to_bytes(values: Array_slice::<Uint64>) -> (result: Array_slice::<Uint8>)
+{
+    return reinterpret_slice::<Uint8>(values);
+}
+
+export function array_to_bytes(values: *Constant_array::<Int16, 3>) -> (result: Array_slice::<Uint8>)
+{
+    return reinterpret_slice::<Uint8>(*values);
+}
