@@ -1,0 +1,6 @@
+module Reinterpret_slice_alignment;
+
+export function to_words(groups: Array_slice::<Constant_array::<Uint8, 4>>) -> (result: Array_slice::<Uint32>)
+{
+    return reinterpret_slice::<Uint32>(groups);
+}

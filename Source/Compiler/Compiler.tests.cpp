@@ -1670,6 +1670,164 @@ attributes #0 = { convergent "no-trapping-math"="true" "stack-protector-buffer-s
     test_create_llvm_module(input_file, module_name_to_file_path_map, expected_llvm_ir, { .enable_bounds_checks = true });
   }
 
+  // Bounds checks are on, and still no check is emitted: the element type rules make every
+  // reinterpretation correct for any source.
+  TEST_CASE("Compile reinterpret_slice", "[LLVM_IR][Reinterpret_slice]")
+  {
+    char const* const input_file = "reinterpret_slice.iris";
+
+    std::pmr::unordered_map<std::pmr::string, std::filesystem::path> const module_name_to_file_path_map
+    {
+    };
+
+    std::string const expected_llvm_ir = R"(
+%struct.iris_builtin_Generic_array_slice = type { ptr, i64 }
+
+; Function Attrs: convergent
+define { ptr, i64 } @Reinterpret_slice_to_bytes(ptr %"arguments[0].values_0", i64 %"arguments[0].values_1") #0 {
+entry:
+  %values = alloca %struct.iris_builtin_Generic_array_slice, align 8
+  %reinterpret_slice = alloca %struct.iris_builtin_Generic_array_slice, align 8
+  %0 = getelementptr inbounds { ptr, i64 }, ptr %values, i32 0, i32 0
+  store ptr %"arguments[0].values_0", ptr %0, align 8
+  %1 = getelementptr inbounds { ptr, i64 }, ptr %values, i32 0, i32 1
+  store i64 %"arguments[0].values_1", ptr %1, align 8
+  %2 = getelementptr inbounds nuw { ptr, i64 }, ptr %values, i32 0, i32 0
+  %3 = load ptr, ptr %2, align 8
+  %4 = getelementptr inbounds nuw { ptr, i64 }, ptr %values, i32 0, i32 1
+  %5 = load i64, ptr %4, align 8
+  %reinterpret_slice_length = mul i64 %5, 4
+  %6 = getelementptr inbounds nuw %struct.iris_builtin_Generic_array_slice, ptr %reinterpret_slice, i32 0, i32 0
+  store ptr %3, ptr %6, align 8
+  %7 = getelementptr inbounds nuw %struct.iris_builtin_Generic_array_slice, ptr %reinterpret_slice, i32 0, i32 1
+  store i64 %reinterpret_slice_length, ptr %7, align 8
+  %8 = load { ptr, i64 }, ptr %reinterpret_slice, align 8
+  ret { ptr, i64 } %8
+}
+
+; Function Attrs: convergent
+define { ptr, i64 } @Reinterpret_slice_to_same_size(ptr %"arguments[0].values_0", i64 %"arguments[0].values_1") #0 {
+entry:
+  %values = alloca %struct.iris_builtin_Generic_array_slice, align 8
+  %reinterpret_slice = alloca %struct.iris_builtin_Generic_array_slice, align 8
+  %0 = getelementptr inbounds { ptr, i64 }, ptr %values, i32 0, i32 0
+  store ptr %"arguments[0].values_0", ptr %0, align 8
+  %1 = getelementptr inbounds { ptr, i64 }, ptr %values, i32 0, i32 1
+  store i64 %"arguments[0].values_1", ptr %1, align 8
+  %2 = getelementptr inbounds nuw { ptr, i64 }, ptr %values, i32 0, i32 0
+  %3 = load ptr, ptr %2, align 8
+  %4 = getelementptr inbounds nuw { ptr, i64 }, ptr %values, i32 0, i32 1
+  %5 = load i64, ptr %4, align 8
+  %6 = getelementptr inbounds nuw %struct.iris_builtin_Generic_array_slice, ptr %reinterpret_slice, i32 0, i32 0
+  store ptr %3, ptr %6, align 8
+  %7 = getelementptr inbounds nuw %struct.iris_builtin_Generic_array_slice, ptr %reinterpret_slice, i32 0, i32 1
+  store i64 %5, ptr %7, align 8
+  %8 = load { ptr, i64 }, ptr %reinterpret_slice, align 8
+  ret { ptr, i64 } %8
+}
+
+; Function Attrs: convergent
+define { ptr, i64 } @Reinterpret_slice_wide_to_bytes(ptr %"arguments[0].values_0", i64 %"arguments[0].values_1") #0 {
+entry:
+  %values = alloca %struct.iris_builtin_Generic_array_slice, align 8
+  %reinterpret_slice = alloca %struct.iris_builtin_Generic_array_slice, align 8
+  %0 = getelementptr inbounds { ptr, i64 }, ptr %values, i32 0, i32 0
+  store ptr %"arguments[0].values_0", ptr %0, align 8
+  %1 = getelementptr inbounds { ptr, i64 }, ptr %values, i32 0, i32 1
+  store i64 %"arguments[0].values_1", ptr %1, align 8
+  %2 = getelementptr inbounds nuw { ptr, i64 }, ptr %values, i32 0, i32 0
+  %3 = load ptr, ptr %2, align 8
+  %4 = getelementptr inbounds nuw { ptr, i64 }, ptr %values, i32 0, i32 1
+  %5 = load i64, ptr %4, align 8
+  %reinterpret_slice_length = mul i64 %5, 8
+  %6 = getelementptr inbounds nuw %struct.iris_builtin_Generic_array_slice, ptr %reinterpret_slice, i32 0, i32 0
+  store ptr %3, ptr %6, align 8
+  %7 = getelementptr inbounds nuw %struct.iris_builtin_Generic_array_slice, ptr %reinterpret_slice, i32 0, i32 1
+  store i64 %reinterpret_slice_length, ptr %7, align 8
+  %8 = load { ptr, i64 }, ptr %reinterpret_slice, align 8
+  ret { ptr, i64 } %8
+}
+
+; Function Attrs: convergent
+define { ptr, i64 } @Reinterpret_slice_array_to_bytes(ptr noundef %"arguments[0].values") #0 {
+entry:
+  %values = alloca ptr, align 8
+  %0 = alloca %struct.iris_builtin_Generic_array_slice, align 8
+  %reinterpret_slice = alloca %struct.iris_builtin_Generic_array_slice, align 8
+  store ptr %"arguments[0].values", ptr %values, align 8
+  %1 = load ptr, ptr %values, align 8
+  %data_pointer = getelementptr [3 x i16], ptr %1, i32 0, i32 0
+  %2 = getelementptr inbounds %struct.iris_builtin_Generic_array_slice, ptr %0, i32 0, i32 0
+  store ptr %data_pointer, ptr %2, align 8
+  %3 = getelementptr inbounds %struct.iris_builtin_Generic_array_slice, ptr %0, i32 0, i32 1
+  store i64 3, ptr %3, align 8
+  %4 = getelementptr inbounds nuw { ptr, i64 }, ptr %0, i32 0, i32 0
+  %5 = load ptr, ptr %4, align 8
+  %6 = getelementptr inbounds nuw { ptr, i64 }, ptr %0, i32 0, i32 1
+  %7 = load i64, ptr %6, align 8
+  %reinterpret_slice_length = mul i64 %7, 2
+  %8 = getelementptr inbounds nuw %struct.iris_builtin_Generic_array_slice, ptr %reinterpret_slice, i32 0, i32 0
+  store ptr %5, ptr %8, align 8
+  %9 = getelementptr inbounds nuw %struct.iris_builtin_Generic_array_slice, ptr %reinterpret_slice, i32 0, i32 1
+  store i64 %reinterpret_slice_length, ptr %9, align 8
+  %10 = load { ptr, i64 }, ptr %reinterpret_slice, align 8
+  ret { ptr, i64 } %10
+}
+
+attributes #0 = { convergent "no-trapping-math"="true" "stack-protector-buffer-size"="0" "target-features"="+cx8,+mmx,+sse,+sse2,+x87" }
+)";
+
+    test_create_llvm_module(input_file, module_name_to_file_path_map, expected_llvm_ir, { .enable_bounds_checks = true });
+  }
+
+  // Padding bytes have no defined value, so viewing them as other elements is rejected. The check
+  // needs the target's data layout, so it is made when the code is generated.
+  TEST_CASE("Compile reinterpret_slice of a padded struct is an error", "[LLVM_IR][Reinterpret_slice]")
+  {
+    char const* const input_file = "reinterpret_slice_padding.iris";
+
+    std::pmr::unordered_map<std::pmr::string, std::filesystem::path> const module_name_to_file_path_map
+    {
+    };
+
+    CHECK_THROWS_WITH(
+      test_create_llvm_module(input_file, module_name_to_file_path_map, ""),
+      Catch::Matchers::ContainsSubstring("reinterpret_slice: 'Padded' has padding bytes, which have no defined value.")
+    );
+  }
+
+  // A U larger than T could leave a partial last element, depending on the source's length, which
+  // is only known at run time. It is rejected so that no run-time check is needed.
+  TEST_CASE("Compile reinterpret_slice to a larger element is an error", "[LLVM_IR][Reinterpret_slice]")
+  {
+    char const* const input_file = "reinterpret_slice_larger_element.iris";
+
+    std::pmr::unordered_map<std::pmr::string, std::filesystem::path> const module_name_to_file_path_map
+    {
+    };
+
+    CHECK_THROWS_WITH(
+      test_create_llvm_module(input_file, module_name_to_file_path_map, ""),
+      Catch::Matchers::ContainsSubstring("reinterpret_slice: the 4-byte size of 'Uint32' does not divide the 1-byte size of 'Uint8', so the result could end in a partial element. Copy the elements instead.")
+    );
+  }
+
+  // Whether the source's data is aligned for U depends on its address, which is only known at run
+  // time. A U that needs more alignment than T is rejected so that no run-time check is needed.
+  TEST_CASE("Compile reinterpret_slice to a more aligned element is an error", "[LLVM_IR][Reinterpret_slice]")
+  {
+    char const* const input_file = "reinterpret_slice_alignment.iris";
+
+    std::pmr::unordered_map<std::pmr::string, std::filesystem::path> const module_name_to_file_path_map
+    {
+    };
+
+    CHECK_THROWS_WITH(
+      test_create_llvm_module(input_file, module_name_to_file_path_map, ""),
+      Catch::Matchers::ContainsSubstring("reinterpret_slice: 'Uint32' needs 4-byte alignment, but 'Constant_array::<Uint8, 4>' only guarantees 1. Copy the elements instead.")
+    );
+  }
+
   TEST_CASE("Compile Optional type", "[LLVM_IR]")
   {
     char const* const input_file = "optional_type_codegen.iris";

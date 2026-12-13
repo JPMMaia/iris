@@ -3256,7 +3256,7 @@ namespace iris::compiler
                 std::optional<Type_info> const first_argument_type_info = get_expression_type_info(module_name, nullptr, scope, statement, statement.expressions[data.arguments[0].expression_index], std::nullopt, declaration_database);
                 return first_argument_type_info;
             }
-            else if (builtin_type_reference.value == "reinterpret_as")
+            else if (builtin_type_reference.value == "reinterpret_as" || builtin_type_reference.value == "reinterpret_slice")
             {
                 // This will generate a validation error as there is no element type.
                 return Type_info
@@ -3717,6 +3717,45 @@ namespace iris::compiler
                     return Type_info
                     {
                         .type = create_function_type_type_reference(std::move(function_type), {"value"}, {"result"}),
+                        .is_mutable = false,
+                    };
+                }
+                else if (variable_expression.name == "reinterpret_slice")
+                {
+                    // reinterpret_slice::<U>(source) and reinterpret_slice::<mutable U>(source) produce
+                    // an Array_slice::<U>, mutable when the type argument is.
+                    std::pmr::vector<iris::Type_reference> element_type;
+                    if (data.arguments.size() > 0)
+                    {
+                        iris::Statement const argument = data.arguments[0];
+                        if (!argument.expressions.empty())
+                        {
+                            if (std::holds_alternative<iris::Type_expression>(argument.expressions[0].data))
+                            {
+                                iris::Type_expression const& type_expression = std::get<iris::Type_expression>(argument.expressions[0].data);
+                                element_type.push_back(type_expression.type);
+                            }
+                            else if (std::holds_alternative<iris::Reflection_expression>(argument.expressions[0].data))
+                            {
+                                std::optional<iris::Type_reference> type = get_expression_type(module_name, nullptr, scope, argument, argument.expressions[0], std::nullopt, declaration_database);
+                                if (type.has_value())
+                                    element_type.push_back(type.value());
+                            }
+                        }
+                    }
+
+                    bool const is_mutable = !data.arguments_mutability.empty() ? data.arguments_mutability.front() : false;
+
+                    iris::Function_type function_type
+                    {
+                        .input_parameter_types = { create_fundamental_type_type_reference(Fundamental_type::Any_type) },
+                        .output_parameter_types = { create_array_slice_type_reference(std::move(element_type), is_mutable) },
+                        .is_variadic = false,
+                    };
+
+                    return Type_info
+                    {
+                        .type = create_function_type_type_reference(std::move(function_type), {"source"}, {"result"}),
                         .is_mutable = false,
                     };
                 }

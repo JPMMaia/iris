@@ -50,11 +50,12 @@ A checked module rejects the operations that skip those checks:
 | Operation | Use instead |
 |---|---|
 | `pointer[index]` | index an `Array_slice` or `String_view` |
-| `offset_pointer(pointer, offset)` | `slice.view(start, end)` |
+| `offset_pointer(pointer, offset)` | `slice.view(start, end)` or `array.view(start, end)` |
 | `create_array_slice_from_pointer`, `create_string_view_from_pointer`, `create_soa_array_view_from_pointer` | assign an array to a slice, `view()`, `create_string_view_from_c_string`; or create the view in an unchecked module and pass it to checked code |
-| `{ data: ..., length: ... }` for a slice or view (`{}` is fine) | as above |
+| `{ data: ..., length: ... }` for a slice or view (`{}` is fine) | as above; for part of an array, `{ data: &array[first], length: count }` becomes `array.view(first, first + count)` |
 | `reinterpret_as` from a non-pointer value (such as an integer) to a pointer | keep the pointer you were given |
 | `reinterpret_as` to or from a slice, a view, or a struct or array that contains a pointer | create the slice with `view()` or from an array |
+| `create_array_slice_from_pointer(reinterpret_as::<*U>(slice.data), ...)` to see a slice as another element type | [`reinterpret_slice::<U>(slice)`](array-slices.md#reinterpreting-a-slice), which computes the length and checks the element types |
 
 Taking an address (`&value`), passing pointers to C functions, and reading `slice.data` are allowed: they do not index anything. So are `reinterpret_as` from one pointer type to another (including function pointers) and from a pointer to an integer: they change how memory is read, which is type safety rather than bounds, and indexing the result is checked by its own rule.
 

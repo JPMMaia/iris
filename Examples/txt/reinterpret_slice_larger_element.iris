@@ -1,0 +1,6 @@
+module Reinterpret_slice_larger_element;
+
+export function to_words(bytes: Array_slice::<Uint8>) -> (result: Array_slice::<Uint32>)
+{
+    return reinterpret_slice::<Uint32>(bytes);
+}
