@@ -9,6 +9,7 @@
 #include <mutex>
 #include <optional>
 #include <regex>
+#include <set>
 #include <string>
 #include <unordered_map>
 
@@ -70,7 +71,10 @@ namespace iris
     std::filesystem::path const input_file_path = find_c_header_path(filename);
     std::filesystem::path const output_file_path = (g_standard_library_path / filename).replace_extension(".irisb");
 
-    if (std::filesystem::exists(output_file_path))
+    // A file left by an earlier build may be in an older binary module format, so each header is
+    // imported again once per run rather than trusting a file that already exists.
+    static std::set<std::filesystem::path> imported_file_paths;
+    if (imported_file_paths.contains(output_file_path))
       return output_file_path;
 
     if (!std::filesystem::exists(output_file_path.parent_path()))
@@ -88,6 +92,7 @@ namespace iris
     );
     REQUIRE(header_module.has_value());
 
+    imported_file_paths.insert(output_file_path);
     return output_file_path;
   }
 
@@ -10767,7 +10772,7 @@ attributes #0 = { convergent "no-trapping-math"="true" "stack-protector-buffer-s
 %struct.iris_builtin_Generic_array_slice = type {{ ptr, i64 }}
 %struct.iris_json_Write_stream = type {{ ptr }}
 
-@iris_test_source_file_path = internal constant [68 x i8] c"C:/Users/JPMMa/Desktop/source/iris/Examples/txt/test_framework.iris\00"
+@iris_test_source_file_path = internal constant [{1} x i8] c"{2}\00"
 @global_1 = internal constant [4 x i8] c"hhi\00"
 @global_2 = internal constant [3 x i8] c"hi\00"
 @global_3 = internal constant [2 x i8] c"i\00"
