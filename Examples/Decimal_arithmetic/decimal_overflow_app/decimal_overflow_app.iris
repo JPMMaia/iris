@@ -10,7 +10,7 @@ import c.stdlib as c_stdlib;
 // expression folds to a constant, which is rejected at compile time instead and never reaches a
 // runtime check. This program is built by Builder.tests.cpp, which expects a non-zero exit.
 
-function opaque_int32(text: *C_char) -> (result: Int32)
+function opaque_int32(text: C_string) -> (result: Int32)
 {
     return c_stdlib.atoi(text) as Int32;
 }

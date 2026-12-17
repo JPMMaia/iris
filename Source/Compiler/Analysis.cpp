@@ -2706,7 +2706,7 @@ namespace iris::compiler
             {
                 return Type_info
                 {
-                    .type = iris::create_c_string_type_reference(false),
+                    .type = iris::create_c_char_pointer_type_reference(false),
                     .is_mutable = false,
                 };
             }
@@ -3219,6 +3219,22 @@ namespace iris::compiler
                     .is_mutable = false,
                 };
             }
+            else if (builtin_type_reference.value == "create_c_string_from_array")
+            {
+                return Type_info
+                {
+                    .type = create_c_string_type_reference(),
+                    .is_mutable = false,
+                };
+            }
+            else if (builtin_type_reference.value == "create_c_string_from_pointer")
+            {
+                return Type_info
+                {
+                    .type = create_optional_type_reference({ create_c_string_type_reference() }),
+                    .is_mutable = false,
+                };
+            }
             else if (builtin_type_reference.value == "create_stack_array_uninitialized")
             {
                 // This will generate a validation error as there is no element type.
@@ -3480,9 +3496,44 @@ namespace iris::compiler
             }
         }
 
-        std::optional<iris::Type_reference> const element_type = get_expression_type(module_name, function_declaration, scope, data.array_data[0], expected_element_type, declaration_database);
+        std::optional<iris::Type_reference> element_type = get_expression_type(module_name, function_declaration, scope, data.array_data[0], expected_element_type, declaration_database);
         if (!element_type.has_value())
             return std::nullopt;
+
+        // A list that mixes C_strings and pointers to characters is a list of *C_char, because
+        // some of its elements may not be terminated.
+        if (iris::is_c_string(element_type.value()))
+        {
+            bool has_c_string = false;
+            bool has_c_char_pointer = false;
+            for (iris::Statement const& element : data.array_data)
+            {
+                std::optional<iris::Type_reference> const element_value_type = get_expression_type(module_name, function_declaration, scope, element, expected_element_type, declaration_database);
+                std::optional<iris::Type_reference> const underlying_element_type = element_value_type.has_value() ? get_underlying_type(declaration_database, element_value_type.value()) : std::nullopt;
+                if (!underlying_element_type.has_value() || !iris::is_c_string(underlying_element_type.value()))
+                    continue;
+
+                if (iris::is_c_string_type_reference(underlying_element_type.value()))
+                    has_c_string = true;
+                else
+                    has_c_char_pointer = true;
+            }
+
+            if (has_c_string && has_c_char_pointer)
+                element_type = iris::create_c_char_pointer_type_reference(false);
+        }
+
+        // A C_string has the bits of a *C_char, so a list of them can be a list of *C_char.
+        if (expected_element_type.has_value() && iris::is_c_string_type_reference(element_type.value()))
+        {
+            std::optional<iris::Type_reference> const underlying_expected_element_type = get_underlying_type(declaration_database, expected_element_type.value());
+            if (underlying_expected_element_type.has_value() && iris::is_c_string(underlying_expected_element_type.value()) && !iris::is_c_string_type_reference(underlying_expected_element_type.value()))
+            {
+                Pointer_type const& pointer_type = std::get<Pointer_type>(underlying_expected_element_type->data);
+                if (!pointer_type.is_mutable)
+                    element_type = expected_element_type.value();
+            }
+        }
 
         return Type_info
         {
@@ -4119,7 +4170,7 @@ namespace iris::compiler
         {
             return Type_info
             {
-                .type = create_c_string_type_reference(false),
+                .type = create_c_string_type_reference(),
                 .is_mutable = false,
             };
         }
@@ -4456,6 +4507,22 @@ namespace iris::compiler
             std::optional<iris::Type_reference> type = get_expression_type(module_name, nullptr, scope, data.then_statement, std::nullopt, declaration_database);
             if (!type.has_value())
                 return std::nullopt;
+
+            // When one branch is a C_string and the other a pointer to characters, the result may
+            // not be terminated, so it is a *C_char.
+            std::optional<iris::Type_reference> const else_type = get_expression_type(module_name, nullptr, scope, data.else_statement, std::nullopt, declaration_database);
+            if (else_type.has_value())
+            {
+                std::optional<iris::Type_reference> const then_underlying_type = get_underlying_type(declaration_database, type.value());
+                std::optional<iris::Type_reference> const else_underlying_type = get_underlying_type(declaration_database, else_type.value());
+                if (then_underlying_type.has_value() && else_underlying_type.has_value())
+                {
+                    bool const is_then_c_string = iris::is_c_string_type_reference(then_underlying_type.value());
+                    bool const is_else_c_string = iris::is_c_string_type_reference(else_underlying_type.value());
+                    if (is_then_c_string != is_else_c_string && iris::is_c_string(is_then_c_string ? else_underlying_type.value() : then_underlying_type.value()))
+                        type = iris::create_c_char_pointer_type_reference(false);
+                }
+            }
 
             return Type_info
             {

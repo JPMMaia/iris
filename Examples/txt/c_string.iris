@@ -1,0 +1,53 @@
+module C_string;
+
+import c.stdio as stdio;
+
+export function print_literal() -> ()
+{
+    stdio.puts("Hello"c);
+}
+
+export function from_slice(characters: Array_slice::<C_char>) -> (result: C_string)
+{
+    return create_c_string_from_array(characters);
+}
+
+export function print_buffer() -> ()
+{
+    var buffer: Constant_array::<C_char, 4> = zero_initialized {};
+    stdio.puts(create_c_string_from_array(buffer));
+}
+
+export function length_of_buffer() -> (length: Uint64)
+{
+    var buffer: Constant_array::<C_char, 4> = zero_initialized {};
+    var text = create_c_string_from_array(buffer);
+    return create_string_view_from_c_string(text).length;
+}
+
+export function from_pointer(value: *C_char) -> (result: Bool)
+{
+    unsafe
+    {
+        var c_string = create_c_string_from_pointer(value);
+        return c_string.has_value;
+    }
+}
+
+export function from_null() -> (result: Optional::<C_string>)
+{
+    unsafe
+    {
+        return create_c_string_from_pointer(null);
+    }
+}
+
+export function to_pointer(value: C_string) -> (result: *C_char)
+{
+    return value;
+}
+
+export function optional_size() -> (size: Uint64)
+{
+    return @size_of::<Optional::<C_string>>();
+}

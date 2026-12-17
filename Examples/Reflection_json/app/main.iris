@@ -31,7 +31,7 @@ function capacity() -> (result: Uint64) { return 256u64; }
 mutable g_buffer: Constant_array::<C_char, 256> = [];
 mutable g_length: Uint64 = 0u64;
 
-function append_to_buffer(value: *C_char) -> ()
+function append_to_buffer(value: C_string) -> ()
 {
     var characters = create_string_view_from_c_string(value);
     for index in 0u64 to characters.length
@@ -47,7 +47,7 @@ function append_to_buffer(value: *C_char) -> ()
 
 function_constructor render(value_type: Type)
 {
-    return function(value: *value_type) -> (result: *C_char)
+    return function(value: *value_type) -> (result: C_string)
     {
         g_length = 0u64;
         g_buffer[0] = '\0';
@@ -57,11 +57,11 @@ function_constructor render(value_type: Type)
         };
         json.to_json::<value_type>(stream, value);
 
-        return &g_buffer[0];
+        return create_c_string_from_array(g_buffer);
     };
 }
 
-function equals(left: *C_char, right: *C_char) -> (result: Bool)
+function equals(left: C_string, right: C_string) -> (result: Bool)
 {
     return cstring.strcmp(left, right) == 0ci;
 }

@@ -1312,6 +1312,50 @@ struct bar
         CHECK(!replacement_text.has_value());
     }
 
+    TEST_CASE("C_string typedefs are imported as C_string and Optional::<C_string>")
+    {
+        std::filesystem::path const root_directory_path = std::filesystem::temp_directory_path() / "c_header_importer" / "c_string";
+        std::filesystem::create_directories(root_directory_path);
+
+        std::string const header_content = R"(
+typedef char const* C_string;
+typedef char const* Optional_C_string;
+
+C_string get_name(C_string prefix, Optional_C_string suffix);
+char const* get_characters(void);
+)";
+
+        std::filesystem::path const header_file_path = root_directory_path / "My_data.h";
+        iris::common::write_to_file(header_file_path, header_content);
+
+        std::optional<iris::Module> const header_module_optional = iris::c::import_header("c.My_data", header_file_path, {});
+        REQUIRE(header_module_optional.has_value());
+        iris::Module const& header_module = header_module_optional.value();
+
+        // The typedefs map to the builtin types instead of becoming aliases.
+        CHECK(header_module.export_declarations.alias_type_declarations.empty());
+
+        REQUIRE(header_module.export_declarations.function_declarations.size() == 2);
+
+        {
+            iris::Function_declaration const& declaration = header_module.export_declarations.function_declarations[0];
+            CHECK(declaration.name == "get_name");
+            REQUIRE(declaration.type.input_parameter_types.size() == 2);
+            CHECK(declaration.type.input_parameter_types[0] == iris::create_c_string_type_reference());
+            CHECK(declaration.type.input_parameter_types[1] == iris::create_optional_type_reference({ iris::create_c_string_type_reference() }));
+            REQUIRE(declaration.type.output_parameter_types.size() == 1);
+            CHECK(declaration.type.output_parameter_types[0] == iris::create_c_string_type_reference());
+        }
+
+        {
+            // A plain char const* does not say that it is null-terminated.
+            iris::Function_declaration const& declaration = header_module.export_declarations.function_declarations[1];
+            CHECK(declaration.name == "get_characters");
+            REQUIRE(declaration.type.output_parameter_types.size() == 1);
+            CHECK(declaration.type.output_parameter_types[0] == iris::create_c_char_pointer_type_reference(false));
+        }
+    }
+
     TEST_CASE("Macros constants are imported as global variable macros")
     {
         std::filesystem::path const root_directory_path = std::filesystem::temp_directory_path() / "c_header_importer" / "macro_constants";
@@ -1384,7 +1428,8 @@ struct bar
             CHECK(declaration.global_type == iris::Global_variable_type::Macro);
             
             REQUIRE(declaration.type.has_value());
-            CHECK(*declaration.type == iris::create_c_string_type_reference(true));
+            // A string literal is null-terminated.
+            CHECK(*declaration.type == iris::create_c_string_type_reference());
             CHECK(declaration.initial_value == iris::create_statement({ iris::create_constant_expression(*declaration.type, "a string") }));
 
             CHECK(*declaration.source_location == iris::create_source_range_location(header_file_path, 6, 9, 6, 10));

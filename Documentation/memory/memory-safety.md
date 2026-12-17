@@ -43,7 +43,7 @@ unsafe
 
 ## Bounds (Spatial Safety)
 
-Indexing an `Array_slice`, `String_view`, `Constant_array`, `Fixed_capacity_array` or SoA view is checked against its length at run time, and so are `view(start, end)` ranges on slices, string views, SoA views and arrays. For a `Fixed_capacity_array` the length is the number of elements pushed, not the capacity. Out-of-bounds accesses abort with a message such as `Out-of-bounds array slice access in 'my_module.my_function'!` or `Out-of-bounds view in 'my_module.my_function'!`. Build with `--no-bounds-checks` to remove the checks.
+Indexing an `Array_slice`, `String_view`, `Constant_array`, `Fixed_capacity_array` or SoA view is checked against its length at run time, and so are `view(start, end)` ranges on slices, string views, SoA views and arrays. For a `Fixed_capacity_array` the length is the number of elements pushed, not the capacity. Out-of-bounds accesses abort with a message such as `Out-of-bounds array slice access in 'my_module.my_function'!` or `Out-of-bounds view in 'my_module.my_function'!`. `create_c_string_from_array` is checked the same way: it aborts with `C string has no null terminator in 'my_module.my_function'!`. Build with `--no-bounds-checks` to remove the checks.
 
 A checked module rejects the operations that skip those checks:
 
@@ -52,6 +52,9 @@ A checked module rejects the operations that skip those checks:
 | `pointer[index]` | index an `Array_slice` or `String_view` |
 | `offset_pointer(pointer, offset)` | `slice.view(start, end)` or `array.view(start, end)` |
 | `create_array_slice_from_pointer`, `create_string_view_from_pointer`, `create_soa_array_view_from_pointer` | assign an array to a slice, `view()`, `create_string_view_from_c_string`; or create the view in an unchecked module and pass it to checked code |
+| `create_string_view_from_c_string` of a `*C_char` | pass a `C_string`: a `"..."c` literal, or `create_c_string_from_array(buffer)` |
+| `create_c_string_from_pointer(pointer)` | `create_c_string_from_array(buffer)`, which checks that there is a terminator; or declare the C function to return a `C_string` (see [Importing C](../interop/importing-c.md#c-strings)) |
+| `zero_initialized` or `uninitialized` of a type that contains a `C_string` | give the `C_string` a value, or make it an `Optional::<C_string>` |
 | `{ data: ..., length: ... }` for a slice or view (`{}` is fine) | as above; for part of an array, `{ data: &array[first], length: count }` becomes `array.view(first, first + count)` |
 | `reinterpret_as` from a non-pointer value (such as an integer) to a pointer | keep the pointer you were given |
 | `reinterpret_as` to or from a slice, a view, or a struct or array that contains a pointer | create the slice with `view()` or from an array |

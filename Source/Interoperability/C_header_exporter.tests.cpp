@@ -184,6 +184,24 @@ namespace iris::c
         CHECK(exported_cpp_header.content == full_expected_content);
     }
 
+    TEST_CASE("Export C_string type", "[C_header_exporter][C_string]")
+    {
+        std::string_view const input = R"RAW(module my.namespace;
+
+export function get_name(prefix: C_string, suffix: Optional::<C_string>) -> (result: C_string);
+export function find_name(names: *C_string) -> (result: Optional::<C_string>);
+)RAW";
+
+        std::string_view const expected = R"RAW(
+/** IRIS_META v=1 module=my.namespace name=get_name kind=function */
+C_string my_namespace_get_name(C_string prefix, Optional_C_string suffix);
+/** IRIS_META v=1 module=my.namespace name=find_name kind=function */
+Optional_C_string my_namespace_find_name(C_string const* names);
+)RAW";
+
+        test_c_exporter(input, {}, {}, expected);
+    }
+
     TEST_CASE("Export Optional type", "[C_header_exporter][Optional]")
     {
         std::string_view const source = R"RAW(module my.namespace;

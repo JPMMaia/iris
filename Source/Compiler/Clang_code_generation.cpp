@@ -1428,7 +1428,12 @@ namespace iris::compiler
                         // When the argument is an indirection expression (e.g. *y where y: *Float32),
                         // the value has already been loaded once (from y's alloca to get the pointer),
                         // but the actual pointee value still needs to be loaded before promotion.
-                        if (loaded_value->getType()->isPointerTy() && !is_non_void_pointer(*original_argument_type))
+                        bool const is_pointer_value =
+                            is_non_void_pointer(*original_argument_type) ||
+                            iris::is_c_string_type_reference(*original_argument_type) ||
+                            iris::is_optional_represented_as_pointer(*original_argument_type);
+
+                        if (loaded_value->getType()->isPointerTy() && !is_pointer_value)
                         {
                             llvm::Type* const original_argument_llvm_type = type_reference_to_llvm_type(llvm_context, llvm_data_layout, *original_argument_type, type_database);
                             loaded_value = create_load_instruction(llvm_builder, llvm_data_layout, original_argument_llvm_type, loaded_value);
@@ -3163,6 +3168,9 @@ namespace iris::compiler
                 }
                 case iris::Fundamental_type::C_longdouble: {
                     return clang_ast_context.LongDoubleTy;
+                }
+                case iris::Fundamental_type::C_string: {
+                    return clang_ast_context.getPointerType(clang_ast_context.CharTy.withConst());
                 }
             }
         }

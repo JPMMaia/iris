@@ -381,6 +381,29 @@ namespace iris::c
 
     std::optional<iris::Type_reference> create_type_reference(C_declarations const& declarations, CXCursor cursor, CXType type);
 
+    // The C_string and Optional_C_string typedefs of iris_builtin.h say that a char const* is
+    // null-terminated, which plain char const* does not.
+    std::optional<iris::Type_reference> get_c_string_typedef_type_reference(std::string_view const typedef_name, CXType const type)
+    {
+        if (typedef_name != "C_string" && typedef_name != "Optional_C_string")
+            return std::nullopt;
+
+        CXType const canonical_type = clang_getCanonicalType(type);
+        if (canonical_type.kind != CXType_Pointer)
+            return std::nullopt;
+
+        CXType const pointee_type = clang_getPointeeType(canonical_type);
+        if (pointee_type.kind != CXType_Char_S && pointee_type.kind != CXType_Char_U)
+            return std::nullopt;
+        if (!clang_isConstQualifiedType(pointee_type))
+            return std::nullopt;
+
+        if (typedef_name == "C_string")
+            return iris::create_c_string_type_reference();
+
+        return iris::create_optional_type_reference({ iris::create_c_string_type_reference() });
+    }
+
     std::optional<iris::Type_reference> create_array_parameter_type_reference(C_declarations const& declarations, CXCursor const cursor, CXType const array_type)
     {
         CXType const element_type = clang_getArrayElementType(array_type);
@@ -635,6 +658,10 @@ namespace iris::c
             String const type_spelling = { clang_getTypedefName(type) };
             std::string_view const typedef_name = type_spelling.string_view();
 
+            std::optional<iris::Type_reference> c_string_type_reference = get_c_string_typedef_type_reference(typedef_name, type);
+            if (c_string_type_reference.has_value())
+                return std::move(c_string_type_reference.value());
+
             if (typedef_name.starts_with("__builtin_"))
             {
                 iris::Builtin_type_reference reference
@@ -779,6 +806,9 @@ namespace iris::c
         std::string_view const underlying_type_name = remove_type(underlying_type_spelling.string_view());
 
         if (type_name == underlying_type_name)
+            return std::nullopt;
+
+        if (get_c_string_typedef_type_reference(type_name, type).has_value())
             return std::nullopt;
 
         std::pmr::string declaration_name = std::pmr::string{type_name};
@@ -1451,7 +1481,7 @@ namespace iris::c
         CXType const variable_type = clang_getCursorType(cursor);
         bool const is_const = clang_isConstQualifiedType(variable_type);
 
-        std::optional<iris::Type_reference> const type_reference = create_type_reference(declarations, cursor, variable_type);
+        std::optional<iris::Type_reference> type_reference = create_type_reference(declarations, cursor, variable_type);
         if (!type_reference.has_value())
             return std::nullopt;
 
@@ -1460,6 +1490,16 @@ namespace iris::c
         );
 
         std::optional<iris::Statement> initial_value = get_global_variable_initial_value(cursor, type_reference.value());
+
+        // A macro that expands to a string literal is null-terminated.
+        if (is_macro && initial_value.has_value() && iris::is_c_string(type_reference.value()) && !iris::is_c_string_type_reference(type_reference.value()))
+        {
+            if (initial_value->expressions.size() == 1 && std::holds_alternative<iris::Constant_expression>(initial_value->expressions[0].data))
+            {
+                type_reference = iris::create_c_string_type_reference();
+                std::get<iris::Constant_expression>(initial_value->expressions[0].data).type = type_reference.value();
+            }
+        }
 
         auto const calculate_global_type = [&]() -> iris::Global_variable_type 
         {
@@ -2644,7 +2684,8 @@ namespace iris::c
                 add_expression(statement, iris::create_constant_expression(value_type, "0.0"));
                 return;
             }
-            case iris::Fundamental_type::String_view: {
+            case iris::Fundamental_type::String_view:
+            case iris::Fundamental_type::C_string: {
                 add_expression(statement, iris::create_constant_expression(value_type, ""));
                 return;
             }

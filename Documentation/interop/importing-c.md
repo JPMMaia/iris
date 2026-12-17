@@ -32,7 +32,7 @@ export function run() -> ()
 }
 ```
 
-The `"…"c` suffix converts a string literal to `*C_char`, which is what `printf` expects.
+The `"…"c` suffix makes a string literal a `C_string`, which converts to the `*C_char` that `printf` expects.
 
 ## Importing a Custom C Header
 
@@ -84,6 +84,30 @@ When the imported C header uses C types, Iris provides matching built-in types:
 | `unsigned int` | `C_unsigned_int` |
 | `bool` / `_Bool` | `C_bool` |
 | `void *` | `*mutable Byte` |
+| `char const*` | `*C_char` |
+| `C_string`, from `iris_builtin.h` | `C_string` |
+| `Optional_C_string`, from `iris_builtin.h` | `Optional::<C_string>` |
+
+## C Strings
+
+A `char const*` in C may or may not point at a null-terminated string, so it is imported as a
+`*C_char`. Getting a `C_string` from one is an unchecked operation (`create_c_string_from_pointer`).
+
+When you write the header, say what the pointer is instead. `iris_builtin.h` declares two typedefs
+with the layout of `char const*`:
+
+```c
+#include "iris_builtin.h"
+
+// A null-terminated string that is never null.
+C_string my_get_name(void);
+// A null-terminated string, or null.
+Optional_C_string my_find_name(C_string key);
+```
+
+They are imported as `C_string` and `Optional::<C_string>`, so checked code can use the results
+without an `unsafe` block. A macro that expands to a string literal, such as `PRIi64`, is imported
+as a `C_string` too.
 
 ## Pointer Members and `Optional`
 

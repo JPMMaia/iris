@@ -74,7 +74,7 @@ namespace iris
     bool is_optional_represented_as_pointer(Type_reference const& type)
     {
         std::optional<Type_reference> const value_type = get_optional_value_type(type);
-        return value_type.has_value() && is_pointer(value_type.value());
+        return value_type.has_value() && (is_pointer(value_type.value()) || is_c_string_type_reference(value_type.value()));
     }
 
     Type_reference create_bool_type_reference()
@@ -875,7 +875,17 @@ namespace iris
         return false;
     }
 
-    Type_reference create_c_string_type_reference(bool const is_mutable)
+    Type_reference create_c_string_type_reference()
+    {
+        return create_fundamental_type_type_reference(Fundamental_type::C_string);
+    }
+
+    bool is_c_string_type_reference(Type_reference const& type)
+    {
+        return std::holds_alternative<Fundamental_type>(type.data) && std::get<Fundamental_type>(type.data) == Fundamental_type::C_string;
+    }
+
+    Type_reference create_c_char_pointer_type_reference(bool const is_mutable)
     {
         return Type_reference
         {
@@ -895,6 +905,9 @@ namespace iris
 
     bool is_c_string(Type_reference const& type_reference)
     {
+        if (is_c_string_type_reference(type_reference))
+            return true;
+
         if (std::holds_alternative<Pointer_type>(type_reference.data))
         {
             Pointer_type const& pointer_type = std::get<Pointer_type>(type_reference.data);
@@ -1272,6 +1285,7 @@ namespace iris
                 case Fundamental_type::C_longlong: output += "C_longlong"; break;
                 case Fundamental_type::C_ulonglong: output += "C_ulonglong"; break;
                 case Fundamental_type::C_longdouble: output += "C_longdouble"; break;
+                case Fundamental_type::C_string: output += "C_string"; break;
                 }
             }
             else if (std::holds_alternative<Decimal_type>(type.data))

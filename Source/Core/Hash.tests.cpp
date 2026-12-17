@@ -451,6 +451,13 @@ TEST_CASE("Types of different kinds do not hash alike", "[Core][Hash]")
 
     CHECK(hash_of_type(pointer_to(create_fundamental_type(iris::Fundamental_type::Bool)))
         != hash_of_type(create_fundamental_type(iris::Fundamental_type::Bool)));
+
+    // A C_string has the bits of a *C_char, but it is a different type.
+    CHECK(hash_of_type(iris::create_c_string_type_reference())
+        != hash_of_type(pointer_to(create_fundamental_type(iris::Fundamental_type::C_char))));
+
+    CHECK(hash_of_type(iris::create_c_string_type_reference())
+        != hash_of_type(create_fundamental_type(iris::Fundamental_type::String_view)));
 }
 
 TEST_CASE("The same type still hashes the same after the kind tag", "[Core][Hash]")

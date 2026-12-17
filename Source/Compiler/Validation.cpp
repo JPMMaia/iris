@@ -224,6 +224,113 @@ namespace iris::compiler
         return first_pointer.element_type == second_pointer.element_type;
     }
 
+    static bool is_underlying_c_string(
+        Declaration_database const& declaration_database,
+        iris::Type_reference const& type
+    )
+    {
+        std::optional<iris::Type_reference> const underlying_type = get_underlying_type(declaration_database, type);
+        return underlying_type.has_value() && iris::is_c_string_type_reference(underlying_type.value());
+    }
+
+    // Whether a C_string element would become a different type in the destination. Through a pointer
+    // or a mutable slice, that would let code store an unterminated *C_char where a C_string is read.
+    static bool is_c_string_element_conversion(
+        Declaration_database const& declaration_database,
+        iris::Type_reference const& destination_element_type,
+        iris::Type_reference const& source_element_type
+    )
+    {
+        return is_underlying_c_string(declaration_database, source_element_type) && !is_underlying_c_string(declaration_database, destination_element_type);
+    }
+
+    // Explains why a value cannot become a C_string, or nothing when the destination is not one.
+    static std::string_view get_c_string_conversion_hint(
+        Declaration_database const& declaration_database,
+        std::optional<iris::Type_reference> const& destination,
+        std::optional<iris::Type_reference> const& source
+    )
+    {
+        if (!destination.has_value() || !source.has_value())
+            return {};
+
+        std::optional<iris::Type_reference> destination_type = get_underlying_type(declaration_database, destination.value());
+        std::optional<iris::Type_reference> const source_type = get_underlying_type(declaration_database, source.value());
+        if (!destination_type.has_value() || !source_type.has_value())
+            return {};
+
+        bool const is_optional = iris::is_optional_type_reference(destination_type.value());
+        if (is_optional)
+            destination_type = get_optional_value_type(destination_type.value());
+
+        if (!destination_type.has_value() || !iris::is_c_string_type_reference(destination_type.value()))
+            return {};
+
+        if (!is_optional && is_null_pointer_type(source_type.value()))
+            return "C_string cannot be null. Use Optional::<C_string>.";
+
+        if (is_pointer(source_type.value()))
+            return "A *C_char is not known to be null-terminated. Use a \"...\"c literal, create_c_string_from_array(), or create_c_string_from_pointer() in an unsafe block.";
+
+        return {};
+    }
+
+    static std::string add_c_string_conversion_hint(
+        std::string message,
+        Declaration_database const& declaration_database,
+        std::optional<iris::Type_reference> const& destination,
+        std::optional<iris::Type_reference> const& source
+    )
+    {
+        std::string_view const hint = get_c_string_conversion_hint(declaration_database, destination, source);
+        if (!hint.empty())
+        {
+            message += ' ';
+            message += hint;
+        }
+        return message;
+    }
+
+    bool can_assign_type(
+        Declaration_database const& declaration_database,
+        std::optional<iris::Type_reference> const& destination,
+        std::optional<iris::Type_reference> const& source
+    );
+
+    // A C_string and a pointer to characters, which meet as a read-only *C_char.
+    static bool are_c_string_and_c_char_pointer(
+        Declaration_database const& declaration_database,
+        std::optional<iris::Type_reference> const& first,
+        std::optional<iris::Type_reference> const& second
+    )
+    {
+        if (!first.has_value() || !second.has_value())
+            return false;
+
+        std::optional<iris::Type_reference> const first_underlying_type = get_underlying_type(declaration_database, first.value());
+        std::optional<iris::Type_reference> const second_underlying_type = get_underlying_type(declaration_database, second.value());
+        if (!first_underlying_type.has_value() || !second_underlying_type.has_value())
+            return false;
+
+        bool const is_first_c_string = iris::is_c_string_type_reference(first_underlying_type.value());
+        bool const is_second_c_string = iris::is_c_string_type_reference(second_underlying_type.value());
+        if (is_first_c_string == is_second_c_string)
+            return false;
+
+        return iris::is_c_string(is_first_c_string ? second_underlying_type.value() : first_underlying_type.value());
+    }
+
+    // A C_string converts to *C_char and to Optional::<C_string> wherever a value is stored, even
+    // where the types must otherwise be compatible.
+    static bool is_c_string_conversion(
+        Declaration_database const& declaration_database,
+        std::optional<iris::Type_reference> const& destination,
+        std::optional<iris::Type_reference> const& source
+    )
+    {
+        return source.has_value() && is_underlying_c_string(declaration_database, source.value()) && can_assign_type(declaration_database, destination, source);
+    }
+
     bool can_assign_type(
         Declaration_database const& declaration_database,
         std::optional<iris::Type_reference> const& destination,
@@ -271,7 +378,7 @@ namespace iris::compiler
             if (is_null_pointer_type(source_type))
                 return true;
 
-            if (is_pointer(source_type))
+            if (is_pointer(source_type) || iris::is_c_string_type_reference(source_type))
                 return can_assign_type(declaration_database, get_optional_value_type(destination_type), source_type);
         }
 
@@ -279,6 +386,17 @@ namespace iris::compiler
         {
             if (is_null_pointer_type(source_type))
                 return true;
+
+            // A C_string is a read-only *C_char that is known to be null-terminated.
+            if (iris::is_c_string_type_reference(source_type))
+            {
+                iris::Pointer_type const& destination_pointer_type = std::get<iris::Pointer_type>(destination_type.data);
+                if (destination_pointer_type.is_mutable || destination_pointer_type.element_type.empty())
+                    return false;
+
+                std::optional<iris::Type_reference> const element_type = get_underlying_type(declaration_database, destination_pointer_type.element_type[0]);
+                return element_type.has_value() && element_type.value() == iris::create_fundamental_type_type_reference(iris::Fundamental_type::C_char);
+            }
 
             if (!is_pointer(source_type))
                 return false;
@@ -293,6 +411,9 @@ namespace iris::compiler
                 return true;
 
             if (source_pointer_type.element_type.empty())
+                return false;
+
+            if (is_c_string_element_conversion(declaration_database, destination_pointer_type.element_type[0], source_pointer_type.element_type[0]))
                 return false;
 
             return can_assign_type(declaration_database, destination_pointer_type.element_type[0], source_pointer_type.element_type[0]);
@@ -318,6 +439,9 @@ namespace iris::compiler
                 if (destination_array_slice_type.element_type.empty() || source_array_slice_type.element_type.empty())
                     return false;
 
+                if (destination_array_slice_type.is_mutable && is_c_string_element_conversion(declaration_database, destination_array_slice_type.element_type[0], source_array_slice_type.element_type[0]))
+                    return false;
+
                 return can_assign_type(declaration_database, destination_array_slice_type.element_type[0], source_array_slice_type.element_type[0]);
             }
             else if (std::holds_alternative<iris::Constant_array_type>(source_type.data))
@@ -330,6 +454,9 @@ namespace iris::compiler
                 if (destination_array_slice_type.element_type.empty() || constant_array_type.value_type.empty())
                     return false;
 
+                if (destination_array_slice_type.is_mutable && is_c_string_element_conversion(declaration_database, destination_array_slice_type.element_type[0], constant_array_type.value_type[0]))
+                    return false;
+
                 return can_assign_type(declaration_database, destination_array_slice_type.element_type[0], constant_array_type.value_type[0]);
             }
             else if (std::holds_alternative<iris::Fixed_capacity_array_type>(source_type.data))
@@ -337,6 +464,9 @@ namespace iris::compiler
                 iris::Fixed_capacity_array_type const& fixed_capacity_array_type = std::get<iris::Fixed_capacity_array_type>(source_type.data);
 
                 if (destination_array_slice_type.element_type.empty() || fixed_capacity_array_type.value_type.empty())
+                    return false;
+
+                if (destination_array_slice_type.is_mutable && is_c_string_element_conversion(declaration_database, destination_array_slice_type.element_type[0], fixed_capacity_array_type.value_type[0]))
                     return false;
 
                 return can_assign_type(declaration_database, destination_array_slice_type.element_type[0], fixed_capacity_array_type.value_type[0]);
@@ -1444,7 +1574,7 @@ namespace iris::compiler
         {
             std::optional<iris::Type_reference> const& type_reference = get_expression_type_from_type_info(expression_types, 0);
 
-            if (!are_compatible_types(declaration_database, declaration.type, type_reference))
+            if (!are_compatible_types(declaration_database, declaration.type, type_reference) && !is_c_string_conversion(declaration_database, declaration.type, type_reference))
             {
                 std::pmr::string const provided_type_name = iris::format_type_reference(core_module.dependencies, type_reference, temporaries_allocator, temporaries_allocator);
                 std::pmr::string const expected_type_name = iris::format_type_reference(core_module.dependencies, declaration.type, temporaries_allocator, temporaries_allocator);
@@ -1454,7 +1584,7 @@ namespace iris::compiler
                     create_error_diagnostic_with_code(
                         core_module.source_file_path,
                         get_statement_source_range(declaration.initial_value),
-                        std::format("Expression type '{}' does not match expected type '{}'.", provided_type_name, expected_type_name),
+                        add_c_string_conversion_hint(std::format("Expression type '{}' does not match expected type '{}'.", provided_type_name, expected_type_name), declaration_database, declaration.type, type_reference),
                         Diagnostic_code::Type_mismatch,
                         create_diagnostic_mismatch_type_data(type_reference, declaration.type)
                     )
@@ -1535,7 +1665,7 @@ namespace iris::compiler
 
             std::optional<Type_reference> const& default_value_type = get_expression_type_from_type_info(expression_types, 0);
 
-            if (!are_compatible_types(declaration_database, default_value_type, member_type))
+            if (!are_compatible_types(declaration_database, default_value_type, member_type) && !is_c_string_conversion(declaration_database, member_type, default_value_type))
             {
                 std::pmr::string const provided_type_name = iris::format_type_reference(core_module.dependencies, default_value_type, temporaries_allocator, temporaries_allocator);
                 std::pmr::string const expected_type_name = iris::format_type_reference(core_module.dependencies, member_type, temporaries_allocator, temporaries_allocator);
@@ -1544,10 +1674,15 @@ namespace iris::compiler
                     create_error_diagnostic_with_code(
                         core_module.source_file_path,
                         get_statement_source_range(member_default_value),
-                        std::format(
-                            "Expression type '{}' does not match expected type '{}'.",
-                            provided_type_name,
-                            expected_type_name
+                        add_c_string_conversion_hint(
+                            std::format(
+                                "Expression type '{}' does not match expected type '{}'.",
+                                provided_type_name,
+                                expected_type_name
+                            ),
+                            declaration_database,
+                            member_type,
+                            default_value_type
                         ),
                         Diagnostic_code::Type_mismatch,
                         create_diagnostic_mismatch_type_data(default_value_type, member_type)
@@ -2392,7 +2527,7 @@ namespace iris::compiler
                 create_error_diagnostic(
                     parameters.core_module.source_file_path,
                     source_range,
-                    std::format("Type mismatch: expected '{}', but got '{}'.", expected_type_name, body_type_name)
+                    add_c_string_conversion_hint(std::format("Type mismatch: expected '{}', but got '{}'.", expected_type_name, body_type_name), parameters.declaration_database, expected_return_type, body_type)
                 )
             };
         }
@@ -2491,11 +2626,18 @@ namespace iris::compiler
         iris::Call_expression const& expression
     );
 
+    static std::pmr::vector<iris::compiler::Diagnostic> validate_c_string_indexing(
+        Validate_expression_parameters const& parameters
+    );
+
     std::pmr::vector<iris::compiler::Diagnostic> validate_expression(
         Validate_expression_parameters const& parameters
     )
     {
         std::pmr::vector<iris::compiler::Diagnostic> diagnostics = validate_expression_by_kind(parameters);
+
+        std::pmr::vector<iris::compiler::Diagnostic> c_string_diagnostics = validate_c_string_indexing(parameters);
+        diagnostics.insert(diagnostics.end(), std::make_move_iterator(c_string_diagnostics.begin()), std::make_move_iterator(c_string_diagnostics.end()));
 
         std::pmr::vector<iris::compiler::Diagnostic> safety_diagnostics = validate_spatial_safety(parameters);
         diagnostics.insert(diagnostics.end(), std::make_move_iterator(safety_diagnostics.begin()), std::make_move_iterator(safety_diagnostics.end()));
@@ -2520,7 +2662,7 @@ namespace iris::compiler
 
         iris::Type_reference const& value = underlying_type.value();
 
-        if (is_pointer(value) || is_null_pointer_type(value) || is_function_pointer(value) || iris::is_string_view_type_reference(value))
+        if (is_pointer(value) || is_null_pointer_type(value) || is_function_pointer(value) || iris::is_string_view_type_reference(value) || iris::is_c_string_type_reference(value))
             return true;
 
         if (std::holds_alternative<iris::Array_slice_type>(value.data) || std::holds_alternative<iris::Soa_array_view_type>(value.data) || std::holds_alternative<iris::Optional_type>(value.data))
@@ -2674,6 +2816,79 @@ namespace iris::compiler
         return contains_pointer(declaration_database, type, 0) && !is_plain_pointer(declaration_database, type);
     }
 
+    // Whether zero-filling a value of this type would make a C_string null. An Optional::<C_string>
+    // may be null, and a slice of C_strings is empty when zero-filled.
+    static bool contains_non_optional_c_string(
+        Declaration_database const& declaration_database,
+        iris::Type_reference const& type,
+        std::uint32_t const depth
+    )
+    {
+        if (depth > 16)
+            return false;
+
+        std::optional<iris::Type_reference> const underlying_type = get_underlying_type(declaration_database, type);
+        if (!underlying_type.has_value())
+            return false;
+
+        iris::Type_reference const& value = underlying_type.value();
+
+        if (iris::is_c_string_type_reference(value))
+            return true;
+
+        if (std::holds_alternative<iris::Constant_array_type>(value.data))
+        {
+            iris::Constant_array_type const& array_type = std::get<iris::Constant_array_type>(value.data);
+            return !array_type.value_type.empty() && array_type.size > 0 && contains_non_optional_c_string(declaration_database, array_type.value_type[0], depth + 1);
+        }
+
+        if (std::holds_alternative<iris::Custom_type_reference>(value.data))
+        {
+            iris::Custom_type_reference const& custom_type_reference = std::get<iris::Custom_type_reference>(value.data);
+            std::optional<Declaration> const declaration = find_underlying_declaration(declaration_database, custom_type_reference.module_reference.name, custom_type_reference.name);
+            if (!declaration.has_value())
+                return false;
+
+            if (std::holds_alternative<iris::Struct_declaration const*>(declaration->data))
+            {
+                iris::Struct_declaration const& struct_declaration = *std::get<iris::Struct_declaration const*>(declaration->data);
+                return std::any_of(struct_declaration.member_types.begin(), struct_declaration.member_types.end(), [&](iris::Type_reference const& member_type) { return contains_non_optional_c_string(declaration_database, member_type, depth + 1); });
+            }
+
+            if (std::holds_alternative<iris::Union_declaration const*>(declaration->data))
+            {
+                iris::Union_declaration const& union_declaration = *std::get<iris::Union_declaration const*>(declaration->data);
+                return std::any_of(union_declaration.member_types.begin(), union_declaration.member_types.end(), [&](iris::Type_reference const& member_type) { return contains_non_optional_c_string(declaration_database, member_type, depth + 1); });
+            }
+        }
+
+        return false;
+    }
+
+    // Reading a character of a C_string by index would need its length, which only a scan finds.
+    static std::pmr::vector<iris::compiler::Diagnostic> validate_c_string_indexing(
+        Validate_expression_parameters const& parameters
+    )
+    {
+        iris::Expression const& expression = parameters.statement.expressions[parameters.expression_index];
+        if (!std::holds_alternative<iris::Access_array_expression>(expression.data))
+            return {};
+
+        iris::Access_array_expression const& access_expression = std::get<iris::Access_array_expression>(expression.data);
+        std::optional<iris::Type_reference> const indexed_type = get_expression_type_from_type_info(parameters.expression_types, access_expression.expression);
+        if (!indexed_type.has_value() || !is_underlying_c_string(parameters.declaration_database, indexed_type.value()))
+            return {};
+
+        return
+        {
+            create_error_diagnostic(
+                parameters.core_module.source_file_path,
+                expression.source_range,
+                "A C_string cannot be indexed. Convert it to a String_view with create_string_view_from_c_string() first."
+            )
+        };
+    }
+
     // `s.p` or `s->p` where member p of s is counted by another member (C counted_by). Indexing it is
     // checked against that count.
     static bool is_counted_member_access(
@@ -2804,12 +3019,36 @@ namespace iris::compiler
             if (builtin_name == "create_array_slice_from_pointer" || builtin_name == "create_string_view_from_pointer" || builtin_name == "create_soa_array_view_from_pointer")
                 return report(std::format("'{}' trusts its length argument. Create slices and views in an unchecked module or an unsafe block, and pass them to checked code.", builtin_name));
 
+            if (builtin_name == "create_c_string_from_pointer")
+                return report("'create_c_string_from_pointer' trusts that the characters are null-terminated. Use a \"...\"c literal or create_c_string_from_array(), or do it in an unsafe block.");
+
+            if (builtin_name == "create_string_view_from_c_string" && !call_expression.arguments.empty())
+            {
+                std::optional<iris::Type_reference> const argument_type = get_expression_type_from_type_info(parameters.expression_types, call_expression.arguments[0]);
+                std::optional<iris::Type_reference> const underlying_argument_type = argument_type.has_value() ? get_underlying_type(parameters.declaration_database, argument_type.value()) : std::nullopt;
+                if (underlying_argument_type.has_value() && is_pointer(underlying_argument_type.value()))
+                    return report("'create_string_view_from_c_string' of a *C_char trusts that it is null-terminated. Pass a C_string, or do it in an unsafe block.");
+            }
+
             return {};
         }
 
         if (std::holds_alternative<iris::Instantiate_expression>(expression.data))
         {
             iris::Instantiate_expression const& instantiate_expression = std::get<iris::Instantiate_expression>(expression.data);
+
+            if (instantiate_expression.type == iris::Instantiate_expression_type::Zero_initialized || instantiate_expression.type == iris::Instantiate_expression_type::Uninitialized)
+            {
+                std::optional<iris::Type_reference> const instantiated_type = get_expression_type_from_type_info(parameters.expression_types, parameters.expression_index);
+                if (instantiated_type.has_value() && contains_non_optional_c_string(parameters.declaration_database, instantiated_type.value(), 0))
+                {
+                    if (instantiate_expression.type == iris::Instantiate_expression_type::Zero_initialized)
+                        return report("'zero_initialized' makes a C_string null. Give it a value, use Optional::<C_string>, or do it in an unsafe block.");
+
+                    return report("'uninitialized' leaves a C_string with an unknown address. Give it a value, use Optional::<C_string>, or do it in an unsafe block.");
+                }
+            }
+
             if (instantiate_expression.members.empty())
                 return {};
 
@@ -3515,6 +3754,21 @@ namespace iris::compiler
         }
         else if (is_equality_binary_operation(operation))
         {
+            if (iris::is_c_string_type_reference(type))
+            {
+                return
+                {
+                    create_error_diagnostic(
+                        parameters.core_module.source_file_path,
+                        source_range,
+                        std::format(
+                            "Binary operation '{}' on C_string values would compare their addresses. Compare their characters with iris.string.equals after create_string_view_from_c_string(), or call strcmp.",
+                            iris::binary_operation_symbol_to_string(operation)
+                        )
+                    )
+                };
+            }
+
             if (is_pointer(type) || is_null_pointer_type(type))
             {
                 iris::Type_reference const& right_hand_side_type = right_hand_side_type_optional.value();
@@ -3646,10 +3900,15 @@ namespace iris::compiler
                 create_error_diagnostic(
                     parameters.core_module.source_file_path,
                     right_hand_side_expression.source_range,
-                    std::format(
-                        "Expected type is '{}' but got '{}'.",
-                        left_hand_side_type_name,
-                        right_hand_side_type_name
+                    add_c_string_conversion_hint(
+                        std::format(
+                            "Expected type is '{}' but got '{}'.",
+                            left_hand_side_type_name,
+                            right_hand_side_type_name
+                        ),
+                        parameters.declaration_database,
+                        left_hand_side_type_optional,
+                        right_hand_side_type_optional
                     )
                 )
             };
@@ -4095,16 +4354,69 @@ namespace iris::compiler
             }
             else if (builtin_type_reference.value == "create_string_view_from_c_string")
             {
+                // Takes a C_string. A *C_char is still accepted, and validate_spatial_safety reports it.
+                iris::Type_reference parameter_type = create_c_string_type_reference();
+
+                if (expression.arguments.size() > 0)
+                {
+                    std::optional<Type_info> const first_argument_type_info = get_expression_type_info(parameters.core_module.name, nullptr, parameters.scope, parameters.statement, parameters.statement.expressions[expression.arguments[0].expression_index], std::nullopt, parameters.declaration_database);
+                    std::optional<iris::Type_reference> const underlying_argument_type = first_argument_type_info.has_value() ? get_underlying_type(parameters.declaration_database, first_argument_type_info->type) : std::nullopt;
+                    if (underlying_argument_type.has_value() && is_pointer(underlying_argument_type.value()))
+                        parameter_type = create_c_char_pointer_type_reference(false);
+                }
+
                 return iris::Function_pointer_type
                 {
                     .type = iris::Function_type
                     {
-                        .input_parameter_types = { create_c_string_type_reference(false) },
+                        .input_parameter_types = { std::move(parameter_type) },
                         .output_parameter_types = { create_string_view_type_reference() },
                         .is_variadic = false,
                     },
                     .input_parameter_names = {"value"},
                     .output_parameter_names = {"string_view"}
+                };
+            }
+            else if (builtin_type_reference.value == "create_c_string_from_array")
+            {
+                // Accepts a Constant_array::<C_char, N> of any N, or a slice of C_char.
+                iris::Type_reference characters_type = create_array_slice_type_reference({ create_fundamental_type_type_reference(iris::Fundamental_type::C_char) }, false);
+
+                if (expression.arguments.size() > 0)
+                {
+                    std::optional<Type_info> const first_argument_type_info = get_expression_type_info(parameters.core_module.name, nullptr, parameters.scope, parameters.statement, parameters.statement.expressions[expression.arguments[0].expression_index], std::nullopt, parameters.declaration_database);
+                    std::optional<iris::Type_reference> const underlying_argument_type = first_argument_type_info.has_value() ? get_underlying_type(parameters.declaration_database, first_argument_type_info->type) : std::nullopt;
+                    if (underlying_argument_type.has_value() && std::holds_alternative<iris::Constant_array_type>(underlying_argument_type->data))
+                    {
+                        iris::Constant_array_type const& constant_array_type = std::get<iris::Constant_array_type>(underlying_argument_type->data);
+                        characters_type = create_constant_array_type_reference({ create_fundamental_type_type_reference(iris::Fundamental_type::C_char) }, constant_array_type.size);
+                    }
+                }
+
+                return iris::Function_pointer_type
+                {
+                    .type = iris::Function_type
+                    {
+                        .input_parameter_types = { std::move(characters_type) },
+                        .output_parameter_types = { create_c_string_type_reference() },
+                        .is_variadic = false,
+                    },
+                    .input_parameter_names = {"characters"},
+                    .output_parameter_names = {"c_string"}
+                };
+            }
+            else if (builtin_type_reference.value == "create_c_string_from_pointer")
+            {
+                return iris::Function_pointer_type
+                {
+                    .type = iris::Function_type
+                    {
+                        .input_parameter_types = { create_c_char_pointer_type_reference(false) },
+                        .output_parameter_types = { create_optional_type_reference({ create_c_string_type_reference() }) },
+                        .is_variadic = false,
+                    },
+                    .input_parameter_names = {"value"},
+                    .output_parameter_names = {"c_string"}
                 };
             }
             else if (builtin_type_reference.value == "create_string_view_from_pointer")
@@ -4113,7 +4425,7 @@ namespace iris::compiler
                 {
                     .type = iris::Function_type
                     {
-                        .input_parameter_types = { create_c_string_type_reference(false), create_integer_type_type_reference(64, false) },
+                        .input_parameter_types = { create_c_char_pointer_type_reference(false), create_integer_type_type_reference(64, false) },
                         .output_parameter_types = { create_string_view_type_reference() },
                         .is_variadic = false,
                     },
@@ -5040,11 +5352,16 @@ namespace iris::compiler
                         create_error_diagnostic(
                             parameters.core_module.source_file_path,
                             argument_source_range,
-                            std::format(
-                                "Argument {} type is '{}' but '{}' was provided.",
-                                argument_index,
-                                expected_type_name,
-                                provided_type_name
+                            add_c_string_conversion_hint(
+                                std::format(
+                                    "Argument {} type is '{}' but '{}' was provided.",
+                                    argument_index,
+                                    expected_type_name,
+                                    provided_type_name
+                                ),
+                                parameters.declaration_database,
+                                parameter_type,
+                                argument_type_optional
                             )
                         )
                     }
@@ -7112,12 +7429,17 @@ namespace iris::compiler
                     create_error_diagnostic_with_code(
                         parameters.core_module.source_file_path,
                         member_value_expression.source_range,
-                        std::format(
-                            "Cannot assign value of type '{}' to member '{}.{}' of type '{}'.",
-                            provided_type_name,
-                            iris::format_type_reference(parameters.core_module.dependencies, type_to_instantiate, parameters.temporaries_allocator, parameters.temporaries_allocator),
-                            pair.member_name,
-                            expected_type_name
+                        add_c_string_conversion_hint(
+                            std::format(
+                                "Cannot assign value of type '{}' to member '{}.{}' of type '{}'.",
+                                provided_type_name,
+                                iris::format_type_reference(parameters.core_module.dependencies, type_to_instantiate, parameters.temporaries_allocator, parameters.temporaries_allocator),
+                                pair.member_name,
+                                expected_type_name
+                            ),
+                            parameters.declaration_database,
+                            member_type,
+                            assigned_value_type
                         ),
                         Diagnostic_code::Type_mismatch,
                         create_diagnostic_mismatch_type_data(assigned_value_type, member_type)
@@ -7546,11 +7868,16 @@ namespace iris::compiler
                     create_error_diagnostic_with_code(
                         parameters.core_module.source_file_path,
                         source_range,
-                        std::format(
-                            "Function '{}' expects a return value of type '{}', but '{}' was provided.",
-                            parameters.function_declaration->name,
-                            expected_type_name,
-                            provided_type_name
+                        add_c_string_conversion_hint(
+                            std::format(
+                                "Function '{}' expects a return value of type '{}', but '{}' was provided.",
+                                parameters.function_declaration->name,
+                                expected_type_name,
+                                provided_type_name
+                            ),
+                            parameters.declaration_database,
+                            expected_type,
+                            underlying_provided_type
                         ),
                         Diagnostic_code::Type_mismatch,
                         create_diagnostic_mismatch_type_data(provided_type, expected_type)
@@ -7772,7 +8099,7 @@ namespace iris::compiler
             parameters.declaration_database
         );
 
-        if (!are_compatible_types(parameters.declaration_database, then_type_optional, else_type_optional) && !are_pointers_differing_in_mutability(parameters.declaration_database, then_type_optional, else_type_optional))
+        if (!are_compatible_types(parameters.declaration_database, then_type_optional, else_type_optional) && !are_pointers_differing_in_mutability(parameters.declaration_database, then_type_optional, else_type_optional) && !are_c_string_and_c_char_pointer(parameters.declaration_database, then_type_optional, else_type_optional))
         {
             std::pmr::string const then_type_name = iris::format_type_reference(parameters.core_module.dependencies, then_type_optional, parameters.temporaries_allocator, parameters.temporaries_allocator);
             std::pmr::string const else_type_name = iris::format_type_reference(parameters.core_module.dependencies, else_type_optional, parameters.temporaries_allocator, parameters.temporaries_allocator);
@@ -8229,10 +8556,15 @@ namespace iris::compiler
                     create_error_diagnostic_with_code(
                         parameters.core_module.source_file_path,
                         right_hand_side.source_range,
-                        std::format(
-                            "Expression type '{}' does not match expected type '{}'.",
-                            provided_type_name,
-                            expected_type_name
+                        add_c_string_conversion_hint(
+                            std::format(
+                                "Expression type '{}' does not match expected type '{}'.",
+                                provided_type_name,
+                                expected_type_name
+                            ),
+                            parameters.declaration_database,
+                            type,
+                            right_hand_side_type
                         ),
                         Diagnostic_code::Type_mismatch,
                         create_diagnostic_mismatch_type_data(right_hand_side_type, type)

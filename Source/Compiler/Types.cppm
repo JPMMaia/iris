@@ -29,6 +29,7 @@ namespace iris::compiler
     export struct Debug_builtin_types
     {
         llvm::DIType* string;
+        llvm::DIType* c_string;
     };
 
     using LLVM_type_map = std::pmr::unordered_map<std::pmr::string, llvm::Type*>;

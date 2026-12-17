@@ -95,6 +95,8 @@ namespace iris::parser
             return iris::Fundamental_type::C_ulonglong;
         if (type_name == "C_longdouble")
             return iris::Fundamental_type::C_longdouble;
+        if (type_name == "C_string")
+            return iris::Fundamental_type::C_string;
         else
             return std::nullopt;
     }

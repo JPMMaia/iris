@@ -115,7 +115,9 @@ namespace iris
     export bool is_floating_point(Type_reference const& type);
     export bool is_any_type(Type_reference const& type);
     
-    export Type_reference create_c_string_type_reference(bool const is_mutable);
+    export Type_reference create_c_string_type_reference();
+    export bool is_c_string_type_reference(Type_reference const& type);
+    export Type_reference create_c_char_pointer_type_reference(bool const is_mutable);
     export bool is_c_string(Type_reference const& type_reference);
 
     export Type_reference create_integer_type_type_reference(std::uint32_t number_of_bits, bool is_signed);

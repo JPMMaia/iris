@@ -4413,7 +4413,7 @@ namespace iris::compiler
         Type_reference const array_slice_type_reference = create_string_view_array_slice_type_reference();
         Value_and_type const slice = instantiate_array_slice(
             std::get<Array_slice_type>(array_slice_type_reference.data).element_type,
-            Value_and_type{ .name = "", .value = data, .type = create_c_string_type_reference(false) },
+            Value_and_type{ .name = "", .value = data, .type = create_c_char_pointer_type_reference(false) },
             Value_and_type{ .name = "", .value = length, .type = create_integer_type_type_reference(64, false) },
             parameters
         );
@@ -5401,6 +5401,79 @@ namespace iris::compiler
 
                 return instantiate_string_view(data_value.value, length, parameters);
             }
+            else if (variable_expression.name == "create_c_string_from_pointer")
+            {
+                if (expression.arguments.size() != 1)
+                    throw Compile_error{ "create_c_string_from_pointer() expects one argument!", parameters.source_position };
+
+                // Optional::<C_string> is the bare pointer, and null is the empty value.
+                Value_and_type const data_value = create_loaded_expression_value(expression.arguments[0].expression_index, statement, parameters);
+
+                return Value_and_type
+                {
+                    .name = "",
+                    .value = data_value.value,
+                    .type = create_optional_type_reference({ create_c_string_type_reference() })
+                };
+            }
+            else if (variable_expression.name == "create_c_string_from_array")
+            {
+                if (expression.arguments.size() != 1)
+                    throw Compile_error{ "create_c_string_from_array() expects one argument!", parameters.source_position };
+
+                Value_and_type const characters_value = create_expression_value(expression.arguments[0].expression_index, statement, parameters);
+                if (!characters_value.type.has_value())
+                    throw Compile_error{ "Cannot deduce argument 0 type of create_c_string_from_array()", parameters.source_position };
+
+                std::optional<Type_reference> const characters_type = get_underlying_type(parameters.declaration_database, characters_value.type.value());
+                if (!characters_type.has_value())
+                    throw Compile_error{ "Cannot deduce argument 0 type of create_c_string_from_array()", parameters.source_position };
+
+                llvm::Value* storage = characters_value.value;
+                if (!storage->getType()->isPointerTy())
+                {
+                    llvm::AllocaInst* const temporary = create_alloca_instruction(parameters.llvm_builder, parameters.llvm_data_layout, *parameters.llvm_parent_function, storage->getType(), "characters_value");
+                    create_store_instruction(parameters.llvm_builder, parameters.llvm_data_layout, storage, temporary);
+                    storage = temporary;
+                }
+
+                llvm::Value* data_pointer = nullptr;
+                llvm::Value* length = nullptr;
+
+                if (std::holds_alternative<Constant_array_type>(characters_type->data))
+                {
+                    data_pointer = storage;
+                    length = parameters.llvm_builder.getInt64(std::get<Constant_array_type>(characters_type->data).size);
+                }
+                else if (std::holds_alternative<Array_slice_type>(characters_type->data))
+                {
+                    llvm::Type* const slice_llvm_type = type_reference_to_llvm_type(parameters.llvm_context, parameters.llvm_data_layout, characters_type.value(), parameters.type_database);
+                    llvm::Value* const pointer_to_data = parameters.llvm_builder.CreateStructGEP(slice_llvm_type, storage, 0);
+                    llvm::Value* const pointer_to_length = parameters.llvm_builder.CreateStructGEP(slice_llvm_type, storage, 1);
+                    data_pointer = create_load_instruction(parameters.llvm_builder, parameters.llvm_data_layout, llvm::PointerType::get(parameters.llvm_context, 0), pointer_to_data);
+                    length = create_load_instruction(parameters.llvm_builder, parameters.llvm_data_layout, llvm::Type::getInt64Ty(parameters.llvm_context), pointer_to_length);
+                }
+                else
+                {
+                    throw Compile_error{ "Argument 0 of create_c_string_from_array() must be a Constant_array::<C_char, N> or an Array_slice::<C_char>!", parameters.source_position };
+                }
+
+                // The terminator must come before the end of the characters. The scan stops at the
+                // length, so a buffer without one aborts instead of being read past its end.
+                if (parameters.enable_bounds_checks)
+                {
+                    llvm::Value* const terminator_index = create_string_length_instructions(data_pointer, length, parameters);
+                    std::string const error_message = std::format("C string has no null terminator in '{}.{}'!", parameters.core_module.name, parameters.function_declaration.has_value() && *parameters.function_declaration ? (*parameters.function_declaration)->name : "?");
+                    create_bounds_check_instructions(terminator_index, length, error_message, parameters);
+                }
+
+                return Value_and_type
+                {
+                    .name = "",
+                    .value = data_pointer,
+                    .type = create_c_string_type_reference()
+                };
+            }
             else if (variable_expression.name == "create_string_view_from_array")
             {
                 if (expression.arguments.size() != 1)
@@ -5498,7 +5571,7 @@ namespace iris::compiler
         iris::Expression const& expression
     )
     {
-        return iris::is_expression_address_of(expression) || iris::is_offset_pointer(statement, expression) || is_reinterpret_as_expression(statement, expression);
+        return iris::is_expression_address_of(expression) || iris::is_offset_pointer(statement, expression) || iris::is_create_c_string_from_array(statement, expression) || is_reinterpret_as_expression(statement, expression);
     }
 
     std::pmr::vector<bool> create_is_taking_address_of_expressions_array(
@@ -6368,6 +6441,17 @@ namespace iris::compiler
 
             switch (fundamental_type)
             {
+            case Fundamental_type::C_string: {
+                std::pmr::string const string_data = unescape_string_literal(expression.data, source_position);
+                llvm::Value* const instruction = create_c_string_constant(llvm_context, llvm_module, string_data);
+
+                return
+                {
+                    .name = "",
+                    .value = instruction,
+                    .type = type
+                };
+            }
             case Fundamental_type::Bool: {
                 llvm::Type* const llvm_type = type_reference_to_llvm_type(llvm_context, llvm_data_layout, type, type_database);
 
@@ -8377,6 +8461,15 @@ namespace iris::compiler
         if (is_null_pointer_type(then_underlying_type.value()) && std::holds_alternative<Pointer_type>(else_underlying_type->data))
             return else_type;
 
+        // A C_string and a pointer to characters meet as a read-only *C_char.
+        {
+            bool const is_then_c_string = is_c_string_type_reference(then_underlying_type.value());
+            bool const is_else_c_string = is_c_string_type_reference(else_underlying_type.value());
+            Type_reference const& other_type = is_then_c_string ? else_underlying_type.value() : then_underlying_type.value();
+            if ((is_then_c_string || is_else_c_string) && is_c_string(other_type))
+                return create_c_char_pointer_type_reference(false);
+        }
+
         if (std::holds_alternative<Pointer_type>(then_underlying_type->data) && std::holds_alternative<Pointer_type>(else_underlying_type->data))
         {
             Pointer_type const& then_pointer = std::get<Pointer_type>(then_underlying_type->data);
@@ -9565,7 +9658,7 @@ namespace iris::compiler
 
             if (llvm::AllocaInst::classof(value.value) || llvm::GetElementPtrInst::classof(value.value) || llvm::GlobalVariable::classof(value.value) || is_constant_element_address(value.value))
             {
-                if (iris::is_expression_address_of(expression) || iris::is_offset_pointer(statement, expression) || is_reinterpret_as_expression(statement, expression) || (is_global_array_variable(value.value) && !std::holds_alternative<Access_array_expression>(expression.data)))
+                if (iris::is_expression_address_of(expression) || iris::is_offset_pointer(statement, expression) || iris::is_create_c_string_from_array(statement, expression) || is_reinterpret_as_expression(statement, expression) || (is_global_array_variable(value.value) && !std::holds_alternative<Access_array_expression>(expression.data)))
                 {
                     return value;
                 }

@@ -981,6 +981,7 @@ namespace iris::compiler
                 case iris::Fundamental_type::C_longlong:
                     return std::pmr::string{"Int", parameters.output_allocator};
                 case iris::Fundamental_type::String_view:
+                case iris::Fundamental_type::C_string:
                 case iris::Fundamental_type::Any_type:
                     return std::pmr::string{"Builtin", parameters.output_allocator};
                 default:
@@ -1390,7 +1391,7 @@ namespace iris::compiler
             );
 
             return create_value_and_type(create_constant_expression_statement(
-                create_c_string_type_reference(false),
+                create_c_string_type_reference(),
                 type_name
             ));
         }
@@ -1567,7 +1568,7 @@ namespace iris::compiler
             }
 
             return create_value_and_type(create_constant_expression_statement(
-                create_c_string_type_reference(false),
+                create_c_string_type_reference(),
                 std::move(member_name)
             ));
         }
@@ -1668,7 +1669,7 @@ namespace iris::compiler
                 throw std::runtime_error{ "enum_name() index is out of bounds!" };
 
             return create_value_and_type(create_constant_expression_statement(
-                create_c_string_type_reference(false),
+                create_c_string_type_reference(),
                 std::pmr::string{enum_declaration.values[value_index].name, parameters.output_allocator}
             ));
         }

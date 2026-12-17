@@ -8,7 +8,7 @@ A `String_view` is a **non-owning, read-only view of characters**. It carries a 
 
 ```iris
 var greeting = "hello";          // String_view
-var c_string = "hello"c;         // *C_char, for C functions
+var c_string = "hello"c;         // C_string, for C functions
 ```
 
 A `String_view` is not null-terminated in general. String literals are the exception: their characters are followed by a `0` in memory, so `"abc".data` is also a valid C string.
@@ -34,7 +34,8 @@ var tail = text.view(1u64, 3u64); // "bc", checked against length
 | Builtin | Length | Checked module |
 |---|---|---|
 | `"abc"` | the literal's length | yes |
-| `create_string_view_from_c_string(value: *C_char)` | characters before the first `0` | yes |
+| `create_string_view_from_c_string(value: C_string)` | characters before the first `0` | yes |
+| `create_string_view_from_c_string(value: *C_char)` | characters before the first `0`, trusting that there is one | no: use an `unsafe` block, or get a `C_string` first |
 | `create_string_view_from_array(array: Constant_array::<C_char, N>)` | characters before the first `0`, at most `N` | yes |
 | `create_string_view_from_pointer(data: *C_char, length: Uint64)` | `length`, trusted | no: use an `unsafe` block or an unchecked module |
 
@@ -60,7 +61,7 @@ The standard library module `iris.string` works on `String_view` with checked in
 | `starts_with(value, prefix)`, `ends_with(value, suffix)` | `Bool` |
 | `find_character(value, character)`, `find(value, needle)` | `Optional::<Uint64>`, the index of the first match |
 | `copy_into(destination: Array_slice::<mutable C_char>, source)` | copied length; truncates and always writes a terminating `0` |
-| `to_c_string(buffer: Array_slice::<mutable C_char>, source)` | `*C_char`, `buffer.data` after `copy_into` |
+| `to_c_string(buffer: Array_slice::<mutable C_char>, source)` | `C_string`, the buffer after `copy_into` |
 
 ```iris
 import iris.string as string;

@@ -197,8 +197,8 @@ namespace iris::compiler
 {}
 export using Test_function = function<() -> ()>;
 
-var g_module_source_files: Constant_array::<*C_char> = [{}];
-var g_test_names: Constant_array::<*C_char> = [{}];
+var g_module_source_files: Constant_array::<C_string> = [{}];
+var g_test_names: Constant_array::<C_string> = [{}];
 var g_test_module_indices: Constant_array::<Uint64> = [{}];
 var g_test_source_file_lines: Constant_array::<Uint64> = [{}];
 var g_tests: Constant_array::<Test_function> = [{}];
@@ -210,13 +210,13 @@ export function get_test_count() -> (result: Uint64)
 }}
 
 @unique_name("iris_get_test_names")
-export function get_test_names() -> (result: **C_char)
+export function get_test_names() -> (result: *C_string)
 {{
     return &g_test_names[0];
 }}
 
 @unique_name("iris_get_test_source_file")
-export function get_test_source_file(test_index: Uint64) -> (source_file_path: *C_char)
+export function get_test_source_file(test_index: Uint64) -> (source_file_path: C_string)
 {{
     var module_index = g_test_module_indices[test_index];
     return g_module_source_files[module_index];
@@ -265,7 +265,7 @@ export function get_tests() -> (result: *Test_function)
             .type = {
                 .input_parameter_types = {
                     iris::create_bool_type_reference(),
-                    iris::create_c_string_type_reference(false),
+                    iris::create_c_string_type_reference(),
                     iris::create_integer_type_type_reference(64, false),
                 },
                 .output_parameter_types = {},

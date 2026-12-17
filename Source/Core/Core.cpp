@@ -715,6 +715,8 @@ namespace iris
                name == "create_string_view_from_c_string" ||
                name == "create_string_view_from_pointer" ||
                name == "create_string_view_from_array" ||
+               name == "create_c_string_from_array" ||
+               name == "create_c_string_from_pointer" ||
                name == "create_optional" ||
                name == "create_stack_array_uninitialized" ||
                name == "offset_pointer" ||
@@ -751,6 +753,26 @@ namespace iris
             {
                 iris::Variable_expression const& variable_expression = std::get<iris::Variable_expression>(left_call_expression.data);
                 return variable_expression.name == "offset_pointer";
+            }
+        }
+
+        return false;
+    }
+
+    bool is_create_c_string_from_array(
+        iris::Statement const& statement,
+        iris::Expression const& expression
+    )
+    {
+        if (std::holds_alternative<iris::Call_expression>(expression.data))
+        {
+            iris::Call_expression const& call_expression = std::get<iris::Call_expression>(expression.data);
+
+            iris::Expression const& left_call_expression = statement.expressions[call_expression.expression.expression_index];
+            if (std::holds_alternative<iris::Variable_expression>(left_call_expression.data))
+            {
+                iris::Variable_expression const& variable_expression = std::get<iris::Variable_expression>(left_call_expression.data);
+                return variable_expression.name == "create_c_string_from_array";
             }
         }
 

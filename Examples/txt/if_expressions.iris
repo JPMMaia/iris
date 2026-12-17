@@ -2,7 +2,7 @@ module If_expressions;
 
 import c.stdio as stdio;
 
-function print_message(message: *C_char) -> ()
+function print_message(message: C_string) -> ()
 {
     stdio.printf("%s\n"c, message);
 }

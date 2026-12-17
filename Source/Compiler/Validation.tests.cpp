@@ -4785,6 +4785,275 @@ export function run(external_pointer: *Int32) -> ()
     }
 
 
+    TEST_CASE("Validates the conversions that a C_string accepts", "[Validation][C_string]")
+    {
+        std::string_view const input = R"(module Test;
+
+function take_pointer(value: *C_char) -> ()
+{
+}
+
+function take_optional(value: Optional::<C_string>) -> ()
+{
+}
+
+function take_slice(values: Array_slice::<*C_char>) -> ()
+{
+}
+
+function get_name() -> (name: C_string)
+{
+    return "name"c;
+}
+
+export function run(name: C_string, names: Array_slice::<C_string>, array: Constant_array::<C_string, 2>) -> ()
+{
+    var a: C_string = "hello"c;
+    var b: *C_char = a;
+    var c: Optional::<C_string> = null;
+    var d: Optional::<C_string> = a;
+    take_pointer(name);
+    take_pointer("literal"c);
+    take_optional(null);
+    take_optional(name);
+    take_slice(names);
+    take_slice(array);
+    var e: C_string = get_name();
+    var f: String_view = create_string_view_from_c_string(name);
+}
+)";
+
+        test_validate_module(input, {}, {});
+    }
+
+    TEST_CASE("Validates the conversions that a C_string rejects", "[Validation][C_string]")
+    {
+        std::string_view const input = R"(module Test;
+
+function take_mutable_pointer(value: *mutable C_char) -> ()
+{
+}
+
+function take_mutable_slice(values: Array_slice::<mutable *C_char>) -> ()
+{
+}
+
+export function run(name: C_string, characters: *C_char, names: Array_slice::<mutable C_string>, pointer: *C_string) -> ()
+{
+    var a: C_string = characters;
+    var b: C_string = null;
+    take_mutable_pointer(name);
+    take_mutable_slice(names);
+    var c: **C_char = pointer;
+}
+)";
+
+        auto const create = [](iris::Source_range const range, std::string_view const message, std::optional<Diagnostic_code> const code = Diagnostic_code::Type_mismatch) -> iris::compiler::Diagnostic
+        {
+            return iris::compiler::Diagnostic
+            {
+                .range = range,
+                .source = Diagnostic_source::Compiler,
+                .severity = Diagnostic_severity::Error,
+                .code = code,
+                .message = std::pmr::string{message},
+                .related_information = {},
+            };
+        };
+
+        std::pmr::vector<iris::compiler::Diagnostic> expected_diagnostics =
+        {
+            create(create_source_range(13, 23, 13, 33), "Expression type '*C_char' does not match expected type 'C_string'. A *C_char is not known to be null-terminated. Use a \"...\"c literal, create_c_string_from_array(), or create_c_string_from_pointer() in an unsafe block."),
+            create(create_source_range(14, 23, 14, 27), "Expression type 'Null_pointer_type' does not match expected type 'C_string'. C_string cannot be null. Use Optional::<C_string>."),
+            create(create_source_range(15, 26, 15, 30), "Argument 0 type is '*mutable C_char' but 'C_string' was provided.", std::nullopt),
+            create(create_source_range(16, 24, 16, 29), "Argument 0 type is 'Array_slice::<mutable *C_char>' but 'Array_slice::<mutable C_string>' was provided.", std::nullopt),
+            create(create_source_range(17, 23, 17, 30), "Expression type '*C_string' does not match expected type '**C_char'."),
+        };
+
+        test_validate_module(input, {}, expected_diagnostics);
+    }
+
+    TEST_CASE("Validates that C_string values cannot be compared or indexed", "[Validation][C_string]")
+    {
+        std::string_view const input = R"(module Test;
+
+export function run(a: C_string, b: C_string) -> ()
+{
+    var c = a == b;
+    var d = a != b;
+    var e = a[0u64];
+}
+)";
+
+        auto const create = [](iris::Source_range const range, std::string_view const message) -> iris::compiler::Diagnostic
+        {
+            return iris::compiler::Diagnostic
+            {
+                .range = range,
+                .source = Diagnostic_source::Compiler,
+                .severity = Diagnostic_severity::Error,
+                .message = std::pmr::string{message},
+                .related_information = {},
+            };
+        };
+
+        std::pmr::vector<iris::compiler::Diagnostic> expected_diagnostics =
+        {
+            create(create_source_range(5, 13, 5, 19), "Binary operation '==' on C_string values would compare their addresses. Compare their characters with iris.string.equals after create_string_view_from_c_string(), or call strcmp."),
+            create(create_source_range(6, 13, 6, 19), "Binary operation '!=' on C_string values would compare their addresses. Compare their characters with iris.string.equals after create_string_view_from_c_string(), or call strcmp."),
+            create(create_source_range(7, 13, 7, 20), "A C_string cannot be indexed. Convert it to a String_view with create_string_view_from_c_string() first."),
+        };
+
+        test_validate_module(input, {}, expected_diagnostics);
+    }
+
+    static std::string create_c_string_zero_initialized_input(std::string_view const level, bool const is_unsafe)
+    {
+        std::string_view const body = is_unsafe ?
+            "    unsafe\n    {{\n        var a: Named = zero_initialized {{}};\n        var b: Named = uninitialized {{}};\n        var c: Optional_name = zero_initialized {{}};\n    }}\n" :
+            "    var a: Named = zero_initialized {{}};\n    var b: Named = uninitialized {{}};\n    var c: Optional_name = zero_initialized {{}};\n";
+
+        std::string const format = std::string{R"(@memory_safety("{}")
+module Test;
+
+struct Named
+{{
+    name: C_string = "name"c;
+}}
+
+struct Optional_name
+{{
+    name: Optional::<C_string> = null;
+}}
+
+export function run() -> ()
+{{
+)"} + std::string{body} + "}}\n";
+
+        return std::vformat(format, std::make_format_args(level));
+    }
+
+    static std::pmr::vector<iris::compiler::Diagnostic> create_c_string_zero_initialized_diagnostics(Diagnostic_severity const severity)
+    {
+        auto const create = [&](iris::Source_range const range, std::string_view const message) -> iris::compiler::Diagnostic
+        {
+            return iris::compiler::Diagnostic
+            {
+                .range = range,
+                .source = Diagnostic_source::Compiler,
+                .severity = severity,
+                .message = std::pmr::string{message},
+                .related_information = {},
+            };
+        };
+
+        return
+        {
+            create(create_source_range(16, 20, 16, 39), "'zero_initialized' makes a C_string null. Give it a value, use Optional::<C_string>, or do it in an unsafe block."),
+            create(create_source_range(17, 20, 17, 36), "'uninitialized' leaves a C_string with an unknown address. Give it a value, use Optional::<C_string>, or do it in an unsafe block."),
+        };
+    }
+
+    TEST_CASE("Validates zero_initialized and uninitialized of a type that contains a C_string", "[Validation][C_string][Memory_safety]")
+    {
+        test_validate_module(create_c_string_zero_initialized_input("checked", false), {}, create_c_string_zero_initialized_diagnostics(Diagnostic_severity::Error));
+        test_validate_module(create_c_string_zero_initialized_input("warn", false), {}, create_c_string_zero_initialized_diagnostics(Diagnostic_severity::Warning));
+        test_validate_module(create_c_string_zero_initialized_input("unchecked", false), {}, {});
+        test_validate_module(create_c_string_zero_initialized_input("checked", true), {}, {});
+    }
+
+    TEST_CASE("Validates the C_string builtins", "[Validation][C_string]")
+    {
+        std::string_view const input = R"(module Test;
+
+export function run(buffer: Constant_array::<C_char, 8>, mutable_buffer: Array_slice::<mutable C_char>, characters: Array_slice::<C_char>, pointer: *C_char) -> ()
+{
+    var a: C_string = create_c_string_from_array(buffer);
+    var b: C_string = create_c_string_from_array(mutable_buffer);
+    var c: C_string = create_c_string_from_array(characters);
+    unsafe
+    {
+        var d: Optional::<C_string> = create_c_string_from_pointer(pointer);
+        var e: String_view = create_string_view_from_c_string(pointer);
+    }
+    var f = create_c_string_from_array(pointer);
+}
+)";
+
+        std::pmr::vector<iris::compiler::Diagnostic> expected_diagnostics =
+        {
+            iris::compiler::Diagnostic
+            {
+                .range = create_source_range(13, 40, 13, 47),
+                .source = Diagnostic_source::Compiler,
+                .severity = Diagnostic_severity::Error,
+                .message = "Argument 0 type is 'Array_slice::<C_char>' but '*C_char' was provided.",
+                .related_information = {},
+            },
+        };
+
+        test_validate_module(input, {}, expected_diagnostics);
+    }
+
+    TEST_CASE("Validates that the C_string builtins that trust a terminator are memory-safety diagnostics", "[Validation][C_string][Memory_safety][Spatial_safety]")
+    {
+        std::string_view const input = R"(@memory_safety("warn")
+module Test;
+
+export function run(pointer: *C_char, name: C_string) -> ()
+{
+    var a = create_c_string_from_pointer(pointer);
+    var b = create_string_view_from_c_string(pointer);
+    var c = create_string_view_from_c_string(name);
+}
+)";
+
+        auto const create = [](iris::Source_range const range, std::string_view const message) -> iris::compiler::Diagnostic
+        {
+            return iris::compiler::Diagnostic
+            {
+                .range = range,
+                .source = Diagnostic_source::Compiler,
+                .severity = Diagnostic_severity::Warning,
+                .message = std::pmr::string{message},
+                .related_information = {},
+            };
+        };
+
+        std::pmr::vector<iris::compiler::Diagnostic> expected_diagnostics =
+        {
+            create(create_source_range(6, 13, 6, 50), "'create_c_string_from_pointer' trusts that the characters are null-terminated. Use a \"...\"c literal or create_c_string_from_array(), or do it in an unsafe block."),
+            create(create_source_range(7, 13, 7, 54), "'create_string_view_from_c_string' of a *C_char trusts that it is null-terminated. Pass a C_string, or do it in an unsafe block."),
+        };
+
+        test_validate_module(input, {}, expected_diagnostics);
+    }
+
+    TEST_CASE("Validates that reflection names are C_string values", "[Validation][C_string]")
+    {
+        std::string_view const input = R"(module Test;
+
+struct Named
+{
+    value: Int32 = 0;
+}
+
+enum Stance
+{
+    Defensive = 0,
+}
+
+export function run() -> ()
+{
+    var a: C_string = @member_name::<Named>(0u64);
+    var b: C_string = @type_name::<Named>();
+    var c: C_string = @enum_name::<Stance>(0u64);
+}
+)";
+
+        test_validate_module(input, {}, {});
+    }
+
     TEST_CASE("Validates String_view members, indexing, views and builtins", "[Validation][String_view]")
     {
         std::string_view const input = R"(@memory_safety("unchecked") module Test;
@@ -4912,7 +5181,7 @@ function run() -> ()
                 .source = Diagnostic_source::Compiler,
                 .severity = Diagnostic_severity::Error,
                 .code = Diagnostic_code::Type_mismatch,
-                .message = "Expression type '*C_char' does not match expected type '*mutable C_char'.",
+                .message = "Expression type 'C_string' does not match expected type '*mutable C_char'.",
                 .related_information = {},
             },
         };
@@ -12331,7 +12600,7 @@ function f() -> (result: Int32)
         return std::format(R"(@memory_safety("{}")
 module Test;
 
-export function run(pointer: *Int32, characters: *C_char) -> ()
+export function run(pointer: *Int32, characters: *C_char, name: C_string) -> ()
 {{
     var a = pointer[0];
     var b = offset_pointer(pointer, 1i64);
@@ -12342,6 +12611,7 @@ export function run(pointer: *Int32, characters: *C_char) -> ()
     var g: Array_slice::<Int32> = {{ data: pointer, length: 1u64 }};
     var h: Array_slice::<Int32> = {{}};
     var i = create_string_view_from_c_string(characters);
+    var l = create_string_view_from_c_string(name);
     unsafe
     {{
         var j = pointer[0];
@@ -12373,6 +12643,7 @@ export function run(pointer: *Int32, characters: *C_char) -> ()
             create(create_source_range(9, 13, 9, 62), "'create_string_view_from_pointer' trusts its length argument. Create slices and views in an unchecked module or an unsafe block, and pass them to checked code."),
             create(create_source_range(10, 13, 10, 44), "'reinterpret_as' from a value that is not a pointer creates an address that no bounds check knows about. Do it in an unsafe block."),
             create(create_source_range(12, 35, 12, 66), "Setting the data and length of a slice or view trusts the length. Create it from an array or with view() instead, or do it in an unsafe block."),
+            create(create_source_range(14, 13, 14, 57), "'create_string_view_from_c_string' of a *C_char trusts that it is null-terminated. Pass a C_string, or do it in an unsafe block."),
         };
     }
 

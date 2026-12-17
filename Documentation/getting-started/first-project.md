@@ -70,7 +70,7 @@ A few things to notice:
 
 - Every file begins with a **module declaration** — `module hello_world;`
 - `import c.stdio as stdio;` imports the C standard I/O library under the local alias `stdio`.
-- The `"Hello world!"c` suffix converts the string literal to a `*C_char` — required by C functions like `puts`.
+- The `"Hello world!"c` suffix makes the string literal a `C_string`, a null-terminated string that converts to the `*C_char` that C functions like `puts` take.
 - The return type is declared with `->` and uses **named returns** (`result: Int32`).
 - `@unique_name("main")` tells the linker to use the platform entry-point name `main`.
 

@@ -86,6 +86,11 @@ makes an export/import round trip lossless when the import side asks for pointer
 wrapped as optionals — importing does not wrap by default. See
 [Importing C Libraries](./importing-c.md).
 
+## C Strings
+
+A `C_string` is exported as `C_string` and an `Optional::<C_string>` as `Optional_C_string`. Both are
+typedefs of `char const*` in `iris_builtin.h`, and importing the header gives the same types back.
+
 ## Limitations
 
 - Generics (function/type constructors) are not exported; only concrete instantiations would be.

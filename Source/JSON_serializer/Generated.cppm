@@ -37,6 +37,7 @@ namespace iris::json
             case Fundamental_type::C_longlong: return "C_longlong";
             case Fundamental_type::C_ulonglong: return "C_ulonglong";
             case Fundamental_type::C_longdouble: return "C_longdouble";
+            case Fundamental_type::C_string: return "C_string";
         default: return "Bool";
         }
     }
@@ -65,6 +66,7 @@ namespace iris::json
         if (value == "C_longlong") { output = Fundamental_type::C_longlong; return; }
         if (value == "C_ulonglong") { output = Fundamental_type::C_ulonglong; return; }
         if (value == "C_longdouble") { output = Fundamental_type::C_longdouble; return; }
+        if (value == "C_string") { output = Fundamental_type::C_string; return; }
         output = Fundamental_type::Bool;
     }
 

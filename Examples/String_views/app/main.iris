@@ -112,6 +112,18 @@ function test_create_from_array_stops_at_the_end_of_the_array() -> ()
 }
 
 @test
+function test_create_c_string_from_array_points_at_the_characters_before_the_terminator() -> ()
+{
+    mutable array: Constant_array::<C_char, 4> = zero_initialized {};
+    array[0] = 'o';
+    array[1] = 'k';
+    var c_string: C_string = create_c_string_from_array(array);
+    var value = create_string_view_from_c_string(c_string);
+    check(value.length == 2u64);
+    check(value[1u64] == 'k');
+}
+
+@test
 function test_create_from_pointer_trusts_the_length() -> ()
 {
     mutable value: String_view = "";

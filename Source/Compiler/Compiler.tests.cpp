@@ -9583,6 +9583,78 @@ attributes #2 = { nocallback nofree nounwind willreturn memory(argmem: readwrite
     test_create_llvm_module(input_file, module_name_to_file_path_map, expected_llvm_ir);
   }
 
+  TEST_CASE("Compile C_string", "[LLVM_IR]")
+  {
+    std::pmr::unordered_map<std::pmr::string, std::filesystem::path> const module_name_to_file_path_map
+    {
+      { "c.stdio", import_c_header_and_get_file_path("c.stdio", "stdio.h") }
+    };
+
+    auto const count_occurrences = [](std::string_view const text, std::string_view const pattern) -> std::size_t
+    {
+      std::size_t count = 0;
+      for (std::size_t location = text.find(pattern); location != std::string_view::npos; location = text.find(pattern, location + pattern.size()))
+        count += 1;
+      return count;
+    };
+
+    std::string const checked_llvm_ir = create_llvm_ir_body("c_string.iris", module_name_to_file_path_map, { .enable_bounds_checks = true });
+    CAPTURE(checked_llvm_ir);
+
+    // A literal is passed to C as the pointer to its characters.
+    std::optional<std::string> const print_literal = get_function_definition(checked_llvm_ir, "C_string_print_literal");
+    REQUIRE(print_literal.has_value());
+    CHECK(print_literal->find("call i32 @puts(ptr noundef @global_0)") != std::string::npos);
+
+    // The terminator is searched for up to the length, and a missing one aborts.
+    std::optional<std::string> const from_slice = get_function_definition(checked_llvm_ir, "C_string_from_slice");
+    REQUIRE(from_slice.has_value());
+    CHECK(from_slice->find("string_length_in_range") != std::string::npos);
+    CHECK(from_slice->find("bounds_check_fail") != std::string::npos);
+    CHECK(checked_llvm_ir.find("C string has no null terminator in 'C_string.from_slice'!") != std::string::npos);
+
+    // The C_string of a local array is the array's address, which is passed and stored as is.
+    std::optional<std::string> const print_buffer = get_function_definition(checked_llvm_ir, "C_string_print_buffer");
+    REQUIRE(print_buffer.has_value());
+    CHECK(print_buffer->find("call i32 @puts(ptr noundef %buffer)") != std::string::npos);
+    CHECK(print_buffer->find("load ptr, ptr %buffer") == std::string::npos);
+
+    std::optional<std::string> const length_of_buffer = get_function_definition(checked_llvm_ir, "C_string_length_of_buffer");
+    REQUIRE(length_of_buffer.has_value());
+    CHECK(length_of_buffer->find("store ptr %buffer, ptr %text") != std::string::npos);
+    CHECK(length_of_buffer->find("bounds_check_fail") != std::string::npos);
+    CHECK(checked_llvm_ir.find("C string has no null terminator in 'C_string.length_of_buffer'!") != std::string::npos);
+
+    // create_c_string_from_pointer is the pointer itself, and an empty Optional::<C_string> is null.
+    std::optional<std::string> const from_pointer = get_function_definition(checked_llvm_ir, "C_string_from_pointer");
+    REQUIRE(from_pointer.has_value());
+    CHECK(from_pointer->find("icmp ne ptr") != std::string::npos);
+    CHECK(from_pointer->find("string_length") == std::string::npos);
+
+    std::optional<std::string> const from_null = get_function_definition(checked_llvm_ir, "C_string_from_null");
+    REQUIRE(from_null.has_value());
+    CHECK(from_null->find("ret ptr null") != std::string::npos);
+
+    // A C_string is a *C_char without any conversion.
+    std::optional<std::string> const to_pointer = get_function_definition(checked_llvm_ir, "C_string_to_pointer");
+    REQUIRE(to_pointer.has_value());
+    CHECK(to_pointer->find("define ptr @C_string_to_pointer(ptr noundef") != std::string::npos);
+
+    // Optional::<C_string> has the size of a pointer.
+    std::optional<std::string> const optional_size = get_function_definition(checked_llvm_ir, "C_string_optional_size");
+    REQUIRE(optional_size.has_value());
+    CHECK(optional_size->find("ret i64 8") != std::string::npos);
+
+    // --no-bounds-checks removes the terminator check, and with it the scan.
+    std::string const unchecked_llvm_ir = create_llvm_ir_body("c_string.iris", module_name_to_file_path_map, { .enable_bounds_checks = false });
+    CAPTURE(unchecked_llvm_ir);
+    CHECK(count_occurrences(unchecked_llvm_ir, "C string has no null terminator") == 0);
+
+    std::optional<std::string> const unchecked_from_slice = get_function_definition(unchecked_llvm_ir, "C_string_from_slice");
+    REQUIRE(unchecked_from_slice.has_value());
+    CHECK(unchecked_from_slice->find("string_length") == std::string::npos);
+  }
+
   TEST_CASE("Compile String Literals", "[LLVM_IR]")
   {
     char const* const input_file = "string_literals.iris";
@@ -11342,8 +11414,7 @@ if_s1_after:                                      ; preds = %entry
   %19 = call i32 (ptr, i64, ptr, ...) @snprintf(ptr noundef %array_element_pointer, i64 noundef 64, ptr noundef %17, i32 noundef %18)
   %20 = getelementptr inbounds %struct.iris_json_Write_stream, ptr %0, i32 0, i32 0
   %21 = load ptr, ptr %20, align 8
-  %array_element_pointer1 = getelementptr [64 x i8], ptr %format_buffer, i32 0, i32 0
-  call void %21(ptr noundef %array_element_pointer1)
+  call void %21(ptr noundef %format_buffer)
   ret void
 }}
 
@@ -11502,8 +11573,7 @@ if_s0_then7:                                      ; preds = %if_s1_after4
   %49 = call i32 (ptr, i64, ptr, ...) @snprintf(ptr noundef %array_element_pointer, i64 noundef 16, ptr noundef @global_23, i32 noundef %48)
   %50 = getelementptr inbounds %struct.iris_json_Write_stream, ptr %0, i32 0, i32 0
   %51 = load ptr, ptr %50, align 8
-  %array_element_pointer9 = getelementptr [16 x i8], ptr %buffer, i32 0, i32 0
-  call void %51(ptr noundef %array_element_pointer9)
+  call void %51(ptr noundef %buffer)
   br label %if_s1_after8
 
 if_s1_after8:                                     ; preds = %if_s0_then7, %if_s1_after4
@@ -11687,8 +11757,7 @@ if_s0_then11:                                     ; preds = %if_s1_after8
   %66 = call i32 (ptr, i64, ptr, ...) @snprintf(ptr noundef %array_element_pointer, i64 noundef 16, ptr noundef @global_37, i32 noundef %65)
   %67 = getelementptr inbounds %struct.iris_json_Write_stream, ptr %0, i32 0, i32 0
   %68 = load ptr, ptr %67, align 8
-  %array_element_pointer13 = getelementptr [16 x i8], ptr %buffer, i32 0, i32 0
-  call void %68(ptr noundef %array_element_pointer13)
+  call void %68(ptr noundef %buffer)
   br label %if_s1_after12
 
 if_s1_after12:                                    ; preds = %if_s0_then11, %if_s1_after8

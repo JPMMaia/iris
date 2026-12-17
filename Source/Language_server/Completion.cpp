@@ -68,7 +68,7 @@ namespace iris::language_server
         std::vector<lsp::CompletionItem>& items
     )
     {
-        static constexpr std::array<std::string_view, 30> builtin_types
+        static constexpr std::array<std::string_view, 31> builtin_types
         {
             "Any_type",
             "Bool",
@@ -81,6 +81,7 @@ namespace iris::language_server
             "C_longlong",
             "C_schar",
             "C_short",
+            "C_string",
             "C_uchar",
             "C_uint",
             "C_ulong",

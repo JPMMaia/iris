@@ -106,7 +106,8 @@ namespace iris
         C_ulong,
         C_longlong,
         C_ulonglong,
-        C_longdouble
+        C_longdouble,
+        C_string
     };
 
     export struct Integer_type
@@ -1198,6 +1199,13 @@ namespace iris
     );
 
     export bool is_offset_pointer(
+        iris::Statement const& statement,
+        iris::Expression const& expression
+    );
+
+    // create_c_string_from_array(array) gives the address of the array's first character, so its
+    // value is an address and not a place to load from.
+    export bool is_create_c_string_from_array(
         iris::Statement const& statement,
         iris::Expression const& expression
     );

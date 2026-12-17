@@ -151,6 +151,12 @@ namespace iris::parser
         test_convertor(input_file);
     }
 
+    TEST_CASE("Converts c_string.iris", "[Convertor]")
+    {
+        std::string_view const input_file = "c_string.iris";
+        test_convertor(input_file);
+    }
+
     TEST_CASE("Converts char_literals.iris", "[Convertor]")
     {
         std::string_view const input_file = "char_literals.iris";

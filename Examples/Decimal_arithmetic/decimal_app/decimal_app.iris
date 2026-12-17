@@ -13,7 +13,7 @@ import c.stdlib as c_stdlib;
 // test silently stops guarding anything. atoi comes from the CRT as a native object rather than
 // bitcode and LLVM has no constant folder for it, so the divides survive to codegen.
 
-function opaque_int32(text: *C_char) -> (result: Int32)
+function opaque_int32(text: C_string) -> (result: Int32)
 {
     return c_stdlib.atoi(text) as Int32;
 }

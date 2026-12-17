@@ -28,6 +28,11 @@ struct Array_slice_Uint64{ uint64_t* data IRIS_COUNTED_BY(size); uint64_t size; 
 // A String_view: characters that are not null-terminated in general.
 typedef struct String_view{ char const* data IRIS_COUNTED_BY(size); uint64_t size; } String_view;
 
+// A null-terminated string that is never null.
+typedef char const* C_string;
+// A null-terminated string, or null.
+typedef char const* Optional_C_string;
+
 typedef int32_t Decimal1;
 typedef int32_t Decimal2;
 typedef int32_t Decimal3;

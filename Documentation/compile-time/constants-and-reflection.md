@@ -81,7 +81,7 @@ type_constructor nth_field(T: Type, index: Uint64)
 
 ## `@member_name` — Field Name as C String
 
-Returns the field name at `index` as a `*C_char` compile-time string:
+Returns the field name at `index` as a `C_string` compile-time string:
 
 ```iris
 var name = @member_name::<My_struct>(0u64);
@@ -158,7 +158,7 @@ var count = @enum_count::<Stance>();   // 3u64
 
 ## `@enum_name` — Enum Value Name as C String
 
-Returns the name of the value at `index` (declaration order, zero-based) as a `*C_char`:
+Returns the name of the value at `index` (declaration order, zero-based) as a `C_string`:
 
 ```iris
 var name = @enum_name::<Stance>(1u64);   // "Defensive"
@@ -200,7 +200,7 @@ The type argument must be a decimal type.
 
 ## `@type_name` — Type Name as C String
 
-Returns a `*C_char` with the human-readable name of the type:
+Returns a `C_string` with the human-readable name of the type:
 
 ```iris
 var name = @type_name::<Int32>();   // "Int32"

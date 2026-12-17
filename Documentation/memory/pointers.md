@@ -12,7 +12,8 @@ Iris uses explicit pointers with C-like semantics. Pointer types are not hidden 
 |---|---|
 | `*T` | Immutable pointer to `T` |
 | `*mutable T` | Mutable pointer to `T` (allows writing through the pointer) |
-| `*C_char` | Pointer to char — used for C strings |
+| `*C_char` | Pointer to characters, which are not known to be null-terminated |
+| `C_string` | A null-terminated C string that is never null, such as `"text"c`. It converts to `*C_char`. See [String Literals](../language/variables-and-types.md#string-literals) |
 
 ## Address-Of (`&`)
 

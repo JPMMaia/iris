@@ -2775,7 +2775,7 @@ namespace iris::parser
             {
                 return 
                 {
-                    .type = create_c_string_type_reference(false),
+                    .type = create_c_string_type_reference(),
                     .data = create_string(value_without_quotes, output_allocator),
                 };
             }

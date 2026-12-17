@@ -6,7 +6,7 @@ import c.string as cstring;
 
 export struct Write_stream
 {
-    write: function<(value: *C_char) -> ()> = null;
+    write: function<(value: C_string) -> ()> = null;
 }
 
 export function_constructor to_json(value_type: Type)
@@ -74,7 +74,7 @@ export function_constructor to_json(value_type: Type)
             {
                 mutable buffer: Constant_array::<C_char, 16> = [];
                 cstdio.snprintf(&buffer[0], 16 as cstdio.rsize_t, "%d"c, raw_value);
-                stream.write(&buffer[0]);
+                stream.write(create_c_string_from_array(buffer));
             }
         }
         else if kind == Type_kind.Pointer
@@ -136,7 +136,7 @@ export function_constructor to_json(value_type: Type)
             mutable format_buffer: Constant_array::<C_char, 64> = [];
             cstdio.snprintf(&format_buffer[0], 64 as cstdio.rsize_t, format_specifier, *value);
 
-            stream.write(&format_buffer[0]);
+            stream.write(create_c_string_from_array(format_buffer));
         }
     };
 }
@@ -148,7 +148,7 @@ function create_format_specifier(buffer: Array_slice::<mutable C_char>, kind: Ty
     return buffer.data;
 }
 
-function get_format_specifier(kind: Type_kind, size_in_bytes: Uint64) -> (result: *C_char)
+function get_format_specifier(kind: Type_kind, size_in_bytes: Uint64) -> (result: C_string)
 {
     if kind == Type_kind.Int
     {
@@ -178,7 +178,7 @@ function get_format_specifier(kind: Type_kind, size_in_bytes: Uint64) -> (result
     return "lld"c;
 }
 
-function write_format_specifier(buffer: Array_slice::<mutable C_char>, specifier: *C_char) -> ()
+function write_format_specifier(buffer: Array_slice::<mutable C_char>, specifier: C_string) -> ()
 {
     buffer[0] = '%';
     var characters = create_string_view_from_c_string(specifier);
@@ -218,7 +218,7 @@ function write_decimal(stream: Write_stream, raw_value: Int64, scale: Uint32) ->
         cstdio.snprintf(&buffer[0], 64 as cstdio.rsize_t, "%lld.%0*lld"c, integer_part, scale as C_int, fractional_part);
     }
 
-    stream.write(&buffer[0]);
+    stream.write(create_c_string_from_array(buffer));
 }
 
 export function_constructor print_json(value_type: Type)
@@ -233,7 +233,7 @@ export function_constructor print_json(value_type: Type)
     };
 }
 
-function print_to_stderr(value: *C_char) -> ()
+function print_to_stderr(value: C_string) -> ()
 {
     cstdio.fprintf(cstdio.stderr, "%s"c, value);
 }

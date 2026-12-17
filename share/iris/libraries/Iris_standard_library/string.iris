@@ -1,6 +1,7 @@
 module iris.string;
 
-// Helpers for String_view. Every access is bounds-checked, so this module needs no unsafe code.
+// Helpers for String_view. Every access is bounds-checked. The one unsafe block, in to_c_string,
+// returns a terminator that copy_into has just written.
 // They are the checked replacements for strcmp, strncmp, strstr, strchr, strlen and strncpy.
 
 // Whether a and b hold the same characters.
@@ -135,11 +136,17 @@ export function copy_into(destination: Array_slice::<mutable C_char>, source: St
     return copied_length;
 }
 
-// Copies source into buffer as a null-terminated C string, truncating it to fit, and returns the
-// buffer's data.
-export function to_c_string(buffer: Array_slice::<mutable C_char>, source: String_view) -> (result: *C_char)
+// Copies source into buffer as a null-terminated C string, truncating it to fit, and returns it.
+export function to_c_string(buffer: Array_slice::<mutable C_char>, source: String_view) -> (result: C_string)
     precondition "buffer is not empty" { buffer.length > 0u64 }
 {
     copy_into(buffer, source);
-    return buffer.data;
+
+    // copy_into wrote a terminator inside the buffer, which the precondition keeps non-empty, so
+    // the characters need no second scan.
+    unsafe
+    {
+        var data: *C_char = buffer.data;
+        return create_c_string_from_pointer(data).value;
+    }
 }

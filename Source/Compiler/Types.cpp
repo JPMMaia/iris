@@ -104,9 +104,13 @@ namespace iris::compiler
             llvm_debug_builder.getOrCreateArray(elements)
         );
 
+        llvm::DIType* const const_char_type = llvm_debug_builder.createQualifiedType(llvm::dwarf::DW_TAG_const_type, char_type);
+        llvm::DIType* const const_char_pointer_type = llvm_debug_builder.createPointerType(const_char_type, pointer_size_in_bits);
+
         return Debug_builtin_types
         {
             .string = string_type,
+            .c_string = const_char_pointer_type,
         };
     }
 
@@ -967,7 +971,7 @@ namespace iris::compiler
             llvm_debug_builder.createUnspecifiedParameter();
 
         // Optional::<*T> is the bare pointer, so it debugs as the pointer.
-        if (!type.value_type.empty() && iris::is_pointer(type.value_type[0]))
+        if (!type.value_type.empty() && (iris::is_pointer(type.value_type[0]) || iris::is_c_string_type_reference(type.value_type[0])))
             return value_type;
 
         llvm::DIType* const bool_type = llvm_debug_builder.createBasicType("Bool", 8, llvm::dwarf::DW_ATE_boolean);
@@ -1460,6 +1464,8 @@ namespace iris::compiler
             return llvm::Type::getDoubleTy(llvm_context);
         case Fundamental_type::String_view:
             return builtin_types.string;
+        case Fundamental_type::C_string:
+            return llvm::PointerType::get(llvm_context, 0);
         case Fundamental_type::C_bool:
         case Fundamental_type::C_char:
         case Fundamental_type::C_schar:
@@ -1504,6 +1510,8 @@ namespace iris::compiler
             return llvm_debug_builder.createBasicType(type_name.data(), 64, llvm::dwarf::DW_ATE_float);
         case Fundamental_type::String_view:
             return debug_builtin_types.string;
+        case Fundamental_type::C_string:
+            return debug_builtin_types.c_string;
         case Fundamental_type::C_bool:
             return llvm_debug_builder.createBasicType(type_name.data(), 8, llvm::dwarf::DW_ATE_unsigned_char);
         case Fundamental_type::C_char:

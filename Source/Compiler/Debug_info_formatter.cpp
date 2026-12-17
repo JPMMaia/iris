@@ -75,6 +75,8 @@ namespace iris::compiler
                 return "C_ulonglong";
             case Fundamental_type::C_longdouble:
                 return "C_longdouble";
+            case Fundamental_type::C_string:
+                return "C_string";
             default:
                 return "Unknown";
             }
@@ -118,6 +120,8 @@ namespace iris::compiler
                 return "unsigned long long";
             case Fundamental_type::C_longdouble:
                 return "long double";
+            case Fundamental_type::C_string:
+                return "char const*";
             default:
                 return "";
             }

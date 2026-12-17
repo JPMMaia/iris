@@ -1046,6 +1046,11 @@ namespace iris
                 add_string_literal_text(buffer, expression.data);
                 break;
             }
+            case iris::Fundamental_type::C_string:
+            {
+                add_string_literal_text(buffer, expression.data, "c");
+                break;
+            }
             case iris::Fundamental_type::C_bool:
             {
                 add_text(buffer, expression.data);
@@ -1855,6 +1860,8 @@ namespace iris
             return "C_ulonglong";
         case Fundamental_type::C_longdouble:
             return "C_longdouble";
+        case Fundamental_type::C_string:
+            return "C_string";
         default:
             return "<unknown>";
         }

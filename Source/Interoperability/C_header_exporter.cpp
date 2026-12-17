@@ -492,6 +492,10 @@ namespace iris::c
                 stream << "long double";
                 break;
             }
+            case iris::Fundamental_type::C_string: {
+                stream << "C_string";
+                break;
+            }
         }
     }
 
@@ -708,6 +712,14 @@ namespace iris::c
             // Optional::<*T> is the bare pointer at the ABI level, so it is spelled as the pointer.
             if (iris::is_optional_represented_as_pointer(type_reference))
             {
+                if (iris::is_c_string_type_reference(data.value_type[0]))
+                {
+                    stream << "Optional_C_string";
+                    if (variable_name.has_value())
+                        stream << ' ' << variable_name.value();
+                    return;
+                }
+
                 write_c_type_name(stream, declaration_database, data.value_type[0], variable_name);
                 return;
             }
