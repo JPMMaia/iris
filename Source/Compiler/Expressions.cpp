@@ -1070,6 +1070,86 @@ namespace iris::compiler
         return operand_parameters;
     }
 
+    static Expression const& skip_parentheses(Statement const& statement, Expression_index const expression_index)
+    {
+        Expression const& expression = statement.expressions[expression_index.expression_index];
+        if (std::holds_alternative<Parenthesis_expression>(expression.data))
+            return skip_parentheses(statement, std::get<Parenthesis_expression>(expression.data).expression);
+
+        return expression;
+    }
+
+    // Whether `x` in `x.value` is inside the branch of an `if x.has_value`, so that checking it again
+    // would be redundant.
+    static bool is_known_to_have_value(
+        Statement const& statement,
+        Expression_index const optional_expression,
+        Expression_parameters const& parameters
+    )
+    {
+        Expression const& expression = skip_parentheses(statement, optional_expression);
+        if (!std::holds_alternative<Variable_expression>(expression.data))
+            return false;
+
+        std::string_view const name = std::get<Variable_expression>(expression.data).name;
+        return std::find(parameters.optionals_with_value.begin(), parameters.optionals_with_value.end(), name) != parameters.optionals_with_value.end();
+    }
+
+    // Collects the variables whose `has_value` must be true for the condition to be true. Only
+    // function parameters and variables declared without 'mutable' count, because nothing in the
+    // branch can empty them.
+    static void add_optionals_with_value(
+        std::pmr::vector<std::string_view>& names,
+        Statement const& condition,
+        Expression_index const expression_index,
+        Expression_parameters const& parameters
+    )
+    {
+        Expression const& expression = skip_parentheses(condition, expression_index);
+
+        if (std::holds_alternative<Binary_expression>(expression.data))
+        {
+            Binary_expression const& binary_expression = std::get<Binary_expression>(expression.data);
+            if (binary_expression.operation == Binary_operation::Logical_and)
+            {
+                add_optionals_with_value(names, condition, binary_expression.left_hand_side, parameters);
+                add_optionals_with_value(names, condition, binary_expression.right_hand_side, parameters);
+            }
+            return;
+        }
+
+        if (!std::holds_alternative<Access_expression>(expression.data))
+            return;
+
+        Access_expression const& access_expression = std::get<Access_expression>(expression.data);
+        if (access_expression.member_name != "has_value")
+            return;
+
+        Expression const& optional_expression = skip_parentheses(condition, access_expression.expression);
+        if (!std::holds_alternative<Variable_expression>(optional_expression.data))
+            return;
+
+        std::string_view const name = std::get<Variable_expression>(optional_expression.data).name;
+        auto const has_name = [&](Value_and_type const& value) -> bool { return std::string_view{value.name} == name; };
+
+        auto const is_optional = [](Value_and_type const& value) -> bool
+        {
+            return value.type.has_value() && is_optional_type_reference(value.type.value());
+        };
+
+        auto const local_variable = std::find_if(parameters.local_variables.rbegin(), parameters.local_variables.rend(), has_name);
+        if (local_variable != parameters.local_variables.rend())
+        {
+            if (local_variable->is_immutable_variable && is_optional(*local_variable))
+                names.push_back(name);
+            return;
+        }
+
+        auto const argument = std::find_if(parameters.function_arguments.begin(), parameters.function_arguments.end(), has_name);
+        if (argument != parameters.function_arguments.end() && is_optional(*argument))
+            names.push_back(name);
+    }
+
     Value_and_type create_access_expression_value(
         Access_expression const& expression,
         Statement const& statement,
@@ -1187,6 +1267,12 @@ namespace iris::compiler
         {
             std::optional<iris::Type_reference> const value_type = iris::get_optional_value_type(left_hand_side.type.value());
 
+            bool const check_value =
+                expression.member_name == "value" &&
+                parameters.enable_optional_checks &&
+                parameters.llvm_parent_function != nullptr &&
+                !is_known_to_have_value(statement, expression.expression, parameters);
+
             std::string const error_message = std::format(
                 "Read '.value' of an empty Optional in '{}.{}'!",
                 parameters.core_module.name,
@@ -1210,7 +1296,7 @@ namespace iris::compiler
 
                 if (expression.member_name == "value")
                 {
-                    if (parameters.enable_optional_checks && parameters.llvm_parent_function != nullptr)
+                    if (check_value)
                     {
                         llvm::Value* const has_value = parameters.llvm_builder.CreateICmpNE(loaded.value, null_pointer);
                         create_optional_value_check_instructions(has_value, error_message, parameters);
@@ -1230,7 +1316,7 @@ namespace iris::compiler
 
                 if (struct_declaration.has_value())
                 {
-                    if (expression.member_name == "value" && parameters.enable_optional_checks && parameters.llvm_parent_function != nullptr)
+                    if (check_value)
                     {
                         Value_and_type const has_value_member = create_access_struct_member(
                             left_hand_side,
@@ -2784,6 +2870,9 @@ namespace iris::compiler
             if ((is_pointer(underlying_first) && is_null_pointer_type(underlying_second)) || (is_null_pointer_type(underlying_first) && is_pointer(underlying_second)))
                 return true;
 
+            if ((is_optional_represented_as_pointer(underlying_first) && is_null_pointer_type(underlying_second)) || (is_null_pointer_type(underlying_first) && is_optional_represented_as_pointer(underlying_second)))
+                return true;
+
             if ((is_function_pointer(underlying_first) && is_null_pointer_type(underlying_second)) || (is_null_pointer_type(underlying_first) && is_function_pointer(underlying_second)))
                 return true;
 
@@ -3079,7 +3168,7 @@ namespace iris::compiler
             break;
         }
         case Binary_operation::Equal: {
-            if (is_bool(type) || is_integer(type) || is_decimal(type) || is_enum_type(type, left_hand_side.value) || is_pointer(type) || is_function_pointer(type))
+            if (is_bool(type) || is_integer(type) || is_decimal(type) || is_enum_type(type, left_hand_side.value) || is_pointer(type) || is_function_pointer(type) || is_null_pointer_type(type) || is_optional_represented_as_pointer(type))
             {
                 return Value_and_type
                 {
@@ -3100,7 +3189,7 @@ namespace iris::compiler
             break;
         }
         case Binary_operation::Not_equal: {
-            if (is_bool(type) || is_integer(type) || is_decimal(type) || is_enum_type(type, left_hand_side.value) || is_pointer(type) || is_function_pointer(type))
+            if (is_bool(type) || is_integer(type) || is_decimal(type) || is_enum_type(type, left_hand_side.value) || is_pointer(type) || is_function_pointer(type) || is_null_pointer_type(type) || is_optional_represented_as_pointer(type))
             {
                 return Value_and_type
                 {
@@ -7274,6 +7363,11 @@ namespace iris::compiler
             then_block_parameters.blocks = all_block_infos;
             then_block_parameters.defer_expressions_per_block = defer_expressions_per_block;
 
+            std::pmr::vector<std::string_view> optionals_with_value{ parameters.optionals_with_value.begin(), parameters.optionals_with_value.end() };
+            if (serie.condition.has_value() && !serie.condition->expressions.empty())
+                add_optionals_with_value(optionals_with_value, serie.condition.value(), Expression_index{ .expression_index = 0 }, parameters);
+            then_block_parameters.optionals_with_value = optionals_with_value;
+
             // if: current, then, end_if
             // if,else_if: current, then, else, then, end_if
             // if,else: current, then, else, end_if
@@ -8436,8 +8530,8 @@ namespace iris::compiler
     // The type two values meet as, in the arms of a ternary condition or the elements of an
     // initializer list. Types are compared through their aliases, so an alias and its underlying
     // type meet as the first one, as Analysis reports for a ternary. Two pointers to the same type,
-    // one of which may be mutable, meet as the non-mutable pointer; a pointer and null meet as the
-    // pointer.
+    // one of which may be mutable, meet as the non-mutable pointer; a pointer and null meet as an
+    // Optional of the pointer.
     std::optional<Type_reference> common_value_type(
         Declaration_database const& declaration_database,
         Type_reference const& then_type,
@@ -8455,11 +8549,8 @@ namespace iris::compiler
         if (then_underlying_type.value() == else_underlying_type.value())
             return then_type;
 
-        if (std::holds_alternative<Pointer_type>(then_underlying_type->data) && is_null_pointer_type(else_underlying_type.value()))
-            return then_type;
-
-        if (is_null_pointer_type(then_underlying_type.value()) && std::holds_alternative<Pointer_type>(else_underlying_type->data))
-            return else_type;
+        if (std::optional<Type_reference> const nullable_type = find_common_nullable_pointer_type(declaration_database, then_type, else_type))
+            return nullable_type;
 
         // A C_string and a pointer to characters meet as a read-only *C_char.
         {
@@ -8857,7 +8948,8 @@ namespace iris::compiler
         {
             .name = expression.name,
             .value = alloca,
-            .type = right_hand_side.type
+            .type = right_hand_side.type,
+            .is_immutable_variable = !expression.is_mutable
         };
     }
 
@@ -8931,7 +9023,8 @@ namespace iris::compiler
             {
                 .name = expression.name,
                 .value = alloca_instruction,
-                .type = std::move(core_type)
+                .type = std::move(core_type),
+                .is_immutable_variable = !expression.is_mutable
             };
         }
 
@@ -8955,7 +9048,8 @@ namespace iris::compiler
         {
             .name = expression.name,
             .value = alloca,
-            .type = std::move(core_type)
+            .type = std::move(core_type),
+            .is_immutable_variable = !expression.is_mutable
         };
     }
 

@@ -4,5 +4,6 @@ import my_module as m;
 
 export function run() -> ()
 {
-    var copy = *m.make_thing();
+    var thing = m.make_thing();
+    var copy = *thing.value;
 }

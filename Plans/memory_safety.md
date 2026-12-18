@@ -18,7 +18,7 @@ This document orders the work. Each phase gets its own detailed plan in `Plans/`
 | Out of bounds | Large | **Mostly covered.** Runtime checks are on by default (`--no-bounds-checks` disables them) for slices, constant arrays, `Fixed_capacity_array`, SoA arrays/views and SIMD lanes (`Expressions.cpp`, `create_bounds_check_instructions`). **Not covered:** indexing a raw pointer (`pointer[i]`) and `offset_pointer` |
 | Heap use-after-free / double free | Large, often the largest in C++ | Not covered |
 | Invalidation (pointer into storage that moved) | Medium | Not covered |
-| Null dereference | Medium | Not covered: `*T` accepts `null` (e.g. `bytes: *Byte = null`). `Optional::<*T>` exists and the C importer can produce it (`--optional-pointers`), but it is opt-in |
+| Null dereference | Medium | Covered since phase 4: `*T` is never null in a checked module, and C pointers are imported as `Optional::<*T>`. Function pointers are still nullable |
 | Uninitialized reads | Small to medium | **Mostly covered.** Variable declarations need an initializer. Opt-outs exist: `uninitialized` instantiation and `create_stack_array_uninitialized` |
 | Dangling stack pointers | Small | Not covered (lifetime phase) |
 | Type confusion (union reads, casts) | Small | Not covered |
@@ -190,6 +190,9 @@ but its **origin tracking** is the foundation for phases 5 and 6. Without it the
 
 ## Phase 4: Non-null pointers
 
+**Done in the compiler, the standard library and the Examples.** See `Plans/non_null_pointers.md` for
+what was built. rts-game is not migrated yet. Function pointers stay nullable.
+
 - `*T` and `*mutable T` mean **never null**. Nullable pointers use the existing
   `Optional::<*T>`, and must be unwrapped (with `if` or `switch`) before they are dereferenced.
   A forced unwrap is a runtime check, controlled by `--no-optional-checks`.
@@ -280,7 +283,7 @@ per platform).
 | 2 | 1. Runtime check switches | — | Control over cost | Small |
 | 3 | 2. Spatial safety (string view, slices, then rules) | 0 | High | Medium |
 | 4 | 3. Stack lifetimes | 0 | Medium (foundation) | Medium-large |
-| 5 | 4. Non-null pointers | 0, 1 | Medium-high | Medium |
+| 5 | 4. Non-null pointers (done, except migrating rts-game) | 0, 1 | Medium-high | Medium |
 | 6 | 5. Uninitialized + invalidation | 0, 3 | Low + medium | Small + medium |
 | 7 | 6A. Generational handles | 1, 3, 5 | High | Medium |
 | — | Sanitizer builds | — | Medium (testing) | Small–medium |

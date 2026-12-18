@@ -50,7 +50,7 @@ if(BUILD_TESTING)
    message(STATUS "vulkan_headers_location is ${vulkan_headers_location}")
 
    add_executable(Iris_C_header_importer_tests)
-   target_link_libraries(Iris_C_header_importer_tests PRIVATE Iris::JSON_serializer Iris_C_header_importer)
+   target_link_libraries(Iris_C_header_importer_tests PRIVATE Iris::JSON_serializer Iris::Parser Iris_C_header_importer Iris_C_header_exporter)
 
    find_package(Catch2 CONFIG REQUIRED)
    target_link_libraries(Iris_C_header_importer_tests PRIVATE Catch2::Catch2 Catch2::Catch2WithMain)

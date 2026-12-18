@@ -1198,7 +1198,6 @@ namespace iris::compiler
             add_key_token(key_builder, std::string_view{prefix});
 
         add_key_token(key_builder, options.allow_errors);
-        add_key_token(key_builder, options.wrap_pointers_as_optional);
 
         return key_builder;
     }
@@ -1232,11 +1231,6 @@ namespace iris::compiler
             .public_prefixes = source_group.public_prefixes,
             .remove_prefixes = source_group.remove_prefixes,
             .allow_errors = force_allow_errors ? true : (c_header.allow_errors.has_value() ? c_header.allow_errors.value() : false),
-            // Per-header setting wins over the source group's; the default is not to wrap.
-            .wrap_pointers_as_optional =
-                c_header.wrap_pointers_as_optional.has_value() ? c_header.wrap_pointers_as_optional.value() :
-                source_group.wrap_pointers_as_optional.has_value() ? source_group.wrap_pointers_as_optional.value() :
-                false,
         };
 
         Cache_key_builder const key_builder = create_c_header_cache_key_builder(builder.build_identity.parse_identity, header_path.value(), options);

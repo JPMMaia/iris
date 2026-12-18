@@ -3,11 +3,14 @@
 import iris.common;
 import iris.common.filesystem;
 import iris.core;
+import iris.core.declarations;
 import iris.core.expressions;
 import iris.core.types;
 import iris.c_header_converter;
+import iris.c_header_exporter;
 import iris.c_macro_parser;
 import iris.json_serializer.operators;
+import iris.parser.convertor;
 
 using iris::json::operators::operator<<;
 
@@ -206,7 +209,7 @@ namespace iris::c
         {
             iris::Type_reference const c_char_type_reference{ .data = iris::Fundamental_type::C_char };
             iris::Type_reference const c_char_const_pointer_type_reference{ .data = iris::Pointer_type{.element_type = {c_char_type_reference}, .is_mutable = false } };
-            CHECK(actual.type.input_parameter_types == std::pmr::vector<iris::Type_reference>{c_char_const_pointer_type_reference});
+            CHECK(actual.type.input_parameter_types == std::pmr::vector<iris::Type_reference>{iris::create_optional_type_reference({c_char_const_pointer_type_reference})});
         }
 
         {
@@ -344,7 +347,7 @@ namespace iris::c
 
         {
             CHECK(actual.member_names[1] == "pNext");
-            CHECK(actual.member_types[1] == iris::create_pointer_type_type_reference({}, false));
+            CHECK(actual.member_types[1] == iris::create_optional_type_reference({iris::create_pointer_type_type_reference({}, false)}));
             CHECK(actual.member_bit_fields[1].has_value() == false);
         }
 
@@ -700,7 +703,7 @@ namespace iris::c
         CHECK(actual.member_default_values[0] == iris::create_statement(iris::create_enum_value_expressions("VkStructureType", "Application_info")));
 
         CHECK(actual.member_names[1] == "pNext");
-        CHECK(actual.member_types[1] == iris::create_pointer_type_type_reference({}, false));
+        CHECK(actual.member_types[1] == iris::create_optional_type_reference({iris::create_pointer_type_type_reference({}, false)}));
         CHECK(actual.member_bit_fields[1].has_value() == false);
         CHECK(actual.member_default_values[1] == iris::create_statement({ iris::create_null_pointer_expression() }));
 
@@ -730,7 +733,7 @@ namespace iris::c
         CHECK(actual.member_default_values[6] == iris::create_statement({ iris::create_constant_expression(uint32_type, "0") }));
 
         CHECK(actual.member_names[7] == "pQueueFamilyIndices");
-        CHECK(actual.member_types[7] == iris::create_pointer_type_type_reference({ iris::create_integer_type_type_reference(32, false) }, false));
+        CHECK(actual.member_types[7] == iris::create_optional_type_reference({iris::create_pointer_type_type_reference({ iris::create_integer_type_type_reference(32, false) }, false)}));
         CHECK(actual.member_bit_fields[7].has_value() == false);
         CHECK(actual.member_default_values[7] == iris::create_statement({ iris::create_null_pointer_expression() }));
     }
@@ -1352,7 +1355,7 @@ char const* get_characters(void);
             iris::Function_declaration const& declaration = header_module.export_declarations.function_declarations[1];
             CHECK(declaration.name == "get_characters");
             REQUIRE(declaration.type.output_parameter_types.size() == 1);
-            CHECK(declaration.type.output_parameter_types[0] == iris::create_c_char_pointer_type_reference(false));
+            CHECK(declaration.type.output_parameter_types[0] == iris::create_optional_type_reference({ iris::create_c_char_pointer_type_reference(false) }));
         }
     }
 
@@ -1830,7 +1833,7 @@ DEFINE_HANDLE(My_macro_type)
             CHECK(declaration.name == "My_opaque_type");
 
             REQUIRE(declaration.type.size() == 1);
-            CHECK(declaration.type[0] == iris::create_pointer_type_type_reference({iris::create_custom_type_reference("c.My_data", "My_opaque_type_t")}, true));
+            CHECK(declaration.type[0] == iris::create_optional_type_reference({iris::create_pointer_type_type_reference({iris::create_custom_type_reference("c.My_data", "My_opaque_type_t")}, true)}));
 
             CHECK(declaration.source_location == iris::create_source_range_location(header_file_path, 2, 34, 2, 35));
         }
@@ -1840,7 +1843,7 @@ DEFINE_HANDLE(My_macro_type)
             CHECK(declaration.name == "My_non_opaque_type_alias");
 
             REQUIRE(declaration.type.size() == 1);
-            CHECK(declaration.type[0] == iris::create_pointer_type_type_reference({iris::create_custom_type_reference("c.My_data", "My_non_opaque_type")}, false));
+            CHECK(declaration.type[0] == iris::create_optional_type_reference({iris::create_pointer_type_type_reference({iris::create_custom_type_reference("c.My_data", "My_non_opaque_type")}, false)}));
 
             CHECK(declaration.source_location == iris::create_source_range_location(header_file_path, 7, 35, 7, 36));
         }
@@ -1850,7 +1853,7 @@ DEFINE_HANDLE(My_macro_type)
             CHECK(declaration.name == "My_macro_type");
 
             REQUIRE(declaration.type.size() == 1);
-            CHECK(declaration.type[0] == iris::create_pointer_type_type_reference({iris::create_custom_type_reference("c.My_data", "My_macro_type_t")}, true));
+            CHECK(declaration.type[0] == iris::create_optional_type_reference({iris::create_pointer_type_type_reference({iris::create_custom_type_reference("c.My_data", "My_macro_type_t")}, true)}));
 
             CHECK(declaration.source_location == iris::create_source_range_location(header_file_path, 10, 1, 10, 2));
         }
@@ -2169,38 +2172,7 @@ typedef My_int My_alias;
         }
     }
 
-    TEST_CASE("C pointer members import as plain pointers by default", "[C_header_importer][Optional]")
-    {
-        std::filesystem::path const root_directory_path = std::filesystem::temp_directory_path() / "c_header_importer" / "optional_default";
-        std::filesystem::create_directories(root_directory_path);
-
-        std::string const header_content = R"(
-struct Node
-{
-    struct Node* parent;
-    int value;
-};
-)";
-
-        std::filesystem::path const header_file_path = root_directory_path / "node.h";
-        iris::common::write_to_file(header_file_path, header_content);
-
-        std::optional<iris::Module> const header_module_optional = iris::c::import_header("c.node", header_file_path, {});
-        REQUIRE(header_module_optional.has_value());
-
-        iris::Struct_declaration const& actual = iris::c::find_struct_declaration(header_module_optional.value(), "Node");
-
-        REQUIRE(actual.member_names.size() == 2);
-        CHECK(actual.member_names[0] == "parent");
-        CHECK(!iris::is_optional_type_reference(actual.member_types[0]));
-        CHECK(iris::is_pointer(actual.member_types[0]));
-
-        // A non-pointer member is untouched.
-        CHECK(actual.member_names[1] == "value");
-        CHECK(!iris::is_optional_type_reference(actual.member_types[1]));
-    }
-
-    TEST_CASE("wrap_pointers_as_optional=true imports pointer members as Optional", "[C_header_importer][Optional]")
+    TEST_CASE("Pointer members are imported as Optional", "[C_header_importer][Optional]")
     {
         std::filesystem::path const root_directory_path = std::filesystem::temp_directory_path() / "c_header_importer" / "optional_enabled";
         std::filesystem::create_directories(root_directory_path);
@@ -2216,10 +2188,7 @@ struct Node
         std::filesystem::path const header_file_path = root_directory_path / "node.h";
         iris::common::write_to_file(header_file_path, header_content);
 
-        iris::c::Options options = {};
-        options.wrap_pointers_as_optional = true;
-
-        std::optional<iris::Module> const header_module_optional = iris::c::import_header("c.node", header_file_path, options);
+        std::optional<iris::Module> const header_module_optional = iris::c::import_header("c.node", header_file_path, {});
         REQUIRE(header_module_optional.has_value());
 
         iris::Struct_declaration const& actual = iris::c::find_struct_declaration(header_module_optional.value(), "Node");
@@ -2251,10 +2220,7 @@ struct Node
         std::filesystem::path const header_file_path = root_directory_path / "node.h";
         iris::common::write_to_file(header_file_path, header_content);
 
-        iris::c::Options options = {};
-        options.wrap_pointers_as_optional = true;
-
-        std::optional<iris::Module> const header_module_optional = iris::c::import_header("c.node", header_file_path, options);
+        std::optional<iris::Module> const header_module_optional = iris::c::import_header("c.node", header_file_path, {});
         REQUIRE(header_module_optional.has_value());
 
         iris::Struct_declaration const& actual = iris::c::find_struct_declaration(header_module_optional.value(), "Node");
@@ -2293,10 +2259,7 @@ struct Buffer
         std::filesystem::path const header_file_path = root_directory_path / "buffer.h";
         iris::common::write_to_file(header_file_path, header_content);
 
-        iris::c::Options options = {};
-        options.wrap_pointers_as_optional = true;
-
-        std::optional<iris::Module> const header_module_optional = iris::c::import_header("c.buffer", header_file_path, options);
+        std::optional<iris::Module> const header_module_optional = iris::c::import_header("c.buffer", header_file_path, {});
         REQUIRE(header_module_optional.has_value());
 
         iris::Struct_declaration const& actual = iris::c::find_struct_declaration(header_module_optional.value(), "Buffer");
@@ -2345,33 +2308,128 @@ struct Pair
         CHECK(actual.member_counted_by.empty());
     }
 
-    TEST_CASE("wrap_pointers_as_optional=false keeps plain pointers", "[C_header_importer][Optional]")
+    static iris::Module import_header_text(std::string_view const directory_name, std::string_view const header_content)
     {
-        std::filesystem::path const root_directory_path = std::filesystem::temp_directory_path() / "c_header_importer" / "optional_disabled";
+        std::filesystem::path const root_directory_path = std::filesystem::temp_directory_path() / "c_header_importer" / directory_name;
         std::filesystem::create_directories(root_directory_path);
 
-        std::string const header_content = R"(
-struct Node
-{
-    struct Node* parent;
-};
-)";
-
-        std::filesystem::path const header_file_path = root_directory_path / "node.h";
+        std::filesystem::path const header_file_path = root_directory_path / "header.h";
         iris::common::write_to_file(header_file_path, header_content);
 
-        iris::c::Options options = {};
-        options.wrap_pointers_as_optional = false;
+        std::optional<iris::Module> header_module = iris::c::import_header("c.header", header_file_path, {});
+        REQUIRE(header_module.has_value());
+        return std::move(header_module.value());
+    }
 
-        std::optional<iris::Module> const header_module_optional = iris::c::import_header("c.node", header_file_path, options);
-        REQUIRE(header_module_optional.has_value());
+    TEST_CASE("Pointer parameters and results are imported as Optional unless they are _Nonnull", "[C_header_importer][Optional]")
+    {
+        iris::Module const header_module = import_header_text("nullability_functions", R"(
+struct Node;
 
-        iris::Struct_declaration const& actual = iris::c::find_struct_declaration(header_module_optional.value(), "Node");
+struct Node* find(struct Node const* plain, struct Node* _Nonnull nonnull, struct Node* _Nullable nullable, int** nested, int values[4]);
+void* _Nonnull allocate(void);
+)");
 
-        REQUIRE(actual.member_names.size() == 1);
-        CHECK(actual.member_names[0] == "parent");
-        CHECK(!iris::is_optional_type_reference(actual.member_types[0]));
-        CHECK(iris::is_pointer(actual.member_types[0]));
+        iris::Type_reference const int_type = iris::create_fundamental_type_type_reference(iris::Fundamental_type::C_int);
+        iris::Type_reference const node_type = iris::create_custom_type_reference("c.header", "Node");
+        auto const create_optional = [](iris::Type_reference const& type) { return iris::create_optional_type_reference(std::pmr::vector<iris::Type_reference>{ type }); };
+
+        iris::Function_declaration const& find = iris::c::find_function_declaration(header_module, "find");
+        REQUIRE(find.type.input_parameter_types.size() == 5);
+        CHECK(find.type.input_parameter_types[0] == create_optional(iris::create_pointer_type_type_reference({ node_type }, false)));
+        CHECK(find.type.input_parameter_types[1] == iris::create_pointer_type_type_reference({ node_type }, true));
+        CHECK(find.type.input_parameter_types[2] == create_optional(iris::create_pointer_type_type_reference({ node_type }, true)));
+        CHECK(find.type.input_parameter_types[3] == create_optional(iris::create_pointer_type_type_reference({ create_optional(iris::create_pointer_type_type_reference({ int_type }, true)) }, true)));
+        // A parameter that is declared as an array needs an array.
+        CHECK(find.type.input_parameter_types[4] == iris::create_pointer_type_type_reference({ int_type }, true));
+
+        REQUIRE(find.type.output_parameter_types.size() == 1);
+        CHECK(find.type.output_parameter_types[0] == create_optional(iris::create_pointer_type_type_reference({ node_type }, true)));
+
+        iris::Function_declaration const& allocate = iris::c::find_function_declaration(header_module, "allocate");
+        REQUIRE(allocate.type.output_parameter_types.size() == 1);
+        CHECK(allocate.type.output_parameter_types[0] == iris::create_pointer_type_type_reference({}, true));
+    }
+
+    TEST_CASE("Nullability of struct members and pointer typedefs is imported", "[C_header_importer][Optional]")
+    {
+        iris::Module const header_module = import_header_text("nullability_members", R"(
+typedef struct Device_impl* Device;
+
+struct Window
+{
+    struct Window* _Nonnull owner;
+    struct Window* _Nullable next;
+    Device device;
+    Device _Nonnull main_device;
+    void (* _Nonnull callback)(int);
+};
+)");
+
+        iris::Struct_declaration const& window = iris::c::find_struct_declaration(header_module, "Window");
+        REQUIRE(window.member_types.size() == 5);
+        CHECK(iris::is_pointer(window.member_types[0]));
+        CHECK(iris::is_optional_represented_as_pointer(window.member_types[1]));
+        CHECK(window.member_types[2] == iris::create_custom_type_reference("c.header", "Device"));
+        CHECK(iris::is_pointer(window.member_types[3]));
+        // Function pointers stay nullable.
+        CHECK(std::holds_alternative<iris::Function_pointer_type>(window.member_types[4].data));
+
+        REQUIRE(header_module.export_declarations.alias_type_declarations.size() == 1);
+        CHECK(iris::is_optional_represented_as_pointer(header_module.export_declarations.alias_type_declarations[0].type[0]));
+    }
+
+    // `iris` writes the nullability of a pointer into the headers it generates, and reads it back.
+    TEST_CASE("Pointers keep their nullability when an exported header is imported", "[C_header_importer][Optional]")
+    {
+        std::string_view const source = R"(module my_module;
+
+export struct Node
+{
+    parent: Optional::<*Node> = null;
+    next: *mutable Node = null;
+    name: Optional::<C_string> = null;
+}
+
+export function find(root: *Node, start: Optional::<*mutable Node>, name: C_string) -> (result: Optional::<*Node>);
+export function get_root() -> (result: *mutable Node);
+)";
+
+        std::optional<iris::Module> const core_module = iris::parser::parse_and_convert_to_module(source, std::nullopt, {}, {});
+        REQUIRE(core_module.has_value());
+
+        iris::Declaration_database declaration_database = iris::create_declaration_database();
+        iris::add_declarations(declaration_database, core_module.value());
+
+        Exported_c_header const exported_c_header = export_module_as_c_header(core_module.value(), declaration_database, {}, {}, {});
+
+        std::filesystem::path const root_directory_path = std::filesystem::temp_directory_path() / "c_header_importer" / "nullability_round_trip";
+        std::filesystem::create_directories(root_directory_path);
+        std::filesystem::path const header_file_path = root_directory_path / "my_module.h";
+        iris::common::write_to_file(header_file_path, exported_c_header.content);
+
+        std::pmr::vector<std::filesystem::path> include_directories = iris::common::get_default_header_search_directories();
+        include_directories.push_back(iris::common::get_builtin_include_directory());
+
+        iris::c::Options const options
+        {
+            .include_directories = include_directories,
+            .allow_errors = false,
+        };
+
+        std::optional<iris::Module> const header_module = iris::c::import_header("my_module", header_file_path, options);
+        REQUIRE(header_module.has_value());
+
+        for (iris::Struct_declaration const& expected : core_module->export_declarations.struct_declarations)
+            CHECK(iris::c::find_struct_declaration(header_module.value(), expected.name).member_types == expected.member_types);
+
+        for (iris::Function_declaration const& expected : core_module->export_declarations.function_declarations)
+        {
+            CAPTURE(expected.name);
+            iris::Function_declaration const& actual = iris::c::find_function_declaration(header_module.value(), expected.name);
+            CHECK(actual.type.input_parameter_types == expected.type.input_parameter_types);
+            CHECK(actual.type.output_parameter_types == expected.type.output_parameter_types);
+        }
     }
 
     TEST_CASE("IRIS_META recovers original module and declaration names")
@@ -2540,6 +2598,107 @@ struct my_namespace_Predicate
         CHECK(predicate.name == "Predicate");
         CHECK(predicate.input_parameter_types.size() == 1);
         CHECK(predicate.output_parameter_types.size() == 1);
+    }
+
+    static std::optional<iris::Module> import_through_wrapper_header(std::string_view const directory_name, std::string_view const header_content, std::string_view const wrapper_prefix)
+    {
+        std::filesystem::path const root_directory_path = std::filesystem::temp_directory_path() / "c_header_importer" / directory_name;
+        std::filesystem::create_directories(root_directory_path);
+        iris::common::write_to_file(root_directory_path / "included.h", header_content);
+
+        std::filesystem::path const wrapper_file_path = root_directory_path / "wrapper.h";
+        iris::common::write_to_file(wrapper_file_path, std::format("{}#include \"included.h\"\n", wrapper_prefix));
+
+        std::pmr::vector<std::filesystem::path> include_directories = iris::common::get_default_header_search_directories();
+        include_directories.push_back(iris::common::get_builtin_include_directory());
+
+        iris::c::Options const options
+        {
+            .include_directories = include_directories,
+            .allow_errors = false,
+        };
+
+        return iris::c::import_header("c.wrapper", wrapper_file_path, options);
+    }
+
+    // clang only warns about pointers without nullability in headers that another one includes.
+    TEST_CASE("A header that annotates only some pointers is imported through another header", "[C_header_importer][Optional]")
+    {
+        std::optional<iris::Module> const header_module = import_through_wrapper_header("nullability_mixed", R"(
+struct Allocator
+{
+    void* _Nonnull allocator;
+    void* plain;
+    void (*run)(void* _Nonnull data);
+};
+)", "");
+        REQUIRE(header_module.has_value());
+
+        iris::Struct_declaration const& allocator = iris::c::find_struct_declaration(header_module.value(), "Allocator");
+        REQUIRE(allocator.member_types.size() == 3);
+        CHECK(iris::is_pointer(allocator.member_types[0]));
+        CHECK(iris::is_optional_represented_as_pointer(allocator.member_types[1]));
+        CHECK(std::holds_alternative<iris::Function_pointer_type>(allocator.member_types[2].data));
+    }
+
+    TEST_CASE("An exported header annotates every pointer", "[C_header_importer][Optional]")
+    {
+        std::string_view const source = R"(module my_module;
+
+export struct Allocator
+{
+    allocator: *mutable Void = null;
+    parent: Optional::<*Allocator> = null;
+    allocate: function<(data: *mutable Void, size: Uint64) -> (memory: *mutable Void)> = null;
+    release: function<(memory: *mutable Void) -> ()> = null;
+    sizes: Array_slice::<Uint64> = {};
+}
+
+export lambda Comparator(a: *Int32, b: *Int32) -> (result: Int32);
+
+export function_constructor make(Value_type: Type)
+{
+    return function(value: Value_type) -> ()
+    {
+    };
+}
+
+export var instance = make::<Float32>;
+
+export function find(allocator: *Allocator, values: Any_type) -> (result: Optional::<*Allocator>);
+)";
+
+        std::optional<iris::Module> const core_module = iris::parser::parse_and_convert_to_module(source, std::nullopt, {}, {});
+        REQUIRE(core_module.has_value());
+
+        iris::Declaration_database declaration_database = iris::create_declaration_database();
+        iris::add_declarations(declaration_database, core_module.value());
+
+        Exported_c_header const exported_c_header = export_module_as_c_header(core_module.value(), declaration_database, {}, {}, {});
+        CAPTURE(exported_c_header.content);
+
+        // The importer turns the warning off, so turn it on again to find pointers without nullability.
+        std::optional<iris::Module> const header_module = import_through_wrapper_header(
+            "nullability_exported",
+            exported_c_header.content,
+            "#pragma clang diagnostic warning \"-Wnullability-completeness\"\n"
+        );
+        REQUIRE(header_module.has_value());
+
+        iris::Struct_declaration const& allocator = iris::c::find_struct_declaration(header_module.value(), "Allocator");
+        REQUIRE(allocator.member_types.size() == 5);
+        CHECK(iris::is_pointer(allocator.member_types[0]));
+        CHECK(iris::is_optional_represented_as_pointer(allocator.member_types[1]));
+        CHECK(std::holds_alternative<iris::Function_pointer_type>(allocator.member_types[2].data));
+        CHECK(std::holds_alternative<iris::Function_pointer_type>(allocator.member_types[3].data));
+
+        iris::Struct_declaration const& slice = iris::c::find_struct_declaration(header_module.value(), "Array_slice_my_module_Allocator");
+        REQUIRE(slice.member_types.size() == 2);
+        CHECK(iris::is_optional_represented_as_pointer(slice.member_types[0]));
+
+        iris::Lambda_declaration const& lambda = iris::c::find_lambda_declaration(header_module.value(), "Comparator");
+        CHECK(lambda.input_parameter_types.size() == 2);
+        CHECK(lambda.output_parameter_types.size() == 1);
     }
 
     TEST_CASE("Import C header without IRIS_META lambda comment treats struct as regular struct", "[C_header_importer][Lambda]")

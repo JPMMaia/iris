@@ -12,6 +12,8 @@ namespace iris::compiler
         std::pmr::string name;
         llvm::Value* value;
         std::optional<iris::Type_reference> type;
+        // Set on a local variable that is declared without 'mutable', so its value never changes.
+        bool is_immutable_variable = false;
     };
 
     export llvm::AllocaInst* create_alloca_instruction(

@@ -2029,7 +2029,7 @@ namespace iris::compiler
         for (nlohmann::json& source_group : artifact_json["sources"])
         {
             if (source_group["type"] == "import_c_header")
-                source_group["wrap_pointers_as_optional"] = true;
+                source_group["remove_prefixes"].push_back("unused_prefix_");
         }
 
         write_source_file(artifact_file_path, artifact_json.dump(4));

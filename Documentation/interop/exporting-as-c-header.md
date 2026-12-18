@@ -58,16 +58,25 @@ export function my_interface(value: mb.My_struct) -> (c: Int32)
 
 The generated `module_a.h` will contain a C function declaration for `my_interface`, with `mb.My_struct` translated to its C-compatible struct representation.
 
-## Optional Members
+## Pointers and Optionals
 
-An [`Optional::<T>`](../language/optional-type.md) is emitted according to its representation. An
-optional pointer is spelled as the pointer itself:
+A pointer is exported with its nullability. A `*T` is never null, and an
+[`Optional::<*T>`](../language/optional-type.md) may be:
 
 ```c
-struct my_module_Node* parent;
+struct my_module_Node* IRIS_NONNULL find_root(struct my_module_Node const* IRIS_NULLABLE node);
 ```
 
-Any other `T` gets a generated struct, emitted once per instantiation before anything that uses it:
+`IRIS_NONNULL` and `IRIS_NULLABLE` come from `iris_builtin.h`. They expand to nothing unless you define
+`IRIS_ENABLE_NULLABILITY` and compile with clang, where they are `_Nonnull` and `_Nullable`. `iris`
+defines it when it imports a header, so importing an exported header gives the same types back. See
+[Importing C Libraries](./importing-c.md#pointers-and-optional).
+
+The pointers that the exporter adds itself, which are the `data` of a slice, function pointers and the
+`user_data` of a lambda, are `IRIS_NULLABLE`, because an empty slice and a `null` function are null.
+
+An `Optional::<T>` of any other `T` gets a generated struct, emitted once per instantiation before
+anything that uses it:
 
 ```c
 struct Optional_Int32
@@ -79,12 +88,6 @@ struct Optional_Int32
 
 The struct's members are generated from the same declaration the compiler lays out, so the header
 and the compiled type always agree.
-
-Because C cannot distinguish an optional pointer from a plain one, the exporter records which
-members were a plain `*T` in the struct's `IRIS_META` comment as `raw_pointer_members=`. That is what
-makes an export/import round trip lossless when the import side asks for pointer members to be
-wrapped as optionals — importing does not wrap by default. See
-[Importing C Libraries](./importing-c.md).
 
 ## C Strings
 

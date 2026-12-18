@@ -1213,7 +1213,7 @@ function foo() -> ()
     var a: Int32 = {};
     var b: Float32 = {};
     var c: Bool = {};
-    var d: *Int32 = {};
+    var d: Optional::<*Int32> = {};
     var e: My_enum = {};
     var f: Constant_array::<Int32, 4> = {};
 }
@@ -1430,9 +1430,9 @@ function add(first: Int32, second: Int32) -> (result: Int32)
 
 using My_alias = *mutable Int32;
 
-function foo() -> (result: My_alias)
+function foo(parameter: My_alias) -> (result: My_alias)
 {
-    var value: My_alias = null;
+    var value: My_alias = parameter;
     return value;
 }
 )";
@@ -2259,7 +2259,7 @@ function run(value: Int32) -> ()
     var d = &a;
     var e = &a;
     var t1 = e == d;
-    var t2 = e == null;
+    var t2 = e == e;
     var t3 = d == a;
 }
 )";
@@ -3978,14 +3978,14 @@ function run() -> ()
 
 struct My_struct
 {
-    a: *Int32 = null;
-    b: *mutable Int32 = null;
+    a: Optional::<*Int32> = null;
+    b: Optional::<*mutable Int32> = null;
 }
 
-function run() -> ()
+function run(p0: *Int32, p1: *mutable Int32) -> ()
 {
-    var p0: *Int32 = null;
-    var p1: *mutable Int32 = null;
+
+
 
     var instance_0: My_struct = {
         a: p0,
@@ -4007,7 +4007,7 @@ function run() -> ()
                 .source = Diagnostic_source::Compiler,
                 .severity = Diagnostic_severity::Error,
                 .code = Diagnostic_code::Type_mismatch,
-                .message = "Cannot assign value of type '*Int32' to member 'My_struct.b' of type '*mutable Int32'.",
+                .message = "Cannot assign value of type '*Int32' to member 'My_struct.b' of type 'Optional::<*mutable Int32>'.",
                 .related_information = {},
             },
         };
@@ -4300,7 +4300,7 @@ function run() -> ()
 struct Pair
 {
     first: Int32 = 0;
-    second: *C_char = null;
+    second: Optional::<*C_char> = null;
 }
 
 function run(pair: *mutable Pair) -> ()
@@ -4639,7 +4639,7 @@ function run() -> ()
 
 struct My_struct
 {
-    a: *Int32 = null;
+    a: Optional::<*Int32> = null;
     b: Int32 = null;
 }
 )";
@@ -4664,14 +4664,14 @@ struct My_struct
     {
         std::string_view const input = R"(module Test;
 
-function foo(pointer: *Int32, non_pointer: Int32) -> (result: *Int32)
+function foo(pointer: Optional::<*Int32>, non_pointer: Int32) -> (result: Optional::<*Int32>)
 {
     return null;
 }
 
 struct My_struct
 {
-    a: *Int32 = null;
+    a: Optional::<*Int32> = null;
     b: Int32 = 0;
 }
 
@@ -4737,7 +4737,7 @@ struct My_struct
     {
         std::string_view const input = R"(module Test;
 
-using My_pointer = *Int32;
+using My_pointer = Optional::<*Int32>;
 
 struct My_struct
 {
@@ -6222,7 +6222,7 @@ function f() -> ()
 struct J
 {
     a: Int32 = 0;
-    b: *Int32 = null;
+    b: Optional::<*Int32> = null;
 }
 
 struct Inner
@@ -7417,6 +7417,167 @@ export function run() -> ()
                 .message = "Cannot pass 'Null_pointer_type' as first argument to 'create_array_slice_from_pointer'.",
                 .related_information = {},
             }
+        };
+
+        test_validate_module(input, {}, expected_diagnostics);
+    }
+
+    TEST_CASE("Validates that a call without a result cannot be passed to create_array_slice_from_pointer()", "[Validation][Array_slices]")
+    {
+        std::string_view const input = R"(@memory_safety("unchecked") module Array_slices;
+
+function no_result() -> ()
+{
+}
+
+export function run() -> ()
+{
+    var f = create_array_slice_from_pointer(no_result(), 0u64);
+}
+)";
+
+        std::pmr::vector<iris::compiler::Diagnostic> expected_diagnostics =
+        {
+            iris::compiler::Diagnostic
+            {
+                .range = create_source_range(9, 45, 9, 56),
+                .source = Diagnostic_source::Compiler,
+                .severity = Diagnostic_severity::Error,
+                .message = "Cannot pass 'Void' as first argument to 'create_array_slice_from_pointer'.",
+                .related_information = {},
+            }
+        };
+
+        test_validate_module(input, {}, expected_diagnostics);
+    }
+
+    TEST_CASE("Validates accessing a member through an Optional pointer", "[Validation][Optional][Null_safety]")
+    {
+        std::string_view const input = R"(@memory_safety("unchecked") module Test;
+
+struct Node
+{
+    value: Int32 = 0;
+    values: *Int32 = null;
+    next: Optional::<*mutable Node> = null;
+}
+
+using Optional_node = Optional::<*mutable Node>;
+
+function get_value(node: *Node) -> (result: Int32)
+{
+    return node->value;
+}
+
+function use(value: Int32) -> ()
+{
+}
+
+function get_node() -> (result: Optional::<*mutable Node>)
+{
+    return null;
+}
+
+export function run(node: Optional::<*mutable Node>, alias: Optional_node) -> (result: Bool)
+{
+    var size = node->value;
+    use(size);
+    use(size);
+    var converted = node->value as Int64;
+    node->value = 1;
+    var called = node->get_value();
+    var aliased = alias->value;
+    var chained = get_node()->next->value;
+    unsafe
+    {
+        var slice = create_array_slice_from_pointer(node->values, 1u64);
+    }
+    return get_node()->value == 0;
+}
+
+export function run_checked(node: Optional::<*mutable Node>) -> (result: Int32)
+{
+    if node.has_value
+    {
+        node.value->value = 1;
+        return node.value->value;
+    }
+    return 0;
+}
+)";
+
+        auto const create = [](iris::Source_range const range, std::string_view const member_name) -> iris::compiler::Diagnostic
+        {
+            return iris::compiler::Diagnostic
+            {
+                .range = range,
+                .source = Diagnostic_source::Compiler,
+                .severity = Diagnostic_severity::Error,
+                .message = std::pmr::string{std::format("Cannot access member '{}' through 'Optional::<*mutable Node>', which may be null. Test '.has_value' and use '.value->{}'.", member_name, member_name)},
+                .related_information = {},
+            };
+        };
+
+        std::pmr::vector<iris::compiler::Diagnostic> const expected_diagnostics =
+        {
+            create(create_source_range(28, 16, 28, 27), "value"),
+            create(create_source_range(31, 21, 31, 32), "value"),
+            create(create_source_range(32, 5, 32, 16), "value"),
+            create(create_source_range(33, 18, 33, 33), "get_value"),
+            create(create_source_range(34, 19, 34, 31), "value"),
+            create(create_source_range(35, 19, 35, 35), "next"),
+            create(create_source_range(38, 53, 38, 65), "values"),
+            create(create_source_range(40, 12, 40, 29), "value"),
+        };
+
+        test_validate_module(input, {}, expected_diagnostics);
+    }
+
+    TEST_CASE("Validates dereferencing an Optional pointer", "[Validation][Optional][Null_safety]")
+    {
+        std::string_view const input = R"(module Test;
+
+using Optional_int = Optional::<*mutable Int32>;
+
+function use(value: Int32) -> ()
+{
+}
+
+export function run(pointer: Optional::<*Int32>, alias: Optional_int) -> (result: Bool)
+{
+    var value = *pointer;
+    use(value);
+    *alias = 1;
+    return *pointer == 0;
+}
+
+export function run_checked(pointer: Optional::<*Int32>) -> (result: Int32)
+{
+    if pointer.has_value
+    {
+        return *pointer.value;
+    }
+    return 0;
+}
+)";
+
+        auto const create = [](iris::Source_range const range, std::string_view const type_name) -> iris::compiler::Diagnostic
+        {
+            return iris::compiler::Diagnostic
+            {
+                .range = range,
+                .source = Diagnostic_source::Compiler,
+                .severity = Diagnostic_severity::Error,
+                .message = std::pmr::string{std::format("Cannot dereference '{}', which may be null. Test '.has_value' and use '*x.value'.", type_name)},
+                .related_information = {},
+            };
+        };
+
+        std::pmr::vector<iris::compiler::Diagnostic> const expected_diagnostics =
+        {
+            create(create_source_range(11, 17, 11, 18), "Optional::<*Int32>"),
+            create(create_source_range(13, 5, 13, 6), "Optional::<*mutable Int32>"),
+            create(create_source_range(14, 12, 14, 13), "Optional::<*Int32>"),
         };
 
         test_validate_module(input, {}, expected_diagnostics);
@@ -12647,6 +12808,342 @@ export function run(pointer: *Int32, characters: *C_char, name: C_string) -> ()
         };
     }
 
+    // One violation of every null safety rule. Lines are numbered from the @memory_safety attribute.
+    static std::string create_null_safety_input(std::string_view const level)
+    {
+        return std::format(R"(@memory_safety("{}")
+module Test;
+
+struct Node
+{{
+    next: *Node = null;
+    value: Int32 = 0;
+}}
+
+mutable global: *Int32 = null;
+
+function take(pointer: *Int32) -> ()
+{{
+}}
+
+function make() -> (result: *Int32)
+{{
+    return null;
+}}
+
+export function run(pointer: *Int32) -> ()
+{{
+    var a: *Int32 = null;
+    mutable b = pointer;
+    b = null;
+    take(null);
+    var c: Node = {{ next: null }};
+    var d = pointer == null;
+    var e = null != pointer;
+    var f: *Int32 = {{}};
+    var g: Node = zero_initialized {{}};
+    var h: Node = uninitialized {{}};
+    var i: Constant_array::<*Int32, 2> = {{}};
+    var j: Constant_array::<*Int32, 2> = [];
+    var k: Constant_array::<*Int32, 2> = [null, null];
+    var l = lambda() -> *Int32 => null;
+}}
+)", level);
+    }
+
+    static std::pmr::vector<iris::compiler::Diagnostic> create_null_safety_diagnostics(Diagnostic_severity const severity)
+    {
+        auto const create = [&](iris::Source_range const range, std::string_view const message) -> iris::compiler::Diagnostic
+        {
+            return iris::compiler::Diagnostic
+            {
+                .range = range,
+                .source = Diagnostic_source::Compiler,
+                .severity = severity,
+                .message = std::pmr::string{message},
+                .related_information = {},
+            };
+        };
+
+        std::string_view const null_message = "A pointer cannot be null. Use Optional::<*T> for a pointer that may be null, or do it in an unsafe block.";
+
+        return
+        {
+            create(create_source_range(6, 19, 6, 23), null_message),
+            create(create_source_range(10, 26, 10, 30), null_message),
+            create(create_source_range(18, 12, 18, 16), null_message),
+            create(create_source_range(23, 21, 23, 25), null_message),
+            create(create_source_range(25, 9, 25, 13), null_message),
+            create(create_source_range(26, 10, 26, 14), null_message),
+            create(create_source_range(27, 27, 27, 31), null_message),
+            create(create_source_range(28, 13, 28, 28), "A pointer is never null, so this comparison is always false. Use Optional::<*T> for a pointer that may be null."),
+            create(create_source_range(29, 13, 29, 28), "A pointer is never null, so this comparison is always true. Use Optional::<*T> for a pointer that may be null."),
+            create(create_source_range(30, 21, 30, 23), "'{}' makes a pointer null. Give it a value, use Optional::<*T>, or do it in an unsafe block."),
+            create(create_source_range(31, 19, 31, 38), "'zero_initialized' makes a pointer null. Give it a value, use Optional::<*T>, or do it in an unsafe block."),
+            create(create_source_range(32, 19, 32, 35), "'uninitialized' leaves a pointer with an unknown address. Give it a value, use Optional::<*T>, or do it in an unsafe block."),
+            create(create_source_range(33, 42, 33, 44), "'{}' makes a pointer null. Give it a value, use Optional::<*T>, or do it in an unsafe block."),
+            create(create_source_range(34, 42, 34, 44), "'[]' fills the array with null pointers. Give every element a value, use Optional::<*T> elements, or do it in an unsafe block."),
+            create(create_source_range(35, 42, 35, 54), null_message),
+            create(create_source_range(36, 35, 36, 39), null_message),
+        };
+    }
+
+    TEST_CASE("Null safety rules are errors in a checked module", "[Validation][Memory_safety][Null_safety]")
+    {
+        test_validate_module(create_null_safety_input("checked"), {}, create_null_safety_diagnostics(Diagnostic_severity::Error));
+    }
+
+    TEST_CASE("Null safety rules are warnings in a warn module", "[Validation][Memory_safety][Null_safety]")
+    {
+        test_validate_module(create_null_safety_input("warn"), {}, create_null_safety_diagnostics(Diagnostic_severity::Warning));
+    }
+
+    TEST_CASE("Null safety rules are off in an unchecked module", "[Validation][Memory_safety][Null_safety]")
+    {
+        test_validate_module(create_null_safety_input("unchecked"), {}, {});
+    }
+
+    TEST_CASE("Null safety rules are off in an unsafe block", "[Validation][Memory_safety][Null_safety]")
+    {
+        std::string_view const input = R"(module Test;
+
+function take(pointer: *Int32) -> ()
+{
+}
+
+export function run(pointer: *Int32) -> ()
+{
+    unsafe
+    {
+        mutable a: *Int32 = null;
+        a = null;
+        take(null);
+        var b = pointer == null;
+    }
+}
+)";
+
+        test_validate_module(input, {}, {});
+    }
+
+    TEST_CASE("Optional pointers, function pointers and counted types may be null", "[Validation][Memory_safety][Null_safety]")
+    {
+        std::string_view const input = R"(module Test;
+
+struct Holder
+{
+    pointer: Optional::<*Int32> = null;
+    callback: function<() -> ()> = null;
+    slice: Array_slice::<Int32> = {};
+    text: String_view = {};
+}
+
+export function run(optional: Optional::<*Int32>, holder: *mutable Holder) -> (result: Bool)
+{
+    var a: Holder = zero_initialized {};
+    var b: Constant_array::<Optional::<*Int32>, 2> = {};
+    var c: Constant_array::<Holder, 2> = [];
+    holder->pointer = null;
+    holder->callback = null;
+    var d = holder->callback == null;
+    var e = null == optional;
+    return optional != null;
+}
+)";
+
+        test_validate_module(input, {}, {});
+    }
+
+    TEST_CASE("Defaults that fill an array with null pointers are reported", "[Validation][Memory_safety][Null_safety]")
+    {
+        std::string_view const input = R"(module Test;
+
+struct Holder
+{
+    a: Constant_array::<*Int32, 2> = {};
+    b: Constant_array::<*Int32, 2> = [];
+    c: Constant_array::<Optional::<*Int32>, 2> = [];
+}
+
+mutable global: Constant_array::<*Int32, 2> = [];
+
+export function run() -> ()
+{
+    var a: Holder = { a: [] };
+}
+)";
+
+        auto const create = [](iris::Source_range const range, std::string_view const message) -> iris::compiler::Diagnostic
+        {
+            return iris::compiler::Diagnostic
+            {
+                .range = range,
+                .source = Diagnostic_source::Compiler,
+                .severity = Diagnostic_severity::Error,
+                .message = std::pmr::string{message},
+                .related_information = {},
+            };
+        };
+
+        std::string_view const array_message = "'[]' fills the array with null pointers. Give every element a value, use Optional::<*T> elements, or do it in an unsafe block.";
+
+        std::pmr::vector<iris::compiler::Diagnostic> const expected_diagnostics =
+        {
+            create(create_source_range(5, 38, 5, 40), "'{}' makes a pointer null. Give it a value, use Optional::<*T>, or do it in an unsafe block."),
+            create(create_source_range(6, 38, 6, 40), array_message),
+            create(create_source_range(10, 47, 10, 49), array_message),
+            create(create_source_range(14, 26, 14, 28), array_message),
+        };
+
+        test_validate_module(input, {}, expected_diagnostics);
+    }
+
+    TEST_CASE("Optional pointers convert to Optional pointers as their pointers do", "[Validation][Optional][Null_safety]")
+    {
+        std::string_view const input = R"(module Test;
+
+function take_pointer(value: Optional::<*Int32>) -> ()
+{
+}
+
+function take_characters(value: Optional::<*C_char>) -> ()
+{
+}
+
+export function run(pointer: Optional::<*mutable Int32>, text: Optional::<C_string>) -> ()
+{
+    take_pointer(pointer);
+    take_characters(text);
+    take_characters("text"c);
+    var a: Optional::<*Int32> = pointer;
+}
+)";
+
+        test_validate_module(input, {}, {});
+    }
+
+    TEST_CASE("Optional pointers do not convert to pointers", "[Validation][Optional][Null_safety]")
+    {
+        std::string_view const input = R"(module Test;
+
+function take_pointer(value: *Int32) -> ()
+{
+}
+
+function take_characters(value: *C_char) -> ()
+{
+}
+
+function take_mutable(value: Optional::<*mutable Int32>) -> ()
+{
+}
+
+function take_string(value: Optional::<C_string>) -> ()
+{
+}
+
+export function run(pointer: Optional::<*Int32>, text: Optional::<C_string>, characters: Optional::<*C_char>) -> ()
+{
+    take_pointer(pointer);
+    take_characters(text);
+    take_mutable(pointer);
+    take_string(characters);
+}
+)";
+
+        auto const create = [](iris::Source_range const range, std::string_view const message) -> iris::compiler::Diagnostic
+        {
+            return iris::compiler::Diagnostic
+            {
+                .range = range,
+                .source = Diagnostic_source::Compiler,
+                .severity = Diagnostic_severity::Error,
+                .message = std::pmr::string{message},
+                .related_information = {},
+            };
+        };
+
+        std::pmr::vector<iris::compiler::Diagnostic> const expected_diagnostics =
+        {
+            create(create_source_range(21, 18, 21, 25), "Argument 0 type is '*Int32' but 'Optional::<*Int32>' was provided."),
+            create(create_source_range(22, 21, 22, 25), "Argument 0 type is '*C_char' but 'Optional::<C_string>' was provided."),
+            create(create_source_range(23, 18, 23, 25), "Argument 0 type is 'Optional::<*mutable Int32>' but 'Optional::<*Int32>' was provided."),
+            create(create_source_range(24, 17, 24, 27), "Argument 0 type is 'Optional::<C_string>' but 'Optional::<*C_char>' was provided."),
+        };
+
+        test_validate_module(input, {}, expected_diagnostics);
+    }
+
+    TEST_CASE("A ternary or a list with a null or an Optional pointer is Optional", "[Validation][Optional][Null_safety]")
+    {
+        std::string_view const input = R"(module Test;
+
+export function run(condition: Bool, pointer: *Int32, writable: *mutable Int32, optional: Optional::<*Int32>, text: Optional::<C_string>) -> ()
+{
+    var a: Optional::<*Int32> = condition ? pointer : null;
+    var b: Optional::<*mutable Int32> = condition ? null : writable;
+    var c: Optional::<*Int32> = condition ? optional : writable;
+    var d: Optional::<C_string> = condition ? "text"c : null;
+    var e: Optional::<C_string> = condition ? text : "text"c;
+    var f: Constant_array::<Optional::<*Int32>, 3> = [pointer, null, optional];
+    var g: Constant_array::<Optional::<*Int32>, 2> = [pointer, pointer];
+    var h: *Int32 = condition ? pointer : null;
+}
+)";
+
+        std::pmr::vector<iris::compiler::Diagnostic> const expected_diagnostics =
+        {
+            {
+                .range = create_source_range(12, 21, 12, 47),
+                .source = Diagnostic_source::Compiler,
+                .severity = Diagnostic_severity::Error,
+                .code = Diagnostic_code::Type_mismatch,
+                .message = "Expression type 'Optional::<*Int32>' does not match expected type '*Int32'.",
+                .related_information = {},
+            },
+        };
+
+        test_validate_module(input, {}, expected_diagnostics);
+    }
+
+    TEST_CASE("Instantiating a struct of another module whose pointer defaults to null is reported", "[Validation][Memory_safety][Null_safety]")
+    {
+        std::string_view const dependency = R"(@memory_safety("unchecked")
+module Dependency;
+
+export struct Node
+{
+    next: *Int32 = null;
+}
+)";
+
+        std::string_view const input = R"(module Test;
+
+import Dependency as dependency;
+
+export function run(pointer: *Int32) -> ()
+{
+    var a: dependency.Node = { next: pointer };
+    var b: dependency.Node = {};
+}
+)";
+
+        std::pmr::vector<std::string_view> const dependencies = { dependency };
+
+        std::pmr::vector<iris::compiler::Diagnostic> const expected_diagnostics =
+        {
+            {
+                .range = create_source_range(8, 30, 8, 32),
+                .source = Diagnostic_source::Compiler,
+                .severity = Diagnostic_severity::Error,
+                .message = "The pointer 'Node.next' defaults to null. Give it a value, or do it in an unsafe block.",
+                .related_information = {},
+            },
+        };
+
+        test_validate_module(input, dependencies, expected_diagnostics);
+    }
+
     TEST_CASE("Spatial safety rules are errors in a checked module", "[Validation][Memory_safety][Spatial_safety]")
     {
         test_validate_module(create_spatial_safety_input("checked"), {}, create_spatial_safety_diagnostics(Diagnostic_severity::Error));
@@ -12668,7 +13165,7 @@ export function run(pointer: *Int32, characters: *C_char, name: C_string) -> ()
 
 struct Holder
 {
-    pointer: *Int32 = null;
+    pointer: Optional::<*Int32> = null;
 }
 
 export function run(pointer: *Int32, bytes: Array_slice::<Uint8>, address: Uint64, symbol: *Void) -> ()
@@ -12897,7 +13394,7 @@ function f() -> ()
 
 struct Holder
 {
-    pointer: *Int32 = null;
+    pointer: Optional::<*Int32> = null;
 }
 
 struct With_slice

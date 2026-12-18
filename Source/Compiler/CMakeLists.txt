@@ -191,7 +191,9 @@ if(BUILD_TESTING)
       "main.tests.cpp"
       "Compiler.tests.cpp"
    )
-   catch_discover_tests(Iris_compiler_tests)
+   # ctest runs every test in its own process, and the compiler tests write the same generated modules, so
+   # they cannot run at the same time as each other.
+   catch_discover_tests(Iris_compiler_tests PROPERTIES RESOURCE_LOCK Iris_compiler_tests_files)
 
    # Analysis tests
    add_executable(Iris_analysis_tests)

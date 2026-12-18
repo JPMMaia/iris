@@ -79,15 +79,10 @@ suite("Should get instantiate expression add missing members code action", () =>
 
 suite("Code action should fix type mismatch using cast", () => {
 
-    test("Fix mismatch using cast 0", async () => {
+    // An alias and the type it names are the same type, so there is no mismatch to fix.
+    test("No cast is offered from a type to its alias", async () => {
         const document_uri = get_document_uri("projects/other/code_action_fix_type_mismatch_using_cast_0.iris");
-        await test_code_actions(document_uri, to_range(6, 21, 6, 21), vscode.CodeActionKind.QuickFix, [
-            {
-                title: "Add cast from 'Int32' to 'My_int' ('Int32' to 'Int32')",
-                kind: vscode.CodeActionKind.QuickFix,
-                edit: create_replace_workspace_edit(document_uri, to_range(6, 22, 6, 22), " as My_int")
-            }
-        ]);
+        await test_code_actions(document_uri, to_range(6, 21, 6, 21), vscode.CodeActionKind.QuickFix, []);
     });
 
     test("Fix mismatch using cast 1", async () => {

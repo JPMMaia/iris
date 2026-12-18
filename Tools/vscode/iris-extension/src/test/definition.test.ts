@@ -76,7 +76,7 @@ suite("Should get definition location of structs", () => {
 
     test("Gets definition location of struct at struct member type", async () => {
         const document_uri = get_document_uri("projects/other/definition_struct_4.iris");
-        await test_definitions(document_uri, new vscode.Position(4, 11), [
+        await test_definitions(document_uri, new vscode.Position(4, 22), [
             new vscode.Location(get_document_uri("projects/other/definition_struct_4.iris"), to_range(2, 7, 2, 16))
         ]);
     });

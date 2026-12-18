@@ -75,24 +75,24 @@ Neither `offset_pointer` nor indexing a pointer (`pointer[i]`) is bounds-checked
 
 ## Null Pointers
 
-The `null` literal is assignable to any pointer type. Check for null explicitly:
+A `*T` or `*mutable T` is never null. Use [`Optional::<*T>`](../language/optional-type.md) for a pointer
+that may be null, and test it before using it:
 
 ```iris
-export function pointers(parameter: *Int32) -> (result: Int32)
+export function read(parameter: Optional::<*Int32>) -> (result: Int32)
 {
-    if parameter == null
+    if parameter.has_value
     {
-        return -1;
+        return *parameter.value;
     }
 
-    if parameter != null
-    {
-        return 1;
-    }
-
-    return 0;
+    return -1;
 }
 ```
+
+An `Optional::<*T>` is the bare pointer, so it costs nothing, and `*T` converts to it. A
+[checked module](memory-safety.md#null-pointers) rejects `null` for a `*T`. Function pointers are the
+exception: they may be null.
 
 ## Void Pointers
 

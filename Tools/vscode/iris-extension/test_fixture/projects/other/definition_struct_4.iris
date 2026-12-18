@@ -2,5 +2,5 @@ module definition_struct_4;
 
 struct My_struct
 {
-    a: *My_struct = null;
+    a: Optional::<*My_struct> = null;
 }

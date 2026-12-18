@@ -331,6 +331,147 @@ namespace iris::compiler
         return source.has_value() && is_underlying_c_string(declaration_database, source.value()) && can_assign_type(declaration_database, destination, source);
     }
 
+    // A pointer, or a value that already is an Optional pointer, converts to an Optional pointer
+    // wherever a value is stored, even where the types must otherwise be compatible.
+    static bool is_optional_pointer_conversion(
+        Declaration_database const& declaration_database,
+        std::optional<iris::Type_reference> const& destination,
+        std::optional<iris::Type_reference> const& source
+    )
+    {
+        std::optional<iris::Type_reference> const underlying_destination_type = destination.has_value() ? get_underlying_type(declaration_database, destination.value()) : std::nullopt;
+        return underlying_destination_type.has_value() && is_optional_represented_as_pointer(underlying_destination_type.value()) && can_assign_type(declaration_database, destination, source);
+    }
+
+    static constexpr std::string_view g_null_pointer_message = "A pointer cannot be null. Use Optional::<*T> for a pointer that may be null, or do it in an unsafe block.";
+
+    // Whether the member is a pointer whose elements another member counts (C counted_by). It may be
+    // null when the count is zero, and indexing it is checked against the count.
+    static bool is_counted_member(iris::Struct_declaration const& declaration, std::size_t const member_index)
+    {
+        return member_index < declaration.member_counted_by.size() && declaration.member_counted_by[member_index].has_value();
+    }
+
+    // Whether storing the source would put a null in a *T, directly or as an element of an array.
+    // Function pointers are nullable, and so is an Optional::<*T>.
+    static bool converts_null_to_pointer(
+        Declaration_database const& declaration_database,
+        std::optional<iris::Type_reference> const& destination,
+        std::optional<iris::Type_reference> const& source
+    )
+    {
+        if (!destination.has_value() || !source.has_value())
+            return false;
+
+        std::optional<iris::Type_reference> const destination_type = get_underlying_type(declaration_database, destination.value());
+        std::optional<iris::Type_reference> const source_type = get_underlying_type(declaration_database, source.value());
+        if (!destination_type.has_value() || !source_type.has_value())
+            return false;
+
+        if (is_null_pointer_type(source_type.value()))
+            return is_pointer(destination_type.value());
+
+        if (!std::holds_alternative<iris::Constant_array_type>(source_type->data))
+            return false;
+
+        iris::Constant_array_type const& source_array_type = std::get<iris::Constant_array_type>(source_type->data);
+        if (source_array_type.value_type.empty())
+            return false;
+
+        if (std::holds_alternative<iris::Constant_array_type>(destination_type->data))
+        {
+            iris::Constant_array_type const& destination_array_type = std::get<iris::Constant_array_type>(destination_type->data);
+            return !destination_array_type.value_type.empty() && converts_null_to_pointer(declaration_database, destination_array_type.value_type[0], source_array_type.value_type[0]);
+        }
+
+        if (std::holds_alternative<iris::Array_slice_type>(destination_type->data))
+        {
+            iris::Array_slice_type const& destination_slice_type = std::get<iris::Array_slice_type>(destination_type->data);
+            return !destination_slice_type.element_type.empty() && converts_null_to_pointer(declaration_database, destination_slice_type.element_type[0], source_array_type.value_type[0]);
+        }
+
+        return false;
+    }
+
+    static bool fills_array_with_null(
+        Declaration_database const& declaration_database,
+        std::optional<iris::Type_reference> const& destination,
+        iris::Expression const& source
+    );
+
+    // Reports a null stored in a *T, either written as null or by an empty array literal.
+    static std::optional<iris::compiler::Diagnostic> validate_null_conversion(
+        iris::Module const& core_module,
+        Scope const& scope,
+        Declaration_database const& declaration_database,
+        std::optional<iris::Type_reference> const& destination,
+        std::optional<iris::Type_reference> const& source,
+        iris::Expression const& source_expression
+    )
+    {
+        if (converts_null_to_pointer(declaration_database, destination, source))
+            return create_memory_safety_diagnostic(core_module, scope, declaration_database, source_expression.source_range, g_null_pointer_message);
+
+        if (fills_array_with_null(declaration_database, destination, source_expression))
+            return create_memory_safety_diagnostic(core_module, scope, declaration_database, source_expression.source_range, "'[]' fills the array with null pointers. Give every element a value, use Optional::<*T> elements, or do it in an unsafe block.");
+
+        return std::nullopt;
+    }
+
+    static std::pmr::vector<iris::compiler::Diagnostic> validate_null_safety(
+        Validate_expression_parameters const& parameters
+    );
+
+    // The null safety rules for the initial value of a global or the default of a struct member,
+    // which are not validated as part of a function body.
+    static std::pmr::vector<iris::compiler::Diagnostic> validate_null_safety_of_declared_value(
+        iris::Module const& core_module,
+        Declaration_database const& declaration_database,
+        std::optional<iris::Type_reference> const& declared_type,
+        iris::Statement const& value,
+        std::span<std::optional<Type_info> const> const expression_types,
+        std::pmr::polymorphic_allocator<> const& temporaries_allocator
+    )
+    {
+        std::pmr::vector<iris::compiler::Diagnostic> diagnostics{temporaries_allocator};
+        if (value.expressions.empty())
+            return diagnostics;
+
+        Scope const scope = {};
+
+        std::optional<iris::compiler::Diagnostic> conversion_diagnostic = validate_null_conversion(
+            core_module,
+            scope,
+            declaration_database,
+            declared_type,
+            get_expression_type_from_type_info(expression_types, 0),
+            value.expressions[0]
+        );
+        if (conversion_diagnostic.has_value())
+            diagnostics.push_back(std::move(conversion_diagnostic.value()));
+
+        for (std::size_t expression_index = 0; expression_index < value.expressions.size(); ++expression_index)
+        {
+            Validate_expression_parameters const parameters
+            {
+                .core_module = core_module,
+                .function_declaration = nullptr,
+                .scope = scope,
+                .statement = value,
+                .expected_statement_type = declared_type,
+                .expression_types = expression_types,
+                .expression_index = expression_index,
+                .declaration_database = declaration_database,
+                .temporaries_allocator = temporaries_allocator,
+            };
+
+            std::pmr::vector<iris::compiler::Diagnostic> expression_diagnostics = validate_null_safety(parameters);
+            diagnostics.insert(diagnostics.end(), std::make_move_iterator(expression_diagnostics.begin()), std::make_move_iterator(expression_diagnostics.end()));
+        }
+
+        return diagnostics;
+    }
+
     bool can_assign_type(
         Declaration_database const& declaration_database,
         std::optional<iris::Type_reference> const& destination,
@@ -380,6 +521,10 @@ namespace iris::compiler
 
             if (is_pointer(source_type) || iris::is_c_string_type_reference(source_type))
                 return can_assign_type(declaration_database, get_optional_value_type(destination_type), source_type);
+
+            // Null stays null, and the pointer converts as it would on its own.
+            if (is_optional_represented_as_pointer(source_type))
+                return can_assign_type(declaration_database, get_optional_value_type(destination_type), get_optional_value_type(source_type));
         }
 
         if (is_pointer(destination_type))
@@ -1574,7 +1719,7 @@ namespace iris::compiler
         {
             std::optional<iris::Type_reference> const& type_reference = get_expression_type_from_type_info(expression_types, 0);
 
-            if (!are_compatible_types(declaration_database, declaration.type, type_reference) && !is_c_string_conversion(declaration_database, declaration.type, type_reference))
+            if (!are_compatible_types(declaration_database, declaration.type, type_reference) && !is_c_string_conversion(declaration_database, declaration.type, type_reference) && !is_optional_pointer_conversion(declaration_database, declaration.type, type_reference))
             {
                 std::pmr::string const provided_type_name = iris::format_type_reference(core_module.dependencies, type_reference, temporaries_allocator, temporaries_allocator);
                 std::pmr::string const expected_type_name = iris::format_type_reference(core_module.dependencies, declaration.type, temporaries_allocator, temporaries_allocator);
@@ -1590,9 +1735,10 @@ namespace iris::compiler
                     )
                 };
             }
+
         }
 
-        return {};
+        return validate_null_safety_of_declared_value(core_module, declaration_database, declaration.type, declaration.initial_value, expression_types, temporaries_allocator);
     }
 
     std::pmr::vector<iris::compiler::Diagnostic> validate_struct_declaration(
@@ -1665,7 +1811,7 @@ namespace iris::compiler
 
             std::optional<Type_reference> const& default_value_type = get_expression_type_from_type_info(expression_types, 0);
 
-            if (!are_compatible_types(declaration_database, default_value_type, member_type) && !is_c_string_conversion(declaration_database, member_type, default_value_type))
+            if (!are_compatible_types(declaration_database, default_value_type, member_type) && !is_c_string_conversion(declaration_database, member_type, default_value_type) && !is_optional_pointer_conversion(declaration_database, member_type, default_value_type))
             {
                 std::pmr::string const provided_type_name = iris::format_type_reference(core_module.dependencies, default_value_type, temporaries_allocator, temporaries_allocator);
                 std::pmr::string const expected_type_name = iris::format_type_reference(core_module.dependencies, member_type, temporaries_allocator, temporaries_allocator);
@@ -1688,6 +1834,11 @@ namespace iris::compiler
                         create_diagnostic_mismatch_type_data(default_value_type, member_type)
                     )
                 );
+            }
+            else if (!is_counted_member(declaration, member_index))
+            {
+                std::pmr::vector<iris::compiler::Diagnostic> null_diagnostics = validate_null_safety_of_declared_value(core_module, declaration_database, member_type, member_default_value, expression_types, temporaries_allocator);
+                diagnostics.insert(diagnostics.end(), std::make_move_iterator(null_diagnostics.begin()), std::make_move_iterator(null_diagnostics.end()));
             }
         }
 
@@ -2533,6 +2684,12 @@ namespace iris::compiler
         }
 
         {
+            std::optional<iris::compiler::Diagnostic> null_diagnostic = validate_null_conversion(parameters.core_module, body_scope, parameters.declaration_database, expected_return_type, body_type, lambda_expression.body.expressions[0]);
+            if (null_diagnostic.has_value())
+                return { std::move(null_diagnostic.value()) };
+        }
+
+        {
             std::optional<Type_info> const body_type_info = get_expression_type_info(
                 parameters.core_module.name,
                 parameters.function_declaration,
@@ -2613,11 +2770,59 @@ namespace iris::compiler
         };
     }
 
+    // The Optional::<*T> that an expression evaluates to, looking through aliases. An Optional::<C_string>
+    // has no pointee to access.
+    static std::optional<iris::Type_reference> get_optional_pointer_type(
+        Validate_expression_parameters const& parameters,
+        iris::Expression_index const expression_index
+    )
+    {
+        std::optional<iris::Type_reference> const& type = get_expression_type_from_type_info(parameters.expression_types, expression_index);
+        std::optional<iris::Type_reference> underlying_type = type.has_value() ? get_underlying_type(parameters.declaration_database, type.value()) : std::nullopt;
+        if (!underlying_type.has_value())
+            return std::nullopt;
+
+        std::optional<iris::Type_reference> const value_type = iris::get_optional_value_type(underlying_type.value());
+        if (!value_type.has_value() || !is_non_void_pointer(value_type.value()))
+            return std::nullopt;
+
+        return underlying_type;
+    }
+
+    static std::pmr::vector<iris::compiler::Diagnostic> validate_dereference_and_access_expression(
+        Validate_expression_parameters const& parameters,
+        iris::Dereference_and_access_expression const& expression,
+        std::optional<iris::Source_range> const& source_range
+    )
+    {
+        std::optional<iris::Type_reference> const optional_type = get_optional_pointer_type(parameters, expression.expression);
+        if (!optional_type.has_value())
+            return validate_array_dereference_and_access_expression(parameters, expression, source_range);
+
+        return
+        {
+            create_error_diagnostic(
+                parameters.core_module.source_file_path,
+                source_range,
+                std::format(
+                    "Cannot access member '{}' through '{}', which may be null. Test '.has_value' and use '.value->{}'.",
+                    expression.member_name,
+                    iris::format_type_reference(parameters.core_module.dependencies, optional_type, parameters.temporaries_allocator, parameters.temporaries_allocator),
+                    expression.member_name
+                )
+            )
+        };
+    }
+
     static std::pmr::vector<iris::compiler::Diagnostic> validate_expression_by_kind(
         Validate_expression_parameters const& parameters
     );
 
     static std::pmr::vector<iris::compiler::Diagnostic> validate_spatial_safety(
+        Validate_expression_parameters const& parameters
+    );
+
+    static std::pmr::vector<iris::compiler::Diagnostic> validate_null_safety(
         Validate_expression_parameters const& parameters
     );
 
@@ -2638,6 +2843,9 @@ namespace iris::compiler
 
         std::pmr::vector<iris::compiler::Diagnostic> c_string_diagnostics = validate_c_string_indexing(parameters);
         diagnostics.insert(diagnostics.end(), std::make_move_iterator(c_string_diagnostics.begin()), std::make_move_iterator(c_string_diagnostics.end()));
+
+        std::pmr::vector<iris::compiler::Diagnostic> null_diagnostics = validate_null_safety(parameters);
+        diagnostics.insert(diagnostics.end(), std::make_move_iterator(null_diagnostics.begin()), std::make_move_iterator(null_diagnostics.end()));
 
         std::pmr::vector<iris::compiler::Diagnostic> safety_diagnostics = validate_spatial_safety(parameters);
         diagnostics.insert(diagnostics.end(), std::make_move_iterator(safety_diagnostics.begin()), std::make_move_iterator(safety_diagnostics.end()));
@@ -2816,30 +3024,43 @@ namespace iris::compiler
         return contains_pointer(declaration_database, type, 0) && !is_plain_pointer(declaration_database, type);
     }
 
-    // Whether zero-filling a value of this type would make a C_string null. An Optional::<C_string>
-    // may be null, and a slice of C_strings is empty when zero-filled.
-    static bool contains_non_optional_c_string(
+    // What zero-filling a value would make null although its type says it never is.
+    enum class Non_null_kind
+    {
+        Pointer,
+        C_string
+    };
+
+    // Finds a pointer or C_string in a value of this type that zero-filling would make null. An
+    // Optional::<*T> may be null, function pointers are nullable, and a slice is empty when zero-filled.
+    static std::optional<Non_null_kind> find_non_null_value(
         Declaration_database const& declaration_database,
         iris::Type_reference const& type,
         std::uint32_t const depth
     )
     {
         if (depth > 16)
-            return false;
+            return std::nullopt;
 
         std::optional<iris::Type_reference> const underlying_type = get_underlying_type(declaration_database, type);
         if (!underlying_type.has_value())
-            return false;
+            return std::nullopt;
 
         iris::Type_reference const& value = underlying_type.value();
 
         if (iris::is_c_string_type_reference(value))
-            return true;
+            return Non_null_kind::C_string;
+
+        if (is_pointer(value))
+            return Non_null_kind::Pointer;
 
         if (std::holds_alternative<iris::Constant_array_type>(value.data))
         {
             iris::Constant_array_type const& array_type = std::get<iris::Constant_array_type>(value.data);
-            return !array_type.value_type.empty() && array_type.size > 0 && contains_non_optional_c_string(declaration_database, array_type.value_type[0], depth + 1);
+            if (array_type.value_type.empty() || array_type.size == 0)
+                return std::nullopt;
+
+            return find_non_null_value(declaration_database, array_type.value_type[0], depth + 1);
         }
 
         if (std::holds_alternative<iris::Custom_type_reference>(value.data))
@@ -2847,22 +3068,50 @@ namespace iris::compiler
             iris::Custom_type_reference const& custom_type_reference = std::get<iris::Custom_type_reference>(value.data);
             std::optional<Declaration> const declaration = find_underlying_declaration(declaration_database, custom_type_reference.module_reference.name, custom_type_reference.name);
             if (!declaration.has_value())
-                return false;
+                return std::nullopt;
 
             if (std::holds_alternative<iris::Struct_declaration const*>(declaration->data))
             {
                 iris::Struct_declaration const& struct_declaration = *std::get<iris::Struct_declaration const*>(declaration->data);
-                return std::any_of(struct_declaration.member_types.begin(), struct_declaration.member_types.end(), [&](iris::Type_reference const& member_type) { return contains_non_optional_c_string(declaration_database, member_type, depth + 1); });
-            }
+                for (std::size_t member_index = 0; member_index < struct_declaration.member_types.size(); ++member_index)
+                {
+                    // A counted pointer may be null when its count is zero, which zero-filling makes it.
+                    if (is_counted_member(struct_declaration, member_index))
+                        continue;
 
-            if (std::holds_alternative<iris::Union_declaration const*>(declaration->data))
+                    std::optional<Non_null_kind> const kind = find_non_null_value(declaration_database, struct_declaration.member_types[member_index], depth + 1);
+                    if (kind.has_value())
+                        return kind;
+                }
+            }
+            else if (std::holds_alternative<iris::Union_declaration const*>(declaration->data))
             {
                 iris::Union_declaration const& union_declaration = *std::get<iris::Union_declaration const*>(declaration->data);
-                return std::any_of(union_declaration.member_types.begin(), union_declaration.member_types.end(), [&](iris::Type_reference const& member_type) { return contains_non_optional_c_string(declaration_database, member_type, depth + 1); });
+                for (iris::Type_reference const& member_type : union_declaration.member_types)
+                {
+                    std::optional<Non_null_kind> const kind = find_non_null_value(declaration_database, member_type, depth + 1);
+                    if (kind.has_value())
+                        return kind;
+                }
             }
         }
 
-        return false;
+        return std::nullopt;
+    }
+
+    // `[]` zero-fills an array that has a size. The literal doesn't know that size, so this looks at
+    // the type it is stored in.
+    static bool fills_array_with_null(
+        Declaration_database const& declaration_database,
+        std::optional<iris::Type_reference> const& destination,
+        iris::Expression const& source
+    )
+    {
+        if (!destination.has_value() || !std::holds_alternative<iris::Constant_array_expression>(source.data) || !std::get<iris::Constant_array_expression>(source.data).array_data.empty())
+            return false;
+
+        std::optional<iris::Type_reference> const underlying_type = get_underlying_type(declaration_database, destination.value());
+        return underlying_type.has_value() && std::holds_alternative<iris::Constant_array_type>(underlying_type->data) && find_non_null_value(declaration_database, underlying_type.value(), 0).has_value();
     }
 
     // Reading a character of a C_string by index would need its length, which only a scan finds.
@@ -2935,6 +3184,162 @@ namespace iris::compiler
 
         std::size_t const member_index = static_cast<std::size_t>(std::distance(struct_declaration.member_names.begin(), member_location));
         return member_index < struct_declaration.member_counted_by.size() && struct_declaration.member_counted_by[member_index].has_value();
+    }
+
+    // Null safety rules (Plans/non_null_pointers.md): a *T is never null. They report through
+    // create_memory_safety_diagnostic, like the spatial safety rules.
+    static std::pmr::vector<iris::compiler::Diagnostic> validate_null_safety(
+        Validate_expression_parameters const& parameters
+    )
+    {
+        iris::Expression const& expression = parameters.statement.expressions[parameters.expression_index];
+
+        // Expressions that the compiler generates have no source range.
+        if (!expression.source_range.has_value())
+            return {};
+
+        std::pmr::vector<iris::compiler::Diagnostic> diagnostics{parameters.temporaries_allocator};
+
+        auto const report = [&](std::optional<iris::Source_range> const& source_range, std::string_view const message) -> void
+        {
+            std::optional<iris::compiler::Diagnostic> diagnostic = create_memory_safety_diagnostic(
+                parameters.core_module,
+                parameters.scope,
+                parameters.declaration_database,
+                source_range.has_value() ? source_range : expression.source_range,
+                message
+            );
+            if (diagnostic.has_value())
+                diagnostics.push_back(std::move(diagnostic.value()));
+        };
+
+        auto const check_conversion = [&](std::optional<iris::Type_reference> const& destination_type, iris::Expression_index const source) -> void
+        {
+            iris::Expression const& source_expression = parameters.statement.expressions[source.expression_index];
+            std::optional<iris::compiler::Diagnostic> diagnostic = validate_null_conversion(
+                parameters.core_module,
+                parameters.scope,
+                parameters.declaration_database,
+                destination_type,
+                get_expression_type_from_type_info(parameters.expression_types, source),
+                source_expression
+            );
+            if (diagnostic.has_value())
+                diagnostics.push_back(std::move(diagnostic.value()));
+        };
+
+        if (std::holds_alternative<iris::Assignment_expression>(expression.data))
+        {
+            iris::Assignment_expression const& assignment = std::get<iris::Assignment_expression>(expression.data);
+            check_conversion(get_expression_type_from_type_info(parameters.expression_types, assignment.left_hand_side), assignment.right_hand_side);
+        }
+        else if (std::holds_alternative<iris::Variable_declaration_with_type_expression>(expression.data))
+        {
+            iris::Variable_declaration_with_type_expression const& declaration = std::get<iris::Variable_declaration_with_type_expression>(expression.data);
+            check_conversion(iris::get_variable_declaration_with_type_expression_type(parameters.statement, declaration), declaration.right_hand_side);
+        }
+        else if (std::holds_alternative<iris::Return_expression>(expression.data))
+        {
+            iris::Return_expression const& return_expression = std::get<iris::Return_expression>(expression.data);
+            if (return_expression.expression.has_value() && parameters.function_declaration != nullptr && !parameters.function_declaration->type.output_parameter_types.empty())
+                check_conversion(parameters.function_declaration->type.output_parameter_types[0], return_expression.expression.value());
+        }
+        else if (std::holds_alternative<iris::Binary_expression>(expression.data))
+        {
+            iris::Binary_expression const& binary_expression = std::get<iris::Binary_expression>(expression.data);
+            if (is_equality_binary_operation(binary_expression.operation))
+            {
+                std::optional<iris::Type_reference> const left_type = get_expression_type_from_type_info(parameters.expression_types, binary_expression.left_hand_side);
+                std::optional<iris::Type_reference> const right_type = get_expression_type_from_type_info(parameters.expression_types, binary_expression.right_hand_side);
+
+                if (converts_null_to_pointer(parameters.declaration_database, left_type, right_type) || converts_null_to_pointer(parameters.declaration_database, right_type, left_type))
+                {
+                    report(
+                        expression.source_range,
+                        std::format("A pointer is never null, so this comparison is always {}. Use Optional::<*T> for a pointer that may be null.", binary_expression.operation == iris::Binary_operation::Equal ? "false" : "true")
+                    );
+                }
+            }
+        }
+        else if (std::holds_alternative<iris::Instantiate_expression>(expression.data))
+        {
+            iris::Instantiate_expression const& instantiate_expression = std::get<iris::Instantiate_expression>(expression.data);
+            std::optional<iris::Type_reference> const instantiated_type = get_expression_type_from_type_info(parameters.expression_types, parameters.expression_index);
+            std::optional<iris::Type_reference> const underlying_type = instantiated_type.has_value() ? get_underlying_type(parameters.declaration_database, instantiated_type.value()) : std::nullopt;
+            if (!underlying_type.has_value())
+                return diagnostics;
+
+            bool const is_zero_initialized = instantiate_expression.type == iris::Instantiate_expression_type::Zero_initialized;
+            bool const is_uninitialized = instantiate_expression.type == iris::Instantiate_expression_type::Uninitialized;
+
+            // `{}` zero-fills a pointer or an array, whatever the defaults of its elements are.
+            bool const is_zero_filled_by_default =
+                !is_zero_initialized && !is_uninitialized &&
+                instantiate_expression.members.empty() &&
+                (is_pointer(underlying_type.value()) || std::holds_alternative<iris::Constant_array_type>(underlying_type->data));
+
+            if (is_zero_initialized || is_uninitialized || is_zero_filled_by_default)
+            {
+                std::optional<Non_null_kind> const kind = find_non_null_value(parameters.declaration_database, underlying_type.value(), 0);
+                if (kind.has_value())
+                {
+                    bool const is_c_string = kind.value() == Non_null_kind::C_string;
+                    std::string_view const value_name = is_c_string ? "C_string" : "pointer";
+                    std::string_view const optional_name = is_c_string ? "Optional::<C_string>" : "Optional::<*T>";
+
+                    if (is_uninitialized)
+                        report(expression.source_range, std::format("'uninitialized' leaves a {} with an unknown address. Give it a value, use {}, or do it in an unsafe block.", value_name, optional_name));
+                    else
+                        report(expression.source_range, std::format("'{}' makes a {} null. Give it a value, use {}, or do it in an unsafe block.", is_zero_initialized ? "zero_initialized" : "{}", value_name, optional_name));
+                }
+            }
+
+            if (is_zero_initialized || is_uninitialized)
+                return diagnostics;
+
+            // A slice or a view is empty by default, and setting its members is a spatial safety rule.
+            if (!std::holds_alternative<iris::Custom_type_reference>(underlying_type->data) && !std::holds_alternative<iris::Type_instance>(underlying_type->data))
+                return diagnostics;
+
+            std::pmr::vector<iris::Declaration_instance_storage> temporary_storage{parameters.temporaries_allocator};
+            std::optional<Declaration> const declaration = find_declaration_to_instantiate(parameters.declaration_database, instantiated_type.value(), temporary_storage);
+            if (!declaration.has_value())
+                return diagnostics;
+
+            for (Declaration_member_info const& member_info : get_declaration_member_infos(declaration.value(), parameters.temporaries_allocator))
+            {
+                for (iris::Instantiate_member_value_pair const& pair : instantiate_expression.members)
+                {
+                    if (pair.member_name == member_info.member_name)
+                        check_conversion(member_info.member_type, pair.value);
+                }
+            }
+
+            // A struct of an imported header or of an unchecked module may default a pointer to null.
+            // In this module, the declaration itself is reported.
+            if (declaration->module_name != parameters.core_module.name && std::holds_alternative<iris::Struct_declaration const*>(declaration->data))
+            {
+                iris::Struct_declaration const& struct_declaration = *std::get<iris::Struct_declaration const*>(declaration->data);
+                for (std::size_t member_index = 0; member_index < struct_declaration.member_default_values.size(); ++member_index)
+                {
+                    std::pmr::string const& member_name = struct_declaration.member_names[member_index];
+                    iris::Statement const& default_value = struct_declaration.member_default_values[member_index];
+
+                    bool const defaults_to_null = !default_value.expressions.empty() && std::holds_alternative<iris::Null_pointer_expression>(default_value.expressions[0].data);
+                    if (!defaults_to_null || is_counted_member(struct_declaration, member_index))
+                        continue;
+
+                    if (!converts_null_to_pointer(parameters.declaration_database, struct_declaration.member_types[member_index], create_null_pointer_type_type_reference()))
+                        continue;
+
+                    bool const is_set = std::any_of(instantiate_expression.members.begin(), instantiate_expression.members.end(), [&](iris::Instantiate_member_value_pair const& pair) { return pair.member_name == member_name; });
+                    if (!is_set)
+                        report(expression.source_range, std::format("The pointer '{}.{}' defaults to null. Give it a value, or do it in an unsafe block.", struct_declaration.name, member_name));
+                }
+            }
+        }
+
+        return diagnostics;
     }
 
     // Spatial memory safety rules (Plans/spatial_safety.md). Each one reports through
@@ -3036,18 +3441,6 @@ namespace iris::compiler
         if (std::holds_alternative<iris::Instantiate_expression>(expression.data))
         {
             iris::Instantiate_expression const& instantiate_expression = std::get<iris::Instantiate_expression>(expression.data);
-
-            if (instantiate_expression.type == iris::Instantiate_expression_type::Zero_initialized || instantiate_expression.type == iris::Instantiate_expression_type::Uninitialized)
-            {
-                std::optional<iris::Type_reference> const instantiated_type = get_expression_type_from_type_info(parameters.expression_types, parameters.expression_index);
-                if (instantiated_type.has_value() && contains_non_optional_c_string(parameters.declaration_database, instantiated_type.value(), 0))
-                {
-                    if (instantiate_expression.type == iris::Instantiate_expression_type::Zero_initialized)
-                        return report("'zero_initialized' makes a C_string null. Give it a value, use Optional::<C_string>, or do it in an unsafe block.");
-
-                    return report("'uninitialized' leaves a C_string with an unknown address. Give it a value, use Optional::<C_string>, or do it in an unsafe block.");
-                }
-            }
 
             if (instantiate_expression.members.empty())
                 return {};
@@ -3210,7 +3603,7 @@ namespace iris::compiler
         else if (std::holds_alternative<iris::Dereference_and_access_expression>(expression.data))
         {
             iris::Dereference_and_access_expression const& value = std::get<iris::Dereference_and_access_expression>(expression.data);
-            return validate_array_dereference_and_access_expression(parameters, value, expression.source_range);
+            return validate_dereference_and_access_expression(parameters, value, expression.source_range);
         }
 
         return {};
@@ -3767,6 +4160,19 @@ namespace iris::compiler
                         )
                     )
                 };
+            }
+
+            // Comparing an Optional::<*T> with null is the same as reading has_value.
+            {
+                std::optional<iris::Type_reference> const right_type = get_underlying_type(parameters.declaration_database, right_hand_side_type_optional.value());
+                if (right_type.has_value())
+                {
+                    if (is_optional_represented_as_pointer(type) && is_null_pointer_type(right_type.value()))
+                        return {};
+
+                    if (is_null_pointer_type(type) && is_optional_represented_as_pointer(right_type.value()))
+                        return {};
+                }
             }
 
             if (is_pointer(type) || is_null_pointer_type(type))
@@ -4588,7 +4994,7 @@ namespace iris::compiler
 
         std::optional<Type_reference> const receiver_type =
             dereference ?
-            remove_pointer(variable->type) :
+            (is_non_void_pointer(variable->type) ? remove_pointer(variable->type) : std::nullopt) :
             std::optional<Type_reference>{variable->type};
         if (!receiver_type.has_value())
             return std::nullopt;
@@ -4903,7 +5309,7 @@ namespace iris::compiler
                     if (!first_argument_type_optional.has_value() || is_null_pointer_type(first_argument_type_optional.value()))
                     {
                         iris::Expression const& first_argument_expression = parameters.statement.expressions[expression.arguments[0].expression_index];
-                        std::pmr::string const provided_type_name = iris::format_type_reference(parameters.core_module.dependencies, first_argument_type_optional.value(), parameters.temporaries_allocator, parameters.temporaries_allocator);
+                        std::pmr::string const provided_type_name = iris::format_type_reference(parameters.core_module.dependencies, first_argument_type_optional, parameters.temporaries_allocator, parameters.temporaries_allocator);
 
                         return
                         {
@@ -4964,7 +5370,7 @@ namespace iris::compiler
                     get_expression_type_from_type_info(parameters.expression_types, receiver_index.value()) :
                     std::nullopt;
                 if (is_through_pointer && receiver_type.has_value())
-                    receiver_type = remove_pointer(receiver_type.value());
+                    receiver_type = is_non_void_pointer(receiver_type.value()) ? remove_pointer(receiver_type.value()) : std::nullopt;
 
                 std::optional<iris::Type_reference> const underlying_receiver_type =
                     receiver_type.has_value() ?
@@ -5369,6 +5775,17 @@ namespace iris::compiler
             }
             else if (!take_address_of)
             {
+                std::optional<iris::compiler::Diagnostic> null_diagnostic = validate_null_conversion(
+                    parameters.core_module,
+                    parameters.scope,
+                    parameters.declaration_database,
+                    parameter_type,
+                    argument_type_optional,
+                    parameters.statement.expressions[expression_index]
+                );
+                if (null_diagnostic.has_value())
+                    diagnostics.push_back(std::move(null_diagnostic.value()));
+
                 std::optional<iris::compiler::Diagnostic> diagnostic = validate_array_to_slice_mutability(
                     parameters,
                     parameter_type,
@@ -8099,7 +8516,7 @@ namespace iris::compiler
             parameters.declaration_database
         );
 
-        if (!are_compatible_types(parameters.declaration_database, then_type_optional, else_type_optional) && !are_pointers_differing_in_mutability(parameters.declaration_database, then_type_optional, else_type_optional) && !are_c_string_and_c_char_pointer(parameters.declaration_database, then_type_optional, else_type_optional))
+        if (!are_compatible_types(parameters.declaration_database, then_type_optional, else_type_optional) && !are_pointers_differing_in_mutability(parameters.declaration_database, then_type_optional, else_type_optional) && !are_c_string_and_c_char_pointer(parameters.declaration_database, then_type_optional, else_type_optional) && !find_common_nullable_pointer_type(parameters.declaration_database, then_type_optional, else_type_optional).has_value())
         {
             std::pmr::string const then_type_name = iris::format_type_reference(parameters.core_module.dependencies, then_type_optional, parameters.temporaries_allocator, parameters.temporaries_allocator);
             std::pmr::string const else_type_name = iris::format_type_reference(parameters.core_module.dependencies, else_type_optional, parameters.temporaries_allocator, parameters.temporaries_allocator);
@@ -8340,6 +8757,21 @@ namespace iris::compiler
             }
             case Unary_operation::Indirection:
             {
+                if (std::optional<iris::Type_reference> const optional_type = get_optional_pointer_type(parameters, expression.expression); optional_type.has_value())
+                {
+                    return
+                    {
+                        create_error_diagnostic(
+                            parameters.core_module.source_file_path,
+                            create_sub_source_range(source_range, 0, 1),
+                            std::format(
+                                "Cannot dereference '{}', which may be null. Test '.has_value' and use '*x.value'.",
+                                iris::format_type_reference(parameters.core_module.dependencies, optional_type, parameters.temporaries_allocator, parameters.temporaries_allocator)
+                            )
+                        )
+                    };
+                }
+
                 if (!is_non_void_pointer(type))
                 {
                     return
@@ -9415,7 +9847,7 @@ namespace iris::compiler
             {
                 std::optional<Type_reference> declaration_type_optional =
                     dereference ?
-                    remove_pointer(variable->type) :
+                    (is_non_void_pointer(variable->type) ? remove_pointer(variable->type) : std::nullopt) :
                     std::optional<Type_reference>{variable->type};
 
                 if (declaration_type_optional.has_value())

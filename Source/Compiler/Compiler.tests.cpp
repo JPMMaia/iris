@@ -1840,10 +1840,6 @@ attributes #0 = { convergent "no-trapping-math"="true" "stack-protector-buffer-s
 %struct.iris_builtin_Optional_Int32 = type {{ i32, i8 }}
 %struct.iris_builtin_Generic_array_slice = type {{ ptr, i64 }}
 
-@iris_error_string = private unnamed_addr constant [107 x i8] c"optional_type_codegen.iris:7:16: Read '.value' of an empty Optional in 'Optional_type_codegen.use_value'!\0A\00"
-@stderr = external global ptr
-@iris_error_string.1 = private unnamed_addr constant [110 x i8] c"optional_type_codegen.iris:47:16: Read '.value' of an empty Optional in 'Optional_type_codegen.use_generic'!\0A\00"
-
 ; Function Attrs: convergent
 define i32 @Optional_type_codegen_use_value(i64 noundef %"arguments[0].a") #0 {{
 entry:
@@ -1856,25 +1852,12 @@ entry:
   br i1 %4, label %if_s0_then, label %if_s1_after
 
 if_s0_then:                                       ; preds = %entry
-  %5 = getelementptr inbounds %struct.iris_builtin_Optional_Int32, ptr %0, i32 0, i32 1
-  %6 = load i8, ptr %5, align 1
-  %7 = trunc i8 %6 to i1
-  br i1 %7, label %optional_value_check_pass, label %optional_value_check_fail
+  %5 = getelementptr inbounds %struct.iris_builtin_Optional_Int32, ptr %0, i32 0, i32 0
+  %6 = load i32, ptr %5, align 4
+  ret i32 %6
 
 if_s1_after:                                      ; preds = %entry
   ret i32 0
-
-optional_value_check_pass:                        ; preds = %if_s0_then
-  %8 = getelementptr inbounds %struct.iris_builtin_Optional_Int32, ptr %0, i32 0, i32 0
-  %9 = load i32, ptr %8, align 4
-  ret i32 %9
-
-optional_value_check_fail:                        ; preds = %if_s0_then
-  %stderr_pointer = load ptr, ptr @stderr, align 8
-  %10 = call i32 @fputs(ptr @iris_error_string, ptr %stderr_pointer)
-  %11 = call i32 @fflush(ptr null)
-  call void @abort()
-  unreachable
 }}
 
 ; Function Attrs: convergent
@@ -1937,25 +1920,12 @@ entry:
   br i1 %11, label %if_s0_then, label %if_s1_after
 
 if_s0_then:                                       ; preds = %entry
-  %12 = getelementptr inbounds %struct.iris_builtin_Optional_Int32, ptr %found, i32 0, i32 1
-  %13 = load i8, ptr %12, align 1
-  %14 = trunc i8 %13 to i1
-  br i1 %14, label %optional_value_check_pass, label %optional_value_check_fail
+  %12 = getelementptr inbounds %struct.iris_builtin_Optional_Int32, ptr %found, i32 0, i32 0
+  %13 = load i32, ptr %12, align 4
+  ret i32 %13
 
 if_s1_after:                                      ; preds = %entry
   ret i32 0
-
-optional_value_check_pass:                        ; preds = %if_s0_then
-  %15 = getelementptr inbounds %struct.iris_builtin_Optional_Int32, ptr %found, i32 0, i32 0
-  %16 = load i32, ptr %15, align 4
-  ret i32 %16
-
-optional_value_check_fail:                        ; preds = %if_s0_then
-  %stderr_pointer = load ptr, ptr @stderr, align 8
-  %17 = call i32 @fputs(ptr @iris_error_string.1, ptr %stderr_pointer)
-  %18 = call i32 @fflush(ptr null)
-  call void @abort()
-  unreachable
 }}
 
 ; Function Attrs: convergent
@@ -1996,12 +1966,6 @@ if_s1_after:                                      ; preds = %entry
   ret i64 %16
 }}
 
-declare i32 @fputs(ptr, ptr)
-
-declare i32 @fflush(ptr)
-
-declare void @abort()
-
 ; Function Attrs: nocallback nofree nounwind willreturn memory(argmem: readwrite)
 declare void @llvm.memcpy.p0.p0.i64(ptr noalias writeonly captures(none), ptr noalias readonly captures(none), i64, i1 immarg) #1
 
@@ -2010,6 +1974,39 @@ attributes #1 = {{ nocallback nofree nounwind willreturn memory(argmem: readwrit
 )");
 
     test_create_llvm_module(input_file, module_name_to_file_path_map, expected_llvm_ir);
+  }
+
+  // Inside `if x.has_value`, the `.value` check is skipped when nothing in the branch can empty x.
+  TEST_CASE("Compile Optional value checks skips a check that has_value already made", "[LLVM_IR]")
+  {
+    std::string const llvm_ir = create_llvm_ir_body("optional_pointer_codegen.iris", {}, {});
+
+    auto const get_function = [&](std::string_view const name) -> std::string
+    {
+      std::size_t const start = llvm_ir.find(std::format("@Optional_pointer_codegen_{}(", name));
+      REQUIRE(start != std::string::npos);
+      return llvm_ir.substr(start, llvm_ir.find("\n}", start) - start);
+    };
+
+    for (std::string_view const name : { "guarded", "guarded_by_both", "guarded_local" })
+    {
+      CAPTURE(name);
+      CHECK(get_function(name).find("optional_value_check_fail") == std::string::npos);
+    }
+
+    for (std::string_view const name : { "unguarded", "guarded_by_either", "not_guarded_in_else", "guarded_mutable" })
+    {
+      CAPTURE(name);
+      CHECK(get_function(name).find("optional_value_check_fail") != std::string::npos);
+    }
+
+    // Conversions between pointer Optionals and comparisons with null work on the bare pointer.
+    CHECK(get_function("choose").find("phi ptr") != std::string::npos);
+    CHECK(get_function("choose_text").find("phi ptr [ null") != std::string::npos);
+    CHECK(get_function("narrow").find("ret ptr") != std::string::npos);
+    CHECK(get_function("is_null").find("icmp eq ptr") != std::string::npos);
+    CHECK(get_function("is_not_null").find("icmp ne ptr") != std::string::npos);
+    CHECK(get_function("count_list").find("[2 x ptr]") != std::string::npos);
   }
 
   // The .value check on an empty Optional follows enable_optional_checks only: disabling function
@@ -11013,36 +11010,33 @@ attributes #0 = { convergent "no-trapping-math"="true" "stack-protector-buffer-s
 @global_8 = internal constant [4 x i8] c"llu\00"
 @global_9 = internal constant [2 x i8] c"f\00"
 @global_10 = internal constant [4 x i8] c"lld\00"
-@global_11 = internal constant [5 x i8] c"null\00"
-@global_12 = internal constant [3 x i8] c"%s\00"
-@global_13 = internal constant [61 x i8] c"Expected vs Actual (Right-hand side vs Left-hand side)\0A    '\00"
-@global_14 = internal constant [7 x i8] c"' vs '\00"
-@global_15 = internal constant [3 x i8] c"'\0A\00"
-@global_16 = internal constant [5 x i8] c"null\00"
+@global_11 = internal constant [3 x i8] c"%s\00"
+@global_12 = internal constant [61 x i8] c"Expected vs Actual (Right-hand side vs Left-hand side)\0A    '\00"
+@global_13 = internal constant [7 x i8] c"' vs '\00"
+@global_14 = internal constant [3 x i8] c"'\0A\00"
+@global_15 = internal constant [2 x i8] c"\22\00"
+@global_16 = internal constant [2 x i8] c"A\00"
 @global_17 = internal constant [2 x i8] c"\22\00"
-@global_18 = internal constant [2 x i8] c"A\00"
-@global_19 = internal constant [2 x i8] c"\22\00"
+@global_18 = internal constant [2 x i8] c"\22\00"
+@global_19 = internal constant [2 x i8] c"B\00"
 @global_20 = internal constant [2 x i8] c"\22\00"
-@global_21 = internal constant [2 x i8] c"B\00"
-@global_22 = internal constant [2 x i8] c"\22\00"
-@global_23 = internal constant [3 x i8] c"%d\00"
-@global_24 = internal constant [61 x i8] c"Expected vs Actual (Right-hand side vs Left-hand side)\0A    '\00"
-@global_25 = internal constant [7 x i8] c"' vs '\00"
-@global_26 = internal constant [3 x i8] c"'\0A\00"
-@global_27 = internal constant [5 x i8] c"null\00"
+@global_21 = internal constant [3 x i8] c"%d\00"
+@global_22 = internal constant [61 x i8] c"Expected vs Actual (Right-hand side vs Left-hand side)\0A    '\00"
+@global_23 = internal constant [7 x i8] c"' vs '\00"
+@global_24 = internal constant [3 x i8] c"'\0A\00"
+@global_25 = internal constant [2 x i8] c"\22\00"
+@global_26 = internal constant [4 x i8] c"Red\00"
+@global_27 = internal constant [2 x i8] c"\22\00"
 @global_28 = internal constant [2 x i8] c"\22\00"
-@global_29 = internal constant [4 x i8] c"Red\00"
+@global_29 = internal constant [6 x i8] c"Green\00"
 @global_30 = internal constant [2 x i8] c"\22\00"
 @global_31 = internal constant [2 x i8] c"\22\00"
-@global_32 = internal constant [6 x i8] c"Green\00"
+@global_32 = internal constant [5 x i8] c"Blue\00"
 @global_33 = internal constant [2 x i8] c"\22\00"
-@global_34 = internal constant [2 x i8] c"\22\00"
-@global_35 = internal constant [5 x i8] c"Blue\00"
-@global_36 = internal constant [2 x i8] c"\22\00"
-@global_37 = internal constant [3 x i8] c"%d\00"
-@global_38 = internal constant [61 x i8] c"Expected vs Actual (Right-hand side vs Left-hand side)\0A    '\00"
-@global_39 = internal constant [7 x i8] c"' vs '\00"
-@global_40 = internal constant [3 x i8] c"'\0A\00"
+@global_34 = internal constant [3 x i8] c"%d\00"
+@global_35 = internal constant [61 x i8] c"Expected vs Actual (Right-hand side vs Left-hand side)\0A    '\00"
+@global_36 = internal constant [7 x i8] c"' vs '\00"
+@global_37 = internal constant [3 x i8] c"'\0A\00"
 
 ; Function Attrs: convergent
 declare i32 @Test_framework_external_get_color() #0
@@ -11347,10 +11341,10 @@ for_loop_then:                                    ; preds = %for_loop_condition
   %19 = load i64, ptr %index, align 8
   %20 = getelementptr inbounds nuw %struct.iris_builtin_Generic_array_slice, ptr %characters, i32 0, i32 0
   %21 = load ptr, ptr %20, align 8
-)" R"(  %array_slice_element_pointer2 = getelementptr i8, ptr %21, i64 %19
+  %array_slice_element_pointer2 = getelementptr i8, ptr %21, i64 %19
   %22 = load i8, ptr %array_slice_element_pointer2, align 1
   store i8 %22, ptr %array_slice_element_pointer1, align 1
-  br label %for_loop_update_index
+)" R"(  br label %for_loop_update_index
 
 for_loop_update_index:                            ; preds = %for_loop_then
   %23 = load i64, ptr %index, align 8
@@ -11381,40 +11375,27 @@ entry:
   %2 = getelementptr inbounds %struct.iris_json_Write_stream, ptr %0, i32 0, i32 0
   store ptr %"arguments[0].stream", ptr %2, align 8
   store ptr %"arguments[1].value", ptr %value, align 8
-  %3 = load ptr, ptr %value, align 8
-  %4 = icmp eq ptr %3, null
-  %5 = zext i1 %4 to i8
-  %6 = trunc i8 %5 to i1
-  br i1 %6, label %if_s0_then, label %if_s1_after
-
-if_s0_then:                                       ; preds = %entry
-  %7 = getelementptr inbounds %struct.iris_json_Write_stream, ptr %0, i32 0, i32 0
-  %8 = load ptr, ptr %7, align 8
-  call void %8(ptr noundef @global_11)
-  ret void
-
-if_s1_after:                                      ; preds = %entry
   call void @llvm.memset.p0.i64(ptr align 1 %format_specifier_buffer, i8 0, i64 16, i1 false)
   %data_pointer = getelementptr [16 x i8], ptr %format_specifier_buffer, i32 0, i32 0
-  %9 = getelementptr inbounds %struct.iris_builtin_Generic_array_slice, ptr %1, i32 0, i32 0
-  store ptr %data_pointer, ptr %9, align 8
-  %10 = getelementptr inbounds %struct.iris_builtin_Generic_array_slice, ptr %1, i32 0, i32 1
-  store i64 16, ptr %10, align 8
-  %11 = getelementptr inbounds {{ ptr, i64 }}, ptr %1, i32 0, i32 0
-  %12 = load ptr, ptr %11, align 8
-  %13 = getelementptr inbounds {{ ptr, i64 }}, ptr %1, i32 0, i32 1
-  %14 = load i64, ptr %13, align 8
-  %15 = call ptr @iris.json.create_format_specifier(ptr %12, i64 %14, i32 noundef 0, i64 noundef 4)
-  store ptr %15, ptr %format_specifier, align 8
+  %3 = getelementptr inbounds %struct.iris_builtin_Generic_array_slice, ptr %1, i32 0, i32 0
+  store ptr %data_pointer, ptr %3, align 8
+  %4 = getelementptr inbounds %struct.iris_builtin_Generic_array_slice, ptr %1, i32 0, i32 1
+  store i64 16, ptr %4, align 8
+  %5 = getelementptr inbounds {{ ptr, i64 }}, ptr %1, i32 0, i32 0
+  %6 = load ptr, ptr %5, align 8
+  %7 = getelementptr inbounds {{ ptr, i64 }}, ptr %1, i32 0, i32 1
+  %8 = load i64, ptr %7, align 8
+  %9 = call ptr @iris.json.create_format_specifier(ptr %6, i64 %8, i32 noundef 0, i64 noundef 4)
+  store ptr %9, ptr %format_specifier, align 8
   call void @llvm.memset.p0.i64(ptr align 1 %format_buffer, i8 0, i64 64, i1 false)
   %array_element_pointer = getelementptr [64 x i8], ptr %format_buffer, i32 0, i32 0
-  %16 = load ptr, ptr %value, align 8
-  %17 = load ptr, ptr %format_specifier, align 8
-  %18 = load i32, ptr %16, align 4
-  %19 = call i32 (ptr, i64, ptr, ...) @snprintf(ptr noundef %array_element_pointer, i64 noundef 64, ptr noundef %17, i32 noundef %18)
-  %20 = getelementptr inbounds %struct.iris_json_Write_stream, ptr %0, i32 0, i32 0
-  %21 = load ptr, ptr %20, align 8
-  call void %21(ptr noundef %format_buffer)
+  %10 = load ptr, ptr %value, align 8
+  %11 = load ptr, ptr %format_specifier, align 8
+  %12 = load i32, ptr %10, align 4
+  %13 = call i32 (ptr, i64, ptr, ...) @snprintf(ptr noundef %array_element_pointer, i64 noundef 64, ptr noundef %11, i32 noundef %12)
+  %14 = getelementptr inbounds %struct.iris_json_Write_stream, ptr %0, i32 0, i32 0
+  %15 = load ptr, ptr %14, align 8
+  call void %15(ptr noundef %format_buffer)
   ret void
 }}
 
@@ -11425,7 +11406,7 @@ entry:
   store ptr %"arguments[0].value", ptr %value, align 8
   %0 = call ptr @__acrt_iob_func(i32 noundef 2)
   %1 = load ptr, ptr %value, align 8
-  %2 = call i32 (ptr, ptr, ...) @fprintf(ptr noundef %0, ptr noundef @global_12, ptr noundef %1)
+  %2 = call i32 (ptr, ptr, ...) @fprintf(ptr noundef %0, ptr noundef @global_11, ptr noundef %1)
   ret void
 }}
 
@@ -11452,15 +11433,15 @@ entry:
   store ptr %"arguments[0].lhs", ptr %lhs, align 8
   store ptr %"arguments[1].rhs", ptr %rhs, align 8
   %0 = call ptr @__acrt_iob_func(i32 noundef 2)
-  %1 = call i32 (ptr, ptr, ...) @fprintf(ptr noundef %0, ptr noundef @global_13)
+  %1 = call i32 (ptr, ptr, ...) @fprintf(ptr noundef %0, ptr noundef @global_12)
   %2 = load ptr, ptr %rhs, align 8
   call void @iris.json__at__print_json__at__11944091517957075316(ptr noundef %2)
   %3 = call ptr @__acrt_iob_func(i32 noundef 2)
-  %4 = call i32 (ptr, ptr, ...) @fprintf(ptr noundef %3, ptr noundef @global_14)
+  %4 = call i32 (ptr, ptr, ...) @fprintf(ptr noundef %3, ptr noundef @global_13)
   %5 = load ptr, ptr %lhs, align 8
   call void @iris.json__at__print_json__at__11944091517957075316(ptr noundef %5)
   %6 = call ptr @__acrt_iob_func(i32 noundef 2)
-  %7 = call i32 (ptr, ptr, ...) @fprintf(ptr noundef %6, ptr noundef @global_15)
+  %7 = call i32 (ptr, ptr, ...) @fprintf(ptr noundef %6, ptr noundef @global_14)
   %8 = call ptr @__acrt_iob_func(i32 noundef 2)
   %9 = call i32 @fflush(ptr noundef %8)
   ret void
@@ -11477,106 +11458,93 @@ entry:
   %1 = getelementptr inbounds %struct.iris_json_Write_stream, ptr %0, i32 0, i32 0
   store ptr %"arguments[0].stream", ptr %1, align 8
   store ptr %"arguments[1].value", ptr %value, align 8
-  %2 = load ptr, ptr %value, align 8
-  %3 = icmp eq ptr %2, null
-  %4 = zext i1 %3 to i8
-  %5 = trunc i8 %4 to i1
-  br i1 %5, label %if_s0_then, label %if_s1_after
-
-if_s0_then:                                       ; preds = %entry
-  %6 = getelementptr inbounds %struct.iris_json_Write_stream, ptr %0, i32 0, i32 0
-  %7 = load ptr, ptr %6, align 8
-  call void %7(ptr noundef @global_16)
-  ret void
-
-if_s1_after:                                      ; preds = %entry
   store i32 0, ptr %raw_value, align 4
-  %8 = load ptr, ptr %value, align 8
-  %9 = call i32 @memcpy_s(ptr noundef %raw_value, i64 noundef 4, ptr noundef %8, i64 noundef 4)
+  %2 = load ptr, ptr %value, align 8
+  %3 = call i32 @memcpy_s(ptr noundef %raw_value, i64 noundef 4, ptr noundef %2, i64 noundef 4)
   store i8 0, ptr %named, align 1
-  %10 = load i8, ptr %named, align 1
-  %11 = icmp eq i8 %10, 0
-  %12 = zext i1 %11 to i8
-  %13 = trunc i8 %12 to i1
-  br i1 %13, label %logical_and_rhs, label %logical_and_end
+  %4 = load i8, ptr %named, align 1
+  %5 = icmp eq i8 %4, 0
+  %6 = zext i1 %5 to i8
+  %7 = trunc i8 %6 to i1
+  br i1 %7, label %logical_and_rhs, label %logical_and_end
 
-if_s0_then1:                                      ; preds = %logical_and_end
-  %14 = getelementptr inbounds %struct.iris_json_Write_stream, ptr %0, i32 0, i32 0
-  %15 = load ptr, ptr %14, align 8
-  call void %15(ptr noundef @global_17)
-  %16 = getelementptr inbounds %struct.iris_json_Write_stream, ptr %0, i32 0, i32 0
-  %17 = load ptr, ptr %16, align 8
-  call void %17(ptr noundef @global_18)
-  %18 = getelementptr inbounds %struct.iris_json_Write_stream, ptr %0, i32 0, i32 0
-  %19 = load ptr, ptr %18, align 8
-  call void %19(ptr noundef @global_19)
+if_s0_then:                                       ; preds = %logical_and_end
+  %8 = getelementptr inbounds %struct.iris_json_Write_stream, ptr %0, i32 0, i32 0
+  %9 = load ptr, ptr %8, align 8
+  call void %9(ptr noundef @global_15)
+  %10 = getelementptr inbounds %struct.iris_json_Write_stream, ptr %0, i32 0, i32 0
+  %11 = load ptr, ptr %10, align 8
+  call void %11(ptr noundef @global_16)
+  %12 = getelementptr inbounds %struct.iris_json_Write_stream, ptr %0, i32 0, i32 0
+  %13 = load ptr, ptr %12, align 8
+  call void %13(ptr noundef @global_17)
+  store i8 1, ptr %named, align 1
+  br label %if_s1_after
+
+if_s1_after:                                      ; preds = %if_s0_then, %logical_and_end
+  %14 = load i8, ptr %named, align 1
+  %15 = icmp eq i8 %14, 0
+  %16 = zext i1 %15 to i8
+  %17 = trunc i8 %16 to i1
+  br i1 %17, label %logical_and_rhs3, label %logical_and_end4
+
+logical_and_rhs:                                  ; preds = %entry
+  %18 = load i32, ptr %raw_value, align 4
+  %19 = icmp eq i32 %18, 0
+  %20 = zext i1 %19 to i8
+  %21 = trunc i8 %20 to i1
+  br label %logical_and_end
+
+logical_and_end:                                  ; preds = %logical_and_rhs, %entry
+  %22 = phi i1 [ false, %entry ], [ %21, %logical_and_rhs ]
+  %23 = zext i1 %22 to i8
+  %24 = trunc i8 %23 to i1
+  br i1 %24, label %if_s0_then, label %if_s1_after
+
+if_s0_then1:                                      ; preds = %logical_and_end4
+  %25 = getelementptr inbounds %struct.iris_json_Write_stream, ptr %0, i32 0, i32 0
+  %26 = load ptr, ptr %25, align 8
+  call void %26(ptr noundef @global_18)
+  %27 = getelementptr inbounds %struct.iris_json_Write_stream, ptr %0, i32 0, i32 0
+  %28 = load ptr, ptr %27, align 8
+  call void %28(ptr noundef @global_19)
+  %29 = getelementptr inbounds %struct.iris_json_Write_stream, ptr %0, i32 0, i32 0
+  %30 = load ptr, ptr %29, align 8
+  call void %30(ptr noundef @global_20)
   store i8 1, ptr %named, align 1
   br label %if_s1_after2
 
-if_s1_after2:                                     ; preds = %if_s0_then1, %logical_and_end
-  %20 = load i8, ptr %named, align 1
-  %21 = icmp eq i8 %20, 0
-  %22 = zext i1 %21 to i8
-  %23 = trunc i8 %22 to i1
-  br i1 %23, label %logical_and_rhs5, label %logical_and_end6
+if_s1_after2:                                     ; preds = %if_s0_then1, %logical_and_end4
+  %31 = load i8, ptr %named, align 1
+  %32 = icmp eq i8 %31, 0
+  %33 = zext i1 %32 to i8
+  %34 = trunc i8 %33 to i1
+  br i1 %34, label %if_s0_then5, label %if_s1_after6
 
-logical_and_rhs:                                  ; preds = %if_s1_after
-  %24 = load i32, ptr %raw_value, align 4
-  %25 = icmp eq i32 %24, 0
-  %26 = zext i1 %25 to i8
-  %27 = trunc i8 %26 to i1
-  br label %logical_and_end
+logical_and_rhs3:                                 ; preds = %if_s1_after
+  %35 = load i32, ptr %raw_value, align 4
+  %36 = icmp eq i32 %35, 1
+  %37 = zext i1 %36 to i8
+  %38 = trunc i8 %37 to i1
+  br label %logical_and_end4
 
-logical_and_end:                                  ; preds = %logical_and_rhs, %if_s1_after
-  %28 = phi i1 [ false, %if_s1_after ], [ %27, %logical_and_rhs ]
-  %29 = zext i1 %28 to i8
-  %30 = trunc i8 %29 to i1
-  br i1 %30, label %if_s0_then1, label %if_s1_after2
+logical_and_end4:                                 ; preds = %logical_and_rhs3, %if_s1_after
+  %39 = phi i1 [ false, %if_s1_after ], [ %38, %logical_and_rhs3 ]
+  %40 = zext i1 %39 to i8
+  %41 = trunc i8 %40 to i1
+  br i1 %41, label %if_s0_then1, label %if_s1_after2
 
-if_s0_then3:                                      ; preds = %logical_and_end6
-  %31 = getelementptr inbounds %struct.iris_json_Write_stream, ptr %0, i32 0, i32 0
-  %32 = load ptr, ptr %31, align 8
-  call void %32(ptr noundef @global_20)
-  %33 = getelementptr inbounds %struct.iris_json_Write_stream, ptr %0, i32 0, i32 0
-  %34 = load ptr, ptr %33, align 8
-  call void %34(ptr noundef @global_21)
-  %35 = getelementptr inbounds %struct.iris_json_Write_stream, ptr %0, i32 0, i32 0
-  %36 = load ptr, ptr %35, align 8
-  call void %36(ptr noundef @global_22)
-  store i8 1, ptr %named, align 1
-  br label %if_s1_after4
-
-if_s1_after4:                                     ; preds = %if_s0_then3, %logical_and_end6
-  %37 = load i8, ptr %named, align 1
-  %38 = icmp eq i8 %37, 0
-  %39 = zext i1 %38 to i8
-  %40 = trunc i8 %39 to i1
-  br i1 %40, label %if_s0_then7, label %if_s1_after8
-
-logical_and_rhs5:                                 ; preds = %if_s1_after2
-  %41 = load i32, ptr %raw_value, align 4
-  %42 = icmp eq i32 %41, 1
-  %43 = zext i1 %42 to i8
-  %44 = trunc i8 %43 to i1
-  br label %logical_and_end6
-
-logical_and_end6:                                 ; preds = %logical_and_rhs5, %if_s1_after2
-  %45 = phi i1 [ false, %if_s1_after2 ], [ %44, %logical_and_rhs5 ]
-  %46 = zext i1 %45 to i8
-  %47 = trunc i8 %46 to i1
-  br i1 %47, label %if_s0_then3, label %if_s1_after4
-
-if_s0_then7:                                      ; preds = %if_s1_after4
+if_s0_then5:                                      ; preds = %if_s1_after2
   call void @llvm.memset.p0.i64(ptr align 1 %buffer, i8 0, i64 16, i1 false)
   %array_element_pointer = getelementptr [16 x i8], ptr %buffer, i32 0, i32 0
-  %48 = load i32, ptr %raw_value, align 4
-  %49 = call i32 (ptr, i64, ptr, ...) @snprintf(ptr noundef %array_element_pointer, i64 noundef 16, ptr noundef @global_23, i32 noundef %48)
-  %50 = getelementptr inbounds %struct.iris_json_Write_stream, ptr %0, i32 0, i32 0
-  %51 = load ptr, ptr %50, align 8
-  call void %51(ptr noundef %buffer)
-  br label %if_s1_after8
+  %42 = load i32, ptr %raw_value, align 4
+  %43 = call i32 (ptr, i64, ptr, ...) @snprintf(ptr noundef %array_element_pointer, i64 noundef 16, ptr noundef @global_21, i32 noundef %42)
+  %44 = getelementptr inbounds %struct.iris_json_Write_stream, ptr %0, i32 0, i32 0
+  %45 = load ptr, ptr %44, align 8
+  call void %45(ptr noundef %buffer)
+  br label %if_s1_after6
 
-if_s1_after8:                                     ; preds = %if_s0_then7, %if_s1_after4
+if_s1_after6:                                     ; preds = %if_s0_then5, %if_s1_after2
   ret void
 }}
 
@@ -11603,15 +11571,15 @@ entry:
   store ptr %"arguments[0].lhs", ptr %lhs, align 8
   store ptr %"arguments[1].rhs", ptr %rhs, align 8
   %0 = call ptr @__acrt_iob_func(i32 noundef 2)
-  %1 = call i32 (ptr, ptr, ...) @fprintf(ptr noundef %0, ptr noundef @global_24)
+  %1 = call i32 (ptr, ptr, ...) @fprintf(ptr noundef %0, ptr noundef @global_22)
   %2 = load ptr, ptr %rhs, align 8
   call void @iris.json__at__print_json__at__10499524753118937461(ptr noundef %2)
   %3 = call ptr @__acrt_iob_func(i32 noundef 2)
-  %4 = call i32 (ptr, ptr, ...) @fprintf(ptr noundef %3, ptr noundef @global_25)
+  %4 = call i32 (ptr, ptr, ...) @fprintf(ptr noundef %3, ptr noundef @global_23)
   %5 = load ptr, ptr %lhs, align 8
   call void @iris.json__at__print_json__at__10499524753118937461(ptr noundef %5)
   %6 = call ptr @__acrt_iob_func(i32 noundef 2)
-  %7 = call i32 (ptr, ptr, ...) @fprintf(ptr noundef %6, ptr noundef @global_26)
+  %7 = call i32 (ptr, ptr, ...) @fprintf(ptr noundef %6, ptr noundef @global_24)
   %8 = call ptr @__acrt_iob_func(i32 noundef 2)
   %9 = call i32 @fflush(ptr noundef %8)
   ret void
@@ -11628,139 +11596,126 @@ entry:
   %1 = getelementptr inbounds %struct.iris_json_Write_stream, ptr %0, i32 0, i32 0
   store ptr %"arguments[0].stream", ptr %1, align 8
   store ptr %"arguments[1].value", ptr %value, align 8
-  %2 = load ptr, ptr %value, align 8
-  %3 = icmp eq ptr %2, null
-  %4 = zext i1 %3 to i8
-  %5 = trunc i8 %4 to i1
-  br i1 %5, label %if_s0_then, label %if_s1_after
-
-if_s0_then:                                       ; preds = %entry
-  %6 = getelementptr inbounds %struct.iris_json_Write_stream, ptr %0, i32 0, i32 0
-  %7 = load ptr, ptr %6, align 8
-  call void %7(ptr noundef @global_27)
-  ret void
-
-if_s1_after:                                      ; preds = %entry
   store i32 0, ptr %raw_value, align 4
-  %8 = load ptr, ptr %value, align 8
-  %9 = call i32 @memcpy_s(ptr noundef %raw_value, i64 noundef 4, ptr noundef %8, i64 noundef 4)
+  %2 = load ptr, ptr %value, align 8
+  %3 = call i32 @memcpy_s(ptr noundef %raw_value, i64 noundef 4, ptr noundef %2, i64 noundef 4)
   store i8 0, ptr %named, align 1
-  %10 = load i8, ptr %named, align 1
-  %11 = icmp eq i8 %10, 0
-  %12 = zext i1 %11 to i8
-  %13 = trunc i8 %12 to i1
-  br i1 %13, label %logical_and_rhs, label %logical_and_end
+  %4 = load i8, ptr %named, align 1
+  %5 = icmp eq i8 %4, 0
+  %6 = zext i1 %5 to i8
+  %7 = trunc i8 %6 to i1
+  br i1 %7, label %logical_and_rhs, label %logical_and_end
 
-if_s0_then1:                                      ; preds = %logical_and_end
-  %14 = getelementptr inbounds %struct.iris_json_Write_stream, ptr %0, i32 0, i32 0
-  %15 = load ptr, ptr %14, align 8
-  call void %15(ptr noundef @global_28)
-  %16 = getelementptr inbounds %struct.iris_json_Write_stream, ptr %0, i32 0, i32 0
-  %17 = load ptr, ptr %16, align 8
-  call void %17(ptr noundef @global_29)
-  %18 = getelementptr inbounds %struct.iris_json_Write_stream, ptr %0, i32 0, i32 0
-  %19 = load ptr, ptr %18, align 8
-  call void %19(ptr noundef @global_30)
+if_s0_then:                                       ; preds = %logical_and_end
+  %8 = getelementptr inbounds %struct.iris_json_Write_stream, ptr %0, i32 0, i32 0
+  %9 = load ptr, ptr %8, align 8
+  call void %9(ptr noundef @global_25)
+  %10 = getelementptr inbounds %struct.iris_json_Write_stream, ptr %0, i32 0, i32 0
+  %11 = load ptr, ptr %10, align 8
+  call void %11(ptr noundef @global_26)
+  %12 = getelementptr inbounds %struct.iris_json_Write_stream, ptr %0, i32 0, i32 0
+  %13 = load ptr, ptr %12, align 8
+  call void %13(ptr noundef @global_27)
+  store i8 1, ptr %named, align 1
+  br label %if_s1_after
+
+if_s1_after:                                      ; preds = %if_s0_then, %logical_and_end
+  %14 = load i8, ptr %named, align 1
+  %15 = icmp eq i8 %14, 0
+  %16 = zext i1 %15 to i8
+  %17 = trunc i8 %16 to i1
+  br i1 %17, label %logical_and_rhs3, label %logical_and_end4
+
+logical_and_rhs:                                  ; preds = %entry
+  %18 = load i32, ptr %raw_value, align 4
+  %19 = icmp eq i32 %18, 0
+  %20 = zext i1 %19 to i8
+  %21 = trunc i8 %20 to i1
+  br label %logical_and_end
+
+logical_and_end:                                  ; preds = %logical_and_rhs, %entry
+  %22 = phi i1 [ false, %entry ], [ %21, %logical_and_rhs ]
+  %23 = zext i1 %22 to i8
+  %24 = trunc i8 %23 to i1
+  br i1 %24, label %if_s0_then, label %if_s1_after
+
+if_s0_then1:                                      ; preds = %logical_and_end4
+  %25 = getelementptr inbounds %struct.iris_json_Write_stream, ptr %0, i32 0, i32 0
+  %26 = load ptr, ptr %25, align 8
+  call void %26(ptr noundef @global_28)
+  %27 = getelementptr inbounds %struct.iris_json_Write_stream, ptr %0, i32 0, i32 0
+  %28 = load ptr, ptr %27, align 8
+  call void %28(ptr noundef @global_29)
+  %29 = getelementptr inbounds %struct.iris_json_Write_stream, ptr %0, i32 0, i32 0
+  %30 = load ptr, ptr %29, align 8
+  call void %30(ptr noundef @global_30)
   store i8 1, ptr %named, align 1
   br label %if_s1_after2
 
-if_s1_after2:                                     ; preds = %if_s0_then1, %logical_and_end
-  %20 = load i8, ptr %named, align 1
-  %21 = icmp eq i8 %20, 0
-  %22 = zext i1 %21 to i8
-  %23 = trunc i8 %22 to i1
-  br i1 %23, label %logical_and_rhs5, label %logical_and_end6
+if_s1_after2:                                     ; preds = %if_s0_then1, %logical_and_end4
+  %31 = load i8, ptr %named, align 1
+  %32 = icmp eq i8 %31, 0
+  %33 = zext i1 %32 to i8
+  %34 = trunc i8 %33 to i1
+  br i1 %34, label %logical_and_rhs7, label %logical_and_end8
 
-logical_and_rhs:                                  ; preds = %if_s1_after
-  %24 = load i32, ptr %raw_value, align 4
-  %25 = icmp eq i32 %24, 0
-  %26 = zext i1 %25 to i8
-  %27 = trunc i8 %26 to i1
-  br label %logical_and_end
+logical_and_rhs3:                                 ; preds = %if_s1_after
+  %35 = load i32, ptr %raw_value, align 4
+  %36 = icmp eq i32 %35, 1
+  %37 = zext i1 %36 to i8
+  %38 = trunc i8 %37 to i1
+  br label %logical_and_end4
 
-)" R"(logical_and_end:                                  ; preds = %logical_and_rhs, %if_s1_after
-  %28 = phi i1 [ false, %if_s1_after ], [ %27, %logical_and_rhs ]
-  %29 = zext i1 %28 to i8
-  %30 = trunc i8 %29 to i1
-  br i1 %30, label %if_s0_then1, label %if_s1_after2
+logical_and_end4:                                 ; preds = %logical_and_rhs3, %if_s1_after
+  %39 = phi i1 [ false, %if_s1_after ], [ %38, %logical_and_rhs3 ]
+  %40 = zext i1 %39 to i8
+  %41 = trunc i8 %40 to i1
+  br i1 %41, label %if_s0_then1, label %if_s1_after2
 
-if_s0_then3:                                      ; preds = %logical_and_end6
-  %31 = getelementptr inbounds %struct.iris_json_Write_stream, ptr %0, i32 0, i32 0
-  %32 = load ptr, ptr %31, align 8
-  call void %32(ptr noundef @global_31)
-  %33 = getelementptr inbounds %struct.iris_json_Write_stream, ptr %0, i32 0, i32 0
-  %34 = load ptr, ptr %33, align 8
-  call void %34(ptr noundef @global_32)
-  %35 = getelementptr inbounds %struct.iris_json_Write_stream, ptr %0, i32 0, i32 0
-  %36 = load ptr, ptr %35, align 8
-  call void %36(ptr noundef @global_33)
+if_s0_then5:                                      ; preds = %logical_and_end8
+  %42 = getelementptr inbounds %struct.iris_json_Write_stream, ptr %0, i32 0, i32 0
+  %43 = load ptr, ptr %42, align 8
+)" R"(  call void %43(ptr noundef @global_31)
+  %44 = getelementptr inbounds %struct.iris_json_Write_stream, ptr %0, i32 0, i32 0
+  %45 = load ptr, ptr %44, align 8
+  call void %45(ptr noundef @global_32)
+  %46 = getelementptr inbounds %struct.iris_json_Write_stream, ptr %0, i32 0, i32 0
+  %47 = load ptr, ptr %46, align 8
+  call void %47(ptr noundef @global_33)
   store i8 1, ptr %named, align 1
-  br label %if_s1_after4
+  br label %if_s1_after6
 
-if_s1_after4:                                     ; preds = %if_s0_then3, %logical_and_end6
-  %37 = load i8, ptr %named, align 1
-  %38 = icmp eq i8 %37, 0
-  %39 = zext i1 %38 to i8
-  %40 = trunc i8 %39 to i1
-  br i1 %40, label %logical_and_rhs9, label %logical_and_end10
+if_s1_after6:                                     ; preds = %if_s0_then5, %logical_and_end8
+  %48 = load i8, ptr %named, align 1
+  %49 = icmp eq i8 %48, 0
+  %50 = zext i1 %49 to i8
+  %51 = trunc i8 %50 to i1
+  br i1 %51, label %if_s0_then9, label %if_s1_after10
 
-logical_and_rhs5:                                 ; preds = %if_s1_after2
-  %41 = load i32, ptr %raw_value, align 4
-  %42 = icmp eq i32 %41, 1
-  %43 = zext i1 %42 to i8
-  %44 = trunc i8 %43 to i1
-  br label %logical_and_end6
+logical_and_rhs7:                                 ; preds = %if_s1_after2
+  %52 = load i32, ptr %raw_value, align 4
+  %53 = icmp eq i32 %52, 2
+  %54 = zext i1 %53 to i8
+  %55 = trunc i8 %54 to i1
+  br label %logical_and_end8
 
-logical_and_end6:                                 ; preds = %logical_and_rhs5, %if_s1_after2
-  %45 = phi i1 [ false, %if_s1_after2 ], [ %44, %logical_and_rhs5 ]
-  %46 = zext i1 %45 to i8
-  %47 = trunc i8 %46 to i1
-  br i1 %47, label %if_s0_then3, label %if_s1_after4
+logical_and_end8:                                 ; preds = %logical_and_rhs7, %if_s1_after2
+  %56 = phi i1 [ false, %if_s1_after2 ], [ %55, %logical_and_rhs7 ]
+  %57 = zext i1 %56 to i8
+  %58 = trunc i8 %57 to i1
+  br i1 %58, label %if_s0_then5, label %if_s1_after6
 
-if_s0_then7:                                      ; preds = %logical_and_end10
-  %48 = getelementptr inbounds %struct.iris_json_Write_stream, ptr %0, i32 0, i32 0
-  %49 = load ptr, ptr %48, align 8
-  call void %49(ptr noundef @global_34)
-  %50 = getelementptr inbounds %struct.iris_json_Write_stream, ptr %0, i32 0, i32 0
-  %51 = load ptr, ptr %50, align 8
-  call void %51(ptr noundef @global_35)
-  %52 = getelementptr inbounds %struct.iris_json_Write_stream, ptr %0, i32 0, i32 0
-  %53 = load ptr, ptr %52, align 8
-  call void %53(ptr noundef @global_36)
-  store i8 1, ptr %named, align 1
-  br label %if_s1_after8
-
-if_s1_after8:                                     ; preds = %if_s0_then7, %logical_and_end10
-  %54 = load i8, ptr %named, align 1
-  %55 = icmp eq i8 %54, 0
-  %56 = zext i1 %55 to i8
-  %57 = trunc i8 %56 to i1
-  br i1 %57, label %if_s0_then11, label %if_s1_after12
-
-logical_and_rhs9:                                 ; preds = %if_s1_after4
-  %58 = load i32, ptr %raw_value, align 4
-  %59 = icmp eq i32 %58, 2
-  %60 = zext i1 %59 to i8
-  %61 = trunc i8 %60 to i1
-  br label %logical_and_end10
-
-logical_and_end10:                                ; preds = %logical_and_rhs9, %if_s1_after4
-  %62 = phi i1 [ false, %if_s1_after4 ], [ %61, %logical_and_rhs9 ]
-  %63 = zext i1 %62 to i8
-  %64 = trunc i8 %63 to i1
-  br i1 %64, label %if_s0_then7, label %if_s1_after8
-
-if_s0_then11:                                     ; preds = %if_s1_after8
+if_s0_then9:                                      ; preds = %if_s1_after6
   call void @llvm.memset.p0.i64(ptr align 1 %buffer, i8 0, i64 16, i1 false)
   %array_element_pointer = getelementptr [16 x i8], ptr %buffer, i32 0, i32 0
-  %65 = load i32, ptr %raw_value, align 4
-  %66 = call i32 (ptr, i64, ptr, ...) @snprintf(ptr noundef %array_element_pointer, i64 noundef 16, ptr noundef @global_37, i32 noundef %65)
-  %67 = getelementptr inbounds %struct.iris_json_Write_stream, ptr %0, i32 0, i32 0
-  %68 = load ptr, ptr %67, align 8
-  call void %68(ptr noundef %buffer)
-  br label %if_s1_after12
+  %59 = load i32, ptr %raw_value, align 4
+  %60 = call i32 (ptr, i64, ptr, ...) @snprintf(ptr noundef %array_element_pointer, i64 noundef 16, ptr noundef @global_34, i32 noundef %59)
+  %61 = getelementptr inbounds %struct.iris_json_Write_stream, ptr %0, i32 0, i32 0
+  %62 = load ptr, ptr %61, align 8
+  call void %62(ptr noundef %buffer)
+  br label %if_s1_after10
 
-if_s1_after12:                                    ; preds = %if_s0_then11, %if_s1_after8
+if_s1_after10:                                    ; preds = %if_s0_then9, %if_s1_after6
   ret void
 }}
 
@@ -11787,15 +11742,15 @@ entry:
   store ptr %"arguments[0].lhs", ptr %lhs, align 8
   store ptr %"arguments[1].rhs", ptr %rhs, align 8
   %0 = call ptr @__acrt_iob_func(i32 noundef 2)
-  %1 = call i32 (ptr, ptr, ...) @fprintf(ptr noundef %0, ptr noundef @global_38)
+  %1 = call i32 (ptr, ptr, ...) @fprintf(ptr noundef %0, ptr noundef @global_35)
   %2 = load ptr, ptr %rhs, align 8
   call void @iris.json__at__print_json__at__4241145947900897466(ptr noundef %2)
   %3 = call ptr @__acrt_iob_func(i32 noundef 2)
-  %4 = call i32 (ptr, ptr, ...) @fprintf(ptr noundef %3, ptr noundef @global_39)
+  %4 = call i32 (ptr, ptr, ...) @fprintf(ptr noundef %3, ptr noundef @global_36)
   %5 = load ptr, ptr %lhs, align 8
   call void @iris.json__at__print_json__at__4241145947900897466(ptr noundef %5)
   %6 = call ptr @__acrt_iob_func(i32 noundef 2)
-  %7 = call i32 (ptr, ptr, ...) @fprintf(ptr noundef %6, ptr noundef @global_40)
+  %7 = call i32 (ptr, ptr, ...) @fprintf(ptr noundef %6, ptr noundef @global_37)
   %8 = call ptr @__acrt_iob_func(i32 noundef 2)
   %9 = call i32 @fflush(ptr noundef %8)
   ret void
@@ -12482,7 +12437,7 @@ attributes #0 = { convergent "no-trapping-math"="true" "stack-protector-buffer-s
   {
     char const* const input_file = "using_global_variables_2.iris";
 
-    std::filesystem::path const root_directory_path = std::filesystem::temp_directory_path() / "using_global_variables";
+    std::filesystem::path const root_directory_path = std::filesystem::temp_directory_path() / "using_global_variables_2";
     std::filesystem::create_directories(root_directory_path);
 
     std::string const header_content = R"(

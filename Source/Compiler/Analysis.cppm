@@ -539,6 +539,12 @@ namespace iris::compiler
         std::string_view const member_name
     );
 
+    export std::optional<iris::Type_reference> find_common_nullable_pointer_type(
+        iris::Declaration_database const& declaration_database,
+        std::optional<iris::Type_reference> const& first,
+        std::optional<iris::Type_reference> const& second
+    );
+
     export struct Declaration_member_info
     {
         std::string_view member_name;

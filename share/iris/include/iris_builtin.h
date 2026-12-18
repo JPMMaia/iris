@@ -16,6 +16,16 @@
 #  define IRIS_COUNTED_BY(count)
 #endif
 
+// Define IRIS_ENABLE_NULLABILITY to tell clang which pointers may be null: a *T of Iris is never null,
+// and an Optional::<*T> may be. 'iris' defines it when it imports a header.
+#if defined(IRIS_ENABLE_NULLABILITY) && defined(__clang__)
+#  define IRIS_NONNULL _Nonnull
+#  define IRIS_NULLABLE _Nullable
+#else
+#  define IRIS_NONNULL
+#  define IRIS_NULLABLE
+#endif
+
 struct Array_slice_Int8{ int8_t* data IRIS_COUNTED_BY(size); uint64_t size; };
 struct Array_slice_Int16{ int16_t* data IRIS_COUNTED_BY(size); uint64_t size; };
 struct Array_slice_Int32{ int32_t* data IRIS_COUNTED_BY(size); uint64_t size; };

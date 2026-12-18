@@ -13,7 +13,7 @@ export type_constructor Dynamic_array(element_type: Type)
 {
     return struct
     {
-        data: *mutable element_type = null;
+        data: Optional::<*mutable element_type> = null;
         length: Uint64 = 0u64;
         capacity: Uint64 = 0u64;
     };

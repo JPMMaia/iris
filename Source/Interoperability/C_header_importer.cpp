@@ -602,16 +602,39 @@ namespace iris::c
 
             bool const is_const = clang_isConstQualifiedType(pointee_type);
 
-            iris::Pointer_type pointer_type
+            iris::Type_reference pointer_type
             {
-                .element_type = element_type.has_value() ? std::pmr::vector<Type_reference>{std::move(*element_type)} : std::pmr::vector<Type_reference>{},
-                .is_mutable = !is_const
+                .data = iris::Pointer_type
+                {
+                    .element_type = element_type.has_value() ? std::pmr::vector<Type_reference>{std::move(*element_type)} : std::pmr::vector<Type_reference>{},
+                    .is_mutable = !is_const
+                }
             };
 
-            return iris::Type_reference
-            {
-                .data = std::move(pointer_type)
-            };
+            // An array is never null.
+            if (type.kind == CXType_IncompleteArray)
+                return pointer_type;
+
+            // C gives no guarantee that a pointer isn't null, so Iris code must check. A _Nonnull
+            // pointer is a CXType_Attributed, which removes the Optional.
+            return iris::create_optional_type_reference({ std::move(pointer_type) });
+        }
+        case CXType_Attributed:
+        {
+            CXType const modified_type = clang_Type_getModifiedType(type);
+            std::optional<iris::Type_reference> type_reference = create_type_reference(declarations, cursor, modified_type);
+
+            if (!type_reference.has_value() || clang_Type_getNullability(type) != CXTypeNullability_NonNull)
+                return type_reference;
+
+            // '_Nonnull' on a typedef of a pointer: the alias may be null, so use the type it names.
+            if (std::holds_alternative<iris::Custom_type_reference>(type_reference->data))
+                type_reference = create_type_reference(declarations, cursor, clang_getCanonicalType(modified_type));
+
+            if (type_reference.has_value() && iris::is_optional_represented_as_pointer(type_reference.value()))
+                return iris::get_optional_value_type(type_reference.value());
+
+            return type_reference;
         }
         case CXType_Enum:
         {
@@ -1491,13 +1514,14 @@ namespace iris::c
 
         std::optional<iris::Statement> initial_value = get_global_variable_initial_value(cursor, type_reference.value());
 
-        // A macro that expands to a string literal is null-terminated.
-        if (is_macro && initial_value.has_value() && iris::is_c_string(type_reference.value()) && !iris::is_c_string_type_reference(type_reference.value()))
+        // A string literal is null-terminated, and so is a macro that expands to one.
+        if (initial_value.has_value() && iris::is_optional_represented_as_pointer(type_reference.value()) && iris::is_c_string(iris::get_optional_value_type(type_reference.value()).value()))
         {
             if (initial_value->expressions.size() == 1 && std::holds_alternative<iris::Constant_expression>(initial_value->expressions[0].data))
             {
-                type_reference = iris::create_c_string_type_reference();
-                std::get<iris::Constant_expression>(initial_value->expressions[0].data).type = type_reference.value();
+                std::get<iris::Constant_expression>(initial_value->expressions[0].data).type = iris::create_c_string_type_reference();
+                if (is_macro)
+                    type_reference = iris::create_c_string_type_reference();
             }
         }
 
@@ -1812,7 +1836,7 @@ namespace iris::c
 
     iris::Union_declaration create_union_declaration(C_declarations& declarations, CXCursor const cursor);
 
-    void wrap_pointer_members_as_optional(
+    void unwrap_optional_pointer_members(
         std::span<std::pmr::string const> const member_names,
         std::span<iris::Type_reference> const member_types,
         std::span<std::pmr::string const> const raw_pointer_members
@@ -2056,22 +2080,23 @@ namespace iris::c
             struct_declaration.member_counted_by[member_index] = std::move(count_member_name);
         }
 
-        if (declarations.wrap_pointers_as_optional)
         {
-            std::optional<Iris_meta_comment> const meta_comment = parse_iris_meta_comment(cursor);
-
-            // A counted member keeps its bare pointer: counted_by already says how many elements it
-            // points at, and indexing it is checked against that count.
+            // Our own exporter names the members that are a plain *T in Iris. A counted member keeps
+            // its bare pointer too: counted_by already says how many elements it points at, and
+            // indexing it is checked against that count.
             std::pmr::vector<std::pmr::string> raw_pointer_members;
+
+            std::optional<Iris_meta_comment> const meta_comment = parse_iris_meta_comment(cursor);
             if (meta_comment.has_value())
                 raw_pointer_members.assign(meta_comment->raw_pointer_members.begin(), meta_comment->raw_pointer_members.end());
+
             for (std::size_t member_index = 0; member_index < struct_declaration.member_counted_by.size(); ++member_index)
             {
                 if (struct_declaration.member_counted_by[member_index].has_value())
                     raw_pointer_members.push_back(struct_declaration.member_names[member_index]);
             }
 
-            wrap_pointer_members_as_optional(
+            unwrap_optional_pointer_members(
                 struct_declaration.member_names,
                 struct_declaration.member_types,
                 raw_pointer_members
@@ -2081,33 +2106,24 @@ namespace iris::c
         return struct_declaration;
     }
 
-    // C spells both a nullable pointer and a never-null one as `T*`. Iris now reads `T*` as
-    // Optional::<*T> by default; a member listed in the header's `raw_pointer_members=` metadata
-    // (written by our own exporter for members that really were a plain *T) keeps its bare pointer.
-    void wrap_pointer_members_as_optional(
+    // Pointers are imported as Optional::<*T>, because C doesn't say whether one may be null. The
+    // members named here keep their bare pointer.
+    void unwrap_optional_pointer_members(
         std::span<std::pmr::string const> const member_names,
         std::span<iris::Type_reference> const member_types,
         std::span<std::pmr::string const> const raw_pointer_members
     )
     {
-        for (std::size_t member_index = 0; member_index < member_types.size(); ++member_index)
+        for (std::size_t member_index = 0; member_index < member_types.size() && member_index < member_names.size(); ++member_index)
         {
-            if (!std::holds_alternative<iris::Pointer_type>(member_types[member_index].data))
+            if (!iris::is_optional_represented_as_pointer(member_types[member_index]))
                 continue;
 
-            if (member_index < member_names.size())
-            {
-                bool const is_raw_pointer = std::find(
-                    raw_pointer_members.begin(),
-                    raw_pointer_members.end(),
-                    member_names[member_index]
-                ) != raw_pointer_members.end();
+            if (std::find(raw_pointer_members.begin(), raw_pointer_members.end(), member_names[member_index]) == raw_pointer_members.end())
+                continue;
 
-                if (is_raw_pointer)
-                    continue;
-            }
-
-            member_types[member_index] = iris::create_optional_type_reference({ member_types[member_index] });
+            iris::Type_reference value_type = iris::get_optional_value_type(member_types[member_index]).value();
+            member_types[member_index] = std::move(value_type);
         }
     }
 
@@ -2246,14 +2262,10 @@ namespace iris::c
 
         assert(union_declaration.member_names.size() == union_declaration.member_types.size());
 
-        if (declarations.wrap_pointers_as_optional)
         {
             std::optional<Iris_meta_comment> const meta_comment = parse_iris_meta_comment(cursor);
-            wrap_pointer_members_as_optional(
-                union_declaration.member_names,
-                union_declaration.member_types,
-                meta_comment.has_value() ? std::span<std::pmr::string const>{meta_comment->raw_pointer_members} : std::span<std::pmr::string const>{}
-            );
+            if (meta_comment.has_value())
+                unwrap_optional_pointer_members(union_declaration.member_names, union_declaration.member_types, meta_comment->raw_pointer_members);
         }
 
         return union_declaration;
@@ -2795,9 +2807,13 @@ namespace iris::c
         CXTranslationUnit unit;
 
         std::pmr::vector<std::pmr::string> arguments_storage;
-        arguments_storage.reserve(3 + options.include_directories.size());
+        arguments_storage.reserve(5 + options.include_directories.size());
 
         arguments_storage.push_back("-std=c23");
+        // Headers that Iris exports say which pointers are never null.
+        arguments_storage.push_back("-DIRIS_ENABLE_NULLABILITY");
+        // A header may annotate only some of its pointers: the others are imported as Optional.
+        arguments_storage.push_back("-Wno-nullability-completeness");
 
         if (options.target_triple.has_value())
         {
@@ -2816,7 +2832,9 @@ namespace iris::c
         unsigned const flags =
             CXTranslationUnit_DetailedPreprocessingRecord |
             CXTranslationUnit_KeepGoing |
-            CXTranslationUnit_SkipFunctionBodies;
+            CXTranslationUnit_SkipFunctionBodies |
+            // Keeps _Nonnull and _Nullable in the types.
+            CXTranslationUnit_IncludeAttributedTypes;
 
         CXErrorCode const error = clang_parseTranslationUnit2(
             index,
@@ -3548,7 +3566,6 @@ namespace iris::c
 
         C_declarations declarations;
         declarations.module_name = header_name;
-        declarations.wrap_pointers_as_optional = options.wrap_pointers_as_optional;
         Macro_replacement_text_entries_cache macro_replacement_text_entries_cache;
 
         Import_visitor_context visitor_context
@@ -3576,7 +3593,6 @@ namespace iris::c
         remove_redundant_forward_declarations(declarations);
 
         C_declarations declarations_with_fixed_width_integers = convert_fixed_width_integers_typedefs_to_integer_types(declarations);
-        declarations_with_fixed_width_integers.wrap_pointers_as_optional = declarations.wrap_pointers_as_optional;
         transform_names(declarations_with_fixed_width_integers, options.remove_prefixes);
         resolve_declaration_name_collisions(declarations_with_fixed_width_integers);
 

@@ -100,7 +100,7 @@ When in doubt, use parentheses to make precedence explicit.
 `assert` evaluates a boolean expression and aborts (with a message) if it is false:
 
 ```iris
-assert "Allocation did not fail" { allocation != null };
+assert "Allocation did not fail" { allocation.has_value };
 ```
 
 The quoted string is the diagnostic message; the block is the condition. Assertions are checked in debug builds.

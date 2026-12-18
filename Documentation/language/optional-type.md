@@ -39,10 +39,12 @@ if found.has_value
 }
 ```
 
-Reading `.value` when `.has_value` is `false` is a programming error. In builds with contracts
-enabled the compiler emits a check that reports the module and function and aborts; with contracts
-disabled the check is not emitted and the read returns unspecified data. `.value` is never
-implicitly checked — always test `.has_value` first.
+Reading `.value` when `.has_value` is `false` is a programming error. The compiler emits a check that
+reports the module and function and aborts. Build with `--no-optional-checks` to remove it, in which
+case the read returns unspecified data. Always test `.has_value` first.
+
+The check is skipped when it would repeat the test: inside `if x.has_value`, also when it is joined to
+other conditions with `&&`, where `x` is a parameter or a local variable that isn't `mutable`.
 
 ## Construction
 
@@ -61,8 +63,21 @@ var some_pointer: Optional::<*Int32> = p;    // present, from a *Int32 or a *mut
 ```
 
 The pointer's own assignment rules still apply: a `*mutable T` narrows to an `Optional::<*T>`, but a
-`*T` does not widen to an `Optional::<*mutable T>`. This is what lets a C API whose pointer members
-are imported as optionals keep taking plain pointers.
+`*T` does not widen to an `Optional::<*mutable T>`. This is what lets a C API whose pointers are
+imported as optionals keep taking plain pointers. One optional pointer converts to another in the same
+way: an `Optional::<*mutable T>` to an `Optional::<*T>`, and an `Optional::<C_string>` to an
+`Optional::<*C_char>`.
+
+An `Optional::<*T>` never converts to a `*T`, because that would lose the null case. Read `.value`
+instead.
+
+A ternary or an array literal that mixes a pointer with `null` is optional:
+
+```iris
+var parent = has_parent ? &node : null;   // Optional::<*Node>
+```
+
+An `Optional::<*T>` can be compared with `null`, which is the same as testing `.has_value`.
 
 `{}` is the same empty value a struct member gets by default:
 
@@ -109,4 +124,4 @@ export function_constructor first(value_type: Type)
 
 See [Exporting as a C Header](../interop/exporting-as-c-header.md) and
 [Importing C Libraries](../interop/importing-c.md) for how `Optional::<T>` is spelled in a C header
-and how C pointer members can be imported as optionals.
+and how C pointers are imported as optionals.

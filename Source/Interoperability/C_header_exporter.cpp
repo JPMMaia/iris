@@ -405,6 +405,25 @@ namespace iris::c
         std::optional<std::string_view> const variable_name
     );
 
+    // IRIS_NONNULL and IRIS_NULLABLE come from iris_builtin.h and are empty unless
+    // IRIS_ENABLE_NULLABILITY is defined.
+    static void write_c_pointer_type_name(
+        String_stream& stream,
+        iris::Declaration_database const declaration_database,
+        iris::Pointer_type const& pointer_type,
+        std::optional<std::string_view> const variable_name,
+        std::string_view const nullability
+    )
+    {
+        write_c_type_name(stream, declaration_database, pointer_type.element_type, std::nullopt);
+        if (!pointer_type.is_mutable)
+            stream << " const";
+        stream << "* " << nullability;
+
+        if (variable_name.has_value())
+            stream << ' ' << variable_name.value();
+    }
+
     static void write_fundamental_type_name(
         String_stream& stream,
         iris::Fundamental_type const value
@@ -437,7 +456,7 @@ namespace iris::c
                 break;
             }
             case iris::Fundamental_type::Any_type: {
-                stream << "void*";
+                stream << "void* IRIS_NULLABLE";
                 break;
             }
             case iris::Fundamental_type::C_bool: {
@@ -720,7 +739,7 @@ namespace iris::c
                     return;
                 }
 
-                write_c_type_name(stream, declaration_database, data.value_type[0], variable_name);
+                write_c_pointer_type_name(stream, declaration_database, std::get<iris::Pointer_type>(data.value_type[0].data), variable_name, "IRIS_NULLABLE");
                 return;
             }
 
@@ -813,9 +832,10 @@ namespace iris::c
         {
             iris::Function_pointer_type const& data = std::get<iris::Function_pointer_type>(type_reference.data);
             write_c_type_name(stream, declaration_database, data.type.output_parameter_types, std::nullopt);
-            stream << "(*";
+            // clang expects the nullability of every pointer in a header that has any.
+            stream << "(* IRIS_NULLABLE";
             if (variable_name.has_value())
-                stream << variable_name.value();
+                stream << ' ' << variable_name.value();
             stream << ")(";
             for (std::size_t index = 0; index < data.input_parameter_names.size(); ++index)
             {
@@ -849,13 +869,7 @@ namespace iris::c
         else if (std::holds_alternative<iris::Pointer_type>(type_reference.data))
         {
             iris::Pointer_type const& data = std::get<iris::Pointer_type>(type_reference.data);
-            write_c_type_name(stream, declaration_database, data.element_type, std::nullopt);
-            if (!data.is_mutable)
-                stream << " const";
-            stream << "*";
-
-            if (variable_name.has_value())
-                stream << ' ' << variable_name.value();
+            write_c_pointer_type_name(stream, declaration_database, data, variable_name, "IRIS_NONNULL");
         }
         else if (std::holds_alternative<iris::Type_instance>(type_reference.data))
         {
@@ -959,7 +973,8 @@ namespace iris::c
         stream << "    " << declaration_type << " ";
         write_c_declaration_name(stream, core_module_name, declaration_name, unique_name);
         // IRIS_COUNTED_BY comes from iris_builtin.h and is empty unless IRIS_ENABLE_COUNTED_BY is defined.
-        stream << "* data IRIS_COUNTED_BY(size);\n";
+        // The data of an empty slice is null.
+        stream << "* IRIS_NULLABLE data IRIS_COUNTED_BY(size);\n";
 
         stream << "    uint64_t size;\n";
 
@@ -1062,7 +1077,7 @@ namespace iris::c
         // generated function takes that environment as a trailing parameter.
         stream << "    ";
         write_c_type_name(stream, declaration_database, declaration.output_parameter_types, std::nullopt);
-        stream << " (*function_pointer)(";
+        stream << " (* IRIS_NULLABLE function_pointer)(";
 
         for (std::size_t index = 0; index < declaration.input_parameter_names.size(); ++index)
         {
@@ -1070,8 +1085,8 @@ namespace iris::c
             stream << ", ";
         }
 
-        stream << "void* user_data);\n";
-        stream << "    void* user_data;\n";
+        stream << "void* IRIS_NULLABLE user_data);\n";
+        stream << "    void* IRIS_NULLABLE user_data;\n";
         stream << "};\n\n";
 
         write_c_array_slice_struct(stream, declaration_database, "struct", core_module.name, declaration.name, declaration.unique_name);
@@ -1191,7 +1206,7 @@ namespace iris::c
             write_iris_meta_comment(stream, core_module.name, declaration.name, "global");
             stream << "extern ";
             write_c_type_name(stream, declaration_database, function_expression.declaration.type.output_parameter_types, std::nullopt);
-            stream << "(*";
+            stream << "(* IRIS_NULLABLE ";
             write_c_declaration_name(stream, core_module.name, declaration.name, declaration.unique_name);
             stream << ")(";
             for (std::size_t index = 0; index < function_expression.declaration.input_parameter_names.size(); ++index)

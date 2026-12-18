@@ -4,7 +4,7 @@ import Dynamic_library_loader as loader;
 import c.stdio as stdio;
 
 // The linker names the output after the artifact, so there is no "lib" prefix on either platform.
-function open_plugin() -> (library: *mutable Void)
+function open_plugin() -> (library: Optional::<*mutable Void>)
 {
     var windows_library = loader.dynamic_library_open("my_plugin.dll"c);
     if windows_library != null
@@ -33,7 +33,7 @@ export function main() -> (result: Int32)
         return 1;
     }
 
-    var answer = reinterpret_as::<function<() -> (value: Int32)>>(symbol);
+    var answer = reinterpret_as::<function<() -> (value: Int32)>>(symbol.value);
     var value = answer();
 
     stdio.fprintf(stdio.stdout, "my_host: the plugin answered %d\n"c, value);

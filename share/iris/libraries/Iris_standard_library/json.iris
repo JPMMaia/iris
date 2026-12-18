@@ -13,12 +13,6 @@ export function_constructor to_json(value_type: Type)
 {
     return function(stream: Write_stream, value: *value_type) -> ()
     {
-        if value == null
-        {
-            stream.write("null"c);
-            return;
-        }
-
         compile_time var kind = @get_type_kind::<value_type>();
         compile_time var size_in_bytes = @size_of::<value_type>();
 

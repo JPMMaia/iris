@@ -70,6 +70,8 @@ namespace iris::compiler
         bool enable_optional_checks = false;
         std::optional<Source_position> source_position;
         std::span<Global_variable_declaration const* const> globals_being_folded;
+        // Immutable Optional variables that an enclosing `if` found to have a value.
+        std::span<std::string_view const> optionals_with_value = {};
         std::pmr::polymorphic_allocator<> const& temporaries_allocator;
     };
 

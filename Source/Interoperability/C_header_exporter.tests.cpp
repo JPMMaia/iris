@@ -196,7 +196,7 @@ export function find_name(names: *C_string) -> (result: Optional::<C_string>);
 /** IRIS_META v=1 module=my.namespace name=get_name kind=function */
 C_string my_namespace_get_name(C_string prefix, Optional_C_string suffix);
 /** IRIS_META v=1 module=my.namespace name=find_name kind=function */
-Optional_C_string my_namespace_find_name(C_string const* names);
+Optional_C_string my_namespace_find_name(C_string const* IRIS_NONNULL names);
 )RAW";
 
         test_c_exporter(input, {}, {}, expected);
@@ -225,13 +225,13 @@ struct Optional_Int32
 struct my_namespace_My_struct
 {
     struct Optional_Int32 a;
-    int32_t const* b;
-    int32_t const* c;
+    int32_t const* IRIS_NULLABLE b;
+    int32_t const* IRIS_NONNULL c;
 };
 
 struct Array_slice_my_namespace_My_struct
 {
-    struct my_namespace_My_struct* data IRIS_COUNTED_BY(size);
+    struct my_namespace_My_struct* IRIS_NULLABLE data IRIS_COUNTED_BY(size);
     uint64_t size;
 };
 )RAW";
@@ -278,7 +278,7 @@ struct my_namespace_My_struct
 
 struct Array_slice_my_namespace_My_struct
 {
-    struct my_namespace_My_struct* data IRIS_COUNTED_BY(size);
+    struct my_namespace_My_struct* IRIS_NULLABLE data IRIS_COUNTED_BY(size);
     uint64_t size;
 };
 )RAW";
@@ -304,7 +304,7 @@ struct my_namespace_My_struct
 
 struct Array_slice_my_namespace_My_struct
 {
-    struct my_namespace_My_struct* data IRIS_COUNTED_BY(size);
+    struct my_namespace_My_struct* IRIS_NULLABLE data IRIS_COUNTED_BY(size);
     uint64_t size;
 };
 )RAW";
@@ -343,7 +343,7 @@ struct my_namespace_Entity
 
 struct Array_slice_my_namespace_Entity
 {
-    struct my_namespace_Entity* data IRIS_COUNTED_BY(size);
+    struct my_namespace_Entity* IRIS_NULLABLE data IRIS_COUNTED_BY(size);
     uint64_t size;
 };
 )RAW";
@@ -374,12 +374,12 @@ struct my_namespace_My_struct
 
 struct Array_slice_my_namespace_My_struct
 {
-    struct my_namespace_My_struct* data IRIS_COUNTED_BY(size);
+    struct my_namespace_My_struct* IRIS_NULLABLE data IRIS_COUNTED_BY(size);
     uint64_t size;
 };
 
 /** IRIS_META v=1 module=my.namespace name=my_public_function kind=function */
-struct my_namespace_My_struct my_namespace_my_public_function(struct my_namespace_My_struct a, struct my_namespace_My_struct const* b);
+struct my_namespace_My_struct my_namespace_my_public_function(struct my_namespace_My_struct a, struct my_namespace_My_struct const* IRIS_NONNULL b);
 /** IRIS_META v=1 module=my.namespace name=my_public_function_2 kind=function */
 void my_namespace_my_public_function_2();
 )RAW";
@@ -417,7 +417,7 @@ struct my_namespace_My_struct
 
 struct Array_slice_my_namespace_My_struct
 {
-    struct my_namespace_My_struct* data IRIS_COUNTED_BY(size);
+    struct my_namespace_My_struct* IRIS_NULLABLE data IRIS_COUNTED_BY(size);
     uint64_t size;
 };
 )RAW";
@@ -444,7 +444,7 @@ struct my_namespace_My_struct
 
 struct Array_slice_my_namespace_My_struct
 {
-    struct my_namespace_My_struct* data IRIS_COUNTED_BY(size);
+    struct my_namespace_My_struct* IRIS_NULLABLE data IRIS_COUNTED_BY(size);
     uint64_t size;
 };
 )RAW";
@@ -467,13 +467,13 @@ export struct Allocator
 /** IRIS_META v=1 module=my.namespace name=Allocator kind=struct */
 struct my_namespace_Allocator
 {
-    void*(*allocate)(uint64_t size, uint64_t alignment);
-    void(*deallocate)(void* memory);
+    void* IRIS_NONNULL(* IRIS_NULLABLE allocate)(uint64_t size, uint64_t alignment);
+    void(* IRIS_NULLABLE deallocate)(void* IRIS_NONNULL memory);
 };
 
 struct Array_slice_my_namespace_Allocator
 {
-    struct my_namespace_Allocator* data IRIS_COUNTED_BY(size);
+    struct my_namespace_Allocator* IRIS_NULLABLE data IRIS_COUNTED_BY(size);
     uint64_t size;
 };
 )RAW";
@@ -505,12 +505,12 @@ export struct My_struct_b
 /** IRIS_META v=1 module=my.namespace name=My_node kind=struct raw_pointer_members=parent */
 struct my_namespace_My_node
 {
-    struct my_namespace_My_node const* parent;
+    struct my_namespace_My_node const* IRIS_NONNULL parent;
 };
 
 struct Array_slice_my_namespace_My_node
 {
-    struct my_namespace_My_node* data IRIS_COUNTED_BY(size);
+    struct my_namespace_My_node* IRIS_NULLABLE data IRIS_COUNTED_BY(size);
     uint64_t size;
 };
 
@@ -522,7 +522,7 @@ struct my_namespace_My_struct_b
 
 struct Array_slice_my_namespace_My_struct_b
 {
-    struct my_namespace_My_struct_b* data IRIS_COUNTED_BY(size);
+    struct my_namespace_My_struct_b* IRIS_NULLABLE data IRIS_COUNTED_BY(size);
     uint64_t size;
 };
 
@@ -534,7 +534,7 @@ struct my_namespace_My_struct_a
 
 struct Array_slice_my_namespace_My_struct_a
 {
-    struct my_namespace_My_struct_a* data IRIS_COUNTED_BY(size);
+    struct my_namespace_My_struct_a* IRIS_NULLABLE data IRIS_COUNTED_BY(size);
     uint64_t size;
 };
 )RAW";
@@ -580,7 +580,7 @@ struct my_namespace_My_struct
 
 struct Array_slice_my_namespace_My_struct
 {
-    struct my_namespace_My_struct* data IRIS_COUNTED_BY(size);
+    struct my_namespace_My_struct* IRIS_NULLABLE data IRIS_COUNTED_BY(size);
     uint64_t size;
 };
 )RAW";
@@ -629,7 +629,7 @@ struct my_namespace_Vector3f32
 
 struct Array_slice_my_namespace_Vector3f32
 {
-    struct my_namespace_Vector3f32* data IRIS_COUNTED_BY(size);
+    struct my_namespace_Vector3f32* IRIS_NULLABLE data IRIS_COUNTED_BY(size);
     uint64_t size;
 };
 
@@ -641,7 +641,7 @@ struct my_namespace_Transformf32
 
 struct Array_slice_my_namespace_Transformf32
 {
-    struct my_namespace_Transformf32* data IRIS_COUNTED_BY(size);
+    struct my_namespace_Transformf32* IRIS_NULLABLE data IRIS_COUNTED_BY(size);
     uint64_t size;
 };
 )RAW";
@@ -673,7 +673,7 @@ export var bar = foo::<Float32>;
 
         std::string_view const expected = R"RAW(
 /** IRIS_META v=1 module=my_namespace name=bar kind=global */
-extern void(*my_namespace_bar)(float value);
+extern void(* IRIS_NULLABLE my_namespace_bar)(float value);
 )RAW";
 
         std::string_view const cpp_expected = R"RAW(
@@ -724,7 +724,7 @@ struct my_namespace_Transformf32
 
 struct Array_slice_my_namespace_Transformf32
 {{
-    struct my_namespace_Transformf32* data IRIS_COUNTED_BY(size);
+    struct my_namespace_Transformf32* IRIS_NULLABLE data IRIS_COUNTED_BY(size);
     uint64_t size;
 }};
 )RAW",
@@ -810,7 +810,7 @@ struct my_namespace_Buffer
 
 struct Array_slice_my_namespace_Buffer
 {{
-    struct my_namespace_Buffer* data IRIS_COUNTED_BY(size);
+    struct my_namespace_Buffer* IRIS_NULLABLE data IRIS_COUNTED_BY(size);
     uint64_t size;
 }};
 )RAW",
@@ -850,7 +850,7 @@ struct my_namespace_Vector3f32
 
 struct Array_slice_my_namespace_Vector3f32
 {
-    struct my_namespace_Vector3f32* data IRIS_COUNTED_BY(size);
+    struct my_namespace_Vector3f32* IRIS_NULLABLE data IRIS_COUNTED_BY(size);
     uint64_t size;
 };
 
@@ -882,7 +882,7 @@ struct my_namespace_Camera
 
 struct Array_slice_my_namespace_Camera
 {
-    struct my_namespace_Camera* data IRIS_COUNTED_BY(size);
+    struct my_namespace_Camera* IRIS_NULLABLE data IRIS_COUNTED_BY(size);
     uint64_t size;
 };
 
@@ -909,7 +909,7 @@ export var on_update = make_callback::<Float32>;
 
         std::string_view const expected = R"RAW(
 /** IRIS_META v=1 module=my.namespace name=on_update kind=global */
-extern void(*my_namespace_on_update)(float value);
+extern void(* IRIS_NULLABLE my_namespace_on_update)(float value);
 )RAW";
 
         test_c_exporter(input, {}, {}, expected);
@@ -938,7 +938,7 @@ struct my_namespace_Price_info
 
 struct Array_slice_my_namespace_Price_info
 {
-    struct my_namespace_Price_info* data IRIS_COUNTED_BY(size);
+    struct my_namespace_Price_info* IRIS_NULLABLE data IRIS_COUNTED_BY(size);
     uint64_t size;
 };
 )RAW";
@@ -983,7 +983,7 @@ struct my_namespace_Price_buffer
 
 struct Array_slice_my_namespace_Price_buffer
 {
-    struct my_namespace_Price_buffer* data IRIS_COUNTED_BY(size);
+    struct my_namespace_Price_buffer* IRIS_NULLABLE data IRIS_COUNTED_BY(size);
     uint64_t size;
 };
 )RAW";
@@ -1028,13 +1028,13 @@ export lambda Comparator(a: Int32, b: Int32) -> (result: Int32);
 /** IRIS_META v=1 module=my.namespace name=Comparator kind=lambda data=(a: Int32, b: Int32) -> (result: Int32) */
 struct my_namespace_Comparator
 {
-    int32_t (*function_pointer)(int32_t a, int32_t b, void* user_data);
-    void* user_data;
+    int32_t (* IRIS_NULLABLE function_pointer)(int32_t a, int32_t b, void* IRIS_NULLABLE user_data);
+    void* IRIS_NULLABLE user_data;
 };
 
 struct Array_slice_my_namespace_Comparator
 {
-    struct my_namespace_Comparator* data IRIS_COUNTED_BY(size);
+    struct my_namespace_Comparator* IRIS_NULLABLE data IRIS_COUNTED_BY(size);
     uint64_t size;
 };
 )RAW";
@@ -1053,13 +1053,13 @@ export lambda Predicate(value: Float32, name: String_view) -> (result: Bool);
 /** IRIS_META v=1 module=my.namespace name=Predicate kind=lambda data=(value: Float32, name: String_view) -> (result: Bool) */
 struct my_namespace_Predicate
 {
-    bool (*function_pointer)(float value, String_view name, void* user_data);
-    void* user_data;
+    bool (* IRIS_NULLABLE function_pointer)(float value, String_view name, void* IRIS_NULLABLE user_data);
+    void* IRIS_NULLABLE user_data;
 };
 
 struct Array_slice_my_namespace_Predicate
 {
-    struct my_namespace_Predicate* data IRIS_COUNTED_BY(size);
+    struct my_namespace_Predicate* IRIS_NULLABLE data IRIS_COUNTED_BY(size);
     uint64_t size;
 };
 )RAW";
@@ -1078,13 +1078,13 @@ export lambda Callback() -> ();
 /** IRIS_META v=1 module=my.namespace name=Callback kind=lambda data=() -> () */
 struct my_namespace_Callback
 {
-    void (*function_pointer)(void* user_data);
-    void* user_data;
+    void (* IRIS_NULLABLE function_pointer)(void* IRIS_NULLABLE user_data);
+    void* IRIS_NULLABLE user_data;
 };
 
 struct Array_slice_my_namespace_Callback
 {
-    struct my_namespace_Callback* data IRIS_COUNTED_BY(size);
+    struct my_namespace_Callback* IRIS_NULLABLE data IRIS_COUNTED_BY(size);
     uint64_t size;
 };
 )RAW";
@@ -1106,18 +1106,18 @@ export function apply(cmp: Comparator, x: Int32, y: Int32) -> (result: Int32);
 /** IRIS_META v=1 module=my.namespace name=Comparator kind=lambda data=(a: Int32, b: Int32) -> (result: Int32) */
 struct my_namespace_Comparator
 {
-    int32_t (*function_pointer)(int32_t a, int32_t b, void* user_data);
-    void* user_data;
+    int32_t (* IRIS_NULLABLE function_pointer)(int32_t a, int32_t b, void* IRIS_NULLABLE user_data);
+    void* IRIS_NULLABLE user_data;
 };
 
 struct Array_slice_my_namespace_Comparator
 {
-    struct my_namespace_Comparator* data IRIS_COUNTED_BY(size);
+    struct my_namespace_Comparator* IRIS_NULLABLE data IRIS_COUNTED_BY(size);
     uint64_t size;
 };
 
 /** IRIS_META v=1 module=my.namespace name=filter kind=function */
-void my_namespace_filter(int32_t const* values, uint64_t count, struct my_namespace_Comparator predicate);
+void my_namespace_filter(int32_t const* IRIS_NONNULL values, uint64_t count, struct my_namespace_Comparator predicate);
 /** IRIS_META v=1 module=my.namespace name=apply kind=function */
 int32_t my_namespace_apply(struct my_namespace_Comparator cmp, int32_t x, int32_t y);
 )RAW";
@@ -1138,39 +1138,39 @@ export lambda Callback() -> ();
 /** IRIS_META v=1 module=my.namespace name=Comparator kind=lambda data=(a: Int32, b: Int32) -> (result: Int32) */
 struct my_namespace_Comparator
 {
-    int32_t (*function_pointer)(int32_t a, int32_t b, void* user_data);
-    void* user_data;
+    int32_t (* IRIS_NULLABLE function_pointer)(int32_t a, int32_t b, void* IRIS_NULLABLE user_data);
+    void* IRIS_NULLABLE user_data;
 };
 
 struct Array_slice_my_namespace_Comparator
 {
-    struct my_namespace_Comparator* data IRIS_COUNTED_BY(size);
+    struct my_namespace_Comparator* IRIS_NULLABLE data IRIS_COUNTED_BY(size);
     uint64_t size;
 };
 
 /** IRIS_META v=1 module=my.namespace name=Predicate kind=lambda data=(value: Float32) -> (result: Bool) */
 struct my_namespace_Predicate
 {
-    bool (*function_pointer)(float value, void* user_data);
-    void* user_data;
+    bool (* IRIS_NULLABLE function_pointer)(float value, void* IRIS_NULLABLE user_data);
+    void* IRIS_NULLABLE user_data;
 };
 
 struct Array_slice_my_namespace_Predicate
 {
-    struct my_namespace_Predicate* data IRIS_COUNTED_BY(size);
+    struct my_namespace_Predicate* IRIS_NULLABLE data IRIS_COUNTED_BY(size);
     uint64_t size;
 };
 
 /** IRIS_META v=1 module=my.namespace name=Callback kind=lambda data=() -> () */
 struct my_namespace_Callback
 {
-    void (*function_pointer)(void* user_data);
-    void* user_data;
+    void (* IRIS_NULLABLE function_pointer)(void* IRIS_NULLABLE user_data);
+    void* IRIS_NULLABLE user_data;
 };
 
 struct Array_slice_my_namespace_Callback
 {
-    struct my_namespace_Callback* data IRIS_COUNTED_BY(size);
+    struct my_namespace_Callback* IRIS_NULLABLE data IRIS_COUNTED_BY(size);
     uint64_t size;
 };
 )RAW";
@@ -1196,13 +1196,13 @@ export struct Sorter
 /** IRIS_META v=1 module=my.namespace name=Comparator kind=lambda data=(a: Int32, b: Int32) -> (result: Int32) */
 struct my_namespace_Comparator
 {
-    int32_t (*function_pointer)(int32_t a, int32_t b, void* user_data);
-    void* user_data;
+    int32_t (* IRIS_NULLABLE function_pointer)(int32_t a, int32_t b, void* IRIS_NULLABLE user_data);
+    void* IRIS_NULLABLE user_data;
 };
 
 struct Array_slice_my_namespace_Comparator
 {
-    struct my_namespace_Comparator* data IRIS_COUNTED_BY(size);
+    struct my_namespace_Comparator* IRIS_NULLABLE data IRIS_COUNTED_BY(size);
     uint64_t size;
 };
 
@@ -1210,13 +1210,13 @@ struct Array_slice_my_namespace_Comparator
 struct my_namespace_Sorter
 {
     struct my_namespace_Comparator compare;
-    int32_t const* data;
+    int32_t const* IRIS_NONNULL data;
     uint64_t count;
 };
 
 struct Array_slice_my_namespace_Sorter
 {
-    struct my_namespace_Sorter* data IRIS_COUNTED_BY(size);
+    struct my_namespace_Sorter* IRIS_NULLABLE data IRIS_COUNTED_BY(size);
     uint64_t size;
 };
 )RAW";
@@ -1235,13 +1235,13 @@ export lambda Processor(value: *Int32, count: Uint64) -> (result: Bool);
 /** IRIS_META v=1 module=my.namespace name=Processor kind=lambda data=(value: *Int32, count: Uint64) -> (result: Bool) */
 struct my_namespace_Processor
 {
-    bool (*function_pointer)(int32_t const* value, uint64_t count, void* user_data);
-    void* user_data;
+    bool (* IRIS_NULLABLE function_pointer)(int32_t const* IRIS_NONNULL value, uint64_t count, void* IRIS_NULLABLE user_data);
+    void* IRIS_NULLABLE user_data;
 };
 
 struct Array_slice_my_namespace_Processor
 {
-    struct my_namespace_Processor* data IRIS_COUNTED_BY(size);
+    struct my_namespace_Processor* IRIS_NULLABLE data IRIS_COUNTED_BY(size);
     uint64_t size;
 };
 )RAW";

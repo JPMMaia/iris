@@ -90,13 +90,6 @@ argparse::Argument& add_header_remove_prefix_argument(argparse::ArgumentParser& 
         .append();
 }
 
-argparse::Argument& add_optional_pointers_argument(argparse::ArgumentParser& command)
-{
-    return command.add_argument("--optional-pointers")
-        .help("Import pointer members of C structs and unions as 'Optional::<*T>' instead of the default plain '*T'. Members named in a raw_pointer_members= IRIS_META field stay '*T' even when this is set.")
-        .flag();
-}
-
 argparse::Argument& add_module_search_path_argument(argparse::ArgumentParser& command)
 {
     return command.add_argument("--module-search-path")
@@ -1027,15 +1020,12 @@ static int run_subcommand(argparse::ArgumentParser& program, int const argc, cha
         std::pmr::vector<std::pmr::string> const public_prefixes = convert_to_vector(subprogram.get<std::vector<std::string>>("--header-public-prefix"));
         std::pmr::vector<std::pmr::string> const remove_prefixes = convert_to_vector(subprogram.get<std::vector<std::string>>("--header-remove-prefix"));
 
-        bool const optional_pointers = subprogram.get<bool>("--optional-pointers");
-
         iris::c::Options const options
         {
             .target_triple = target_triple,
             .include_directories = header_search_paths,
             .public_prefixes = public_prefixes,
             .remove_prefixes = remove_prefixes,
-            .wrap_pointers_as_optional = optional_pointers,
         };
 
         std::optional<iris::Module> const header_module = iris::c::import_header_and_write_to_file(module_name, input_file_path, output_file_path, options);
@@ -1324,7 +1314,6 @@ int main(int const argc, char const* const* argv)
     add_header_search_path_argument(import_c_header_command);
     add_header_public_prefix_argument(import_c_header_command);
     add_header_remove_prefix_argument(import_c_header_command);
-    add_optional_pointers_argument(import_c_header_command);
     program.add_subparser(import_c_header_command);
 
     // iris print-struct-layout <file> <struct_name> [--target=<target_triple>]

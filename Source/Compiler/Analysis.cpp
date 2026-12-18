@@ -3447,6 +3447,84 @@ namespace iris::compiler
         };
     }
 
+    // The type that two values meet as when either of them may be null: an Optional of the pointer or
+    // C_string they share. Returns nothing when neither may be null, or when they share no pointer.
+    std::optional<iris::Type_reference> find_common_nullable_pointer_type(
+        iris::Declaration_database const& declaration_database,
+        std::optional<iris::Type_reference> const& first,
+        std::optional<iris::Type_reference> const& second
+    )
+    {
+        if (!first.has_value() || !second.has_value())
+            return std::nullopt;
+
+        std::optional<iris::Type_reference> const first_type = get_underlying_type(declaration_database, first.value());
+        std::optional<iris::Type_reference> const second_type = get_underlying_type(declaration_database, second.value());
+        if (!first_type.has_value() || !second_type.has_value())
+            return std::nullopt;
+
+        bool const is_first_null = is_null_pointer_type(first_type.value());
+        bool const is_second_null = is_null_pointer_type(second_type.value());
+        bool const is_first_optional = is_optional_represented_as_pointer(first_type.value());
+        bool const is_second_optional = is_optional_represented_as_pointer(second_type.value());
+        if (!is_first_null && !is_second_null && !is_first_optional && !is_second_optional)
+            return std::nullopt;
+
+        auto const is_pointer_value = [](iris::Type_reference const& type) -> bool
+        {
+            return is_pointer(type) || is_c_string_type_reference(type);
+        };
+
+        // The pointer without its Optional, spelled as written (which may be an alias).
+        iris::Type_reference const first_value = is_first_optional ? get_optional_value_type(first_type.value()).value() : first.value();
+        iris::Type_reference const second_value = is_second_optional ? get_optional_value_type(second_type.value()).value() : second.value();
+
+        std::optional<iris::Type_reference> const first_underlying_value = get_underlying_type(declaration_database, first_value);
+        std::optional<iris::Type_reference> const second_underlying_value = get_underlying_type(declaration_database, second_value);
+        if (!first_underlying_value.has_value() || !second_underlying_value.has_value())
+            return std::nullopt;
+
+        auto const create_optional = [](iris::Type_reference const& value_type) -> iris::Type_reference
+        {
+            return create_optional_type_reference(std::pmr::vector<iris::Type_reference>{ value_type });
+        };
+
+        if (is_first_null)
+        {
+            if (!is_pointer_value(second_underlying_value.value()))
+                return std::nullopt;
+            return create_optional(second_value);
+        }
+
+        if (is_second_null)
+        {
+            if (!is_pointer_value(first_underlying_value.value()))
+                return std::nullopt;
+            return create_optional(first_value);
+        }
+
+        if (!is_pointer_value(first_underlying_value.value()) || !is_pointer_value(second_underlying_value.value()))
+            return std::nullopt;
+
+        if (first_underlying_value.value() == second_underlying_value.value())
+            return create_optional(first_value);
+
+        // A C_string and a pointer to characters meet as a read-only *C_char.
+        if (is_c_string(first_underlying_value.value()) && is_c_string(second_underlying_value.value()))
+            return create_optional(create_c_char_pointer_type_reference(false));
+
+        if (!is_pointer(first_underlying_value.value()) || !is_pointer(second_underlying_value.value()))
+            return std::nullopt;
+
+        // Two pointers to the same type, one of which may be mutable, meet as the non-mutable one.
+        iris::Type_reference common = first_underlying_value.value();
+        std::get<iris::Pointer_type>(common.data).is_mutable = false;
+        if (std::get<iris::Pointer_type>(common.data).element_type != std::get<iris::Pointer_type>(second_underlying_value->data).element_type)
+            return std::nullopt;
+
+        return create_optional(common);
+    }
+
     static std::optional<Type_info> get_constant_array_expression_type_info(
         std::string_view const module_name,
         iris::Function_declaration const* const function_declaration,
@@ -3500,6 +3578,32 @@ namespace iris::compiler
         if (!element_type.has_value())
             return std::nullopt;
 
+        // A list with a pointer that may be null is a list of Optional pointers.
+        {
+            std::optional<iris::Type_reference> common_type = element_type;
+            for (std::size_t index = 1; index < data.array_data.size(); ++index)
+            {
+                std::optional<iris::Type_reference> const element_value_type = get_expression_type(module_name, function_declaration, scope, data.array_data[index], expected_element_type, declaration_database);
+                if (element_value_type == common_type)
+                    continue;
+
+                std::optional<iris::Type_reference> nullable_type = find_common_nullable_pointer_type(declaration_database, common_type, element_value_type);
+                if (nullable_type.has_value())
+                    common_type = std::move(nullable_type);
+            }
+
+            // A list of pointers is also a list of Optional pointers when that is what is expected.
+            std::optional<iris::Type_reference> const underlying_expected_type = expected_element_type.has_value() ? get_underlying_type(declaration_database, expected_element_type.value()) : std::nullopt;
+            if (underlying_expected_type.has_value() && is_optional_represented_as_pointer(underlying_expected_type.value()))
+            {
+                std::optional<iris::Type_reference> const type_with_expected = find_common_nullable_pointer_type(declaration_database, expected_element_type, common_type);
+                if (type_with_expected.has_value() && type_with_expected.value() == underlying_expected_type.value())
+                    common_type = expected_element_type;
+            }
+
+            element_type = std::move(common_type);
+        }
+
         // A list that mixes C_strings and pointers to characters is a list of *C_char, because
         // some of its elements may not be terminated.
         if (iris::is_c_string(element_type.value()))
@@ -3542,6 +3646,23 @@ namespace iris::compiler
         };
     }
 
+    // Validation rejects '->' and '*' on an Optional::<*T>. Typing them as if the Optional were its
+    // pointer keeps that the only error, instead of one for each use of the result.
+    static std::optional<iris::Type_reference> get_dereferenced_pointer_type(
+        iris::Declaration_database const& declaration_database,
+        std::optional<iris::Type_reference> type
+    )
+    {
+        if (!type.has_value() || is_pointer(type.value()))
+            return type;
+
+        std::optional<iris::Type_reference> const underlying_type = get_underlying_type(declaration_database, type.value());
+        if (underlying_type.has_value() && is_optional_represented_as_pointer(underlying_type.value()))
+            return iris::get_optional_value_type(underlying_type.value());
+
+        return type;
+    }
+
     static std::optional<Type_info> get_dereference_and_access_expression_type_info(
         std::string_view const module_name,
         iris::Function_declaration const* const function_declaration,
@@ -3554,7 +3675,10 @@ namespace iris::compiler
     {
         Dereference_and_access_expression const& data = std::get<iris::Dereference_and_access_expression>(expression.data);
 
-        std::optional<Type_reference> const left_side_type = get_expression_type(module_name, nullptr, scope, statement, statement.expressions[data.expression.expression_index], std::nullopt, declaration_database);
+        std::optional<Type_reference> const left_side_type = get_dereferenced_pointer_type(
+            declaration_database,
+            get_expression_type(module_name, nullptr, scope, statement, statement.expressions[data.expression.expression_index], std::nullopt, declaration_database)
+        );
         if (!left_side_type.has_value() || !is_non_void_pointer(left_side_type.value()) || !is_pointer(left_side_type.value()))
             return std::nullopt;
 
@@ -4228,7 +4352,10 @@ namespace iris::compiler
             }
             case iris::Unary_operation::Indirection:
             {
-                std::optional<iris::Type_reference> const expression_type = get_expression_type(module_name, nullptr, scope, statement, statement.expressions[data.expression.expression_index], std::nullopt, declaration_database);
+                std::optional<iris::Type_reference> const expression_type = get_dereferenced_pointer_type(
+                    declaration_database,
+                    get_expression_type(module_name, nullptr, scope, statement, statement.expressions[data.expression.expression_index], std::nullopt, declaration_database)
+                );
                 if (!expression_type.has_value())
                     return std::nullopt;
 
@@ -4521,6 +4648,14 @@ namespace iris::compiler
                     bool const is_else_c_string = iris::is_c_string_type_reference(else_underlying_type.value());
                     if (is_then_c_string != is_else_c_string && iris::is_c_string(is_then_c_string ? else_underlying_type.value() : then_underlying_type.value()))
                         type = iris::create_c_char_pointer_type_reference(false);
+                }
+
+                // When one branch may be null, so may the result.
+                if (type.value() != else_type.value())
+                {
+                    std::optional<iris::Type_reference> nullable_type = find_common_nullable_pointer_type(declaration_database, type, else_type);
+                    if (nullable_type.has_value())
+                        type = std::move(nullable_type);
                 }
             }
 

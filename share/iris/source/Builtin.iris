@@ -21,6 +21,6 @@ export enum Type_kind
 
 export struct Generic_array_slice
 {
-    data: *Byte = null;
+    data: Optional::<*Byte> = null;
     length: Uint64 = 0u64;
 }
