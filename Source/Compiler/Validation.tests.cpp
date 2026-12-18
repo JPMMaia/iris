@@ -8307,7 +8307,7 @@ export function foo(length: Uint64) -> ()
 
     TEST_CASE("Validates create_soa_array_view_from_pointer() with valid usage", "[Validation][SoA]")
     {
-        std::string_view const input = R"(module Test;
+        std::string_view const input = R"(@memory_safety("unchecked") module Test;
 
 struct Particle
 {
@@ -8330,9 +8330,61 @@ function create_mutable_view(data: *mutable Void, length: Uint64) -> (result: So
         test_validate_module(input, {}, expected_diagnostics);
     }
 
-    TEST_CASE("Validates create_soa_array_view_from_pointer() argument count", "[Validation][SoA]")
+    TEST_CASE("Validates create_soa_array_view_from_pointer() is only allowed in unsafe code", "[Validation][SoA][Memory_safety]")
     {
         std::string_view const input = R"(module Test;
+
+struct Particle
+{
+    x: Float32 = 0.0f32;
+}
+
+export function run(data: *mutable Void, length: Uint64) -> ()
+{
+    var a = create_soa_array_view_from_pointer::<Particle>(data, length);
+    unsafe
+    {
+        var b = create_soa_array_view_from_pointer::<mutable Particle>(data, length);
+    }
+}
+
+function_constructor create_view(T: Type)
+{
+    return function (data: *mutable Void, length: Uint64) -> (result: Soa_array_view::<T>)
+    {
+        return create_soa_array_view_from_pointer::<T>(data, length);
+    };
+}
+
+export var create_particle_view = create_view::<Particle>;
+)";
+
+        auto const create = [](iris::Source_range const range) -> iris::compiler::Diagnostic
+        {
+            return create_error(range, "'create_soa_array_view_from_pointer' trusts its length argument. Create views in an unchecked module or an unsafe block, and pass them to checked code.");
+        };
+
+        // Function constructors are only validated once the rest of the module has no errors.
+        std::pmr::vector<iris::compiler::Diagnostic> const expected_diagnostics =
+        {
+            create(create_source_range(10, 13, 10, 73)),
+        };
+        test_validate_module(input, {}, expected_diagnostics);
+
+        std::string valid_function{input};
+        std::string const checked_line = "    var a = create_soa_array_view_from_pointer::<Particle>(data, length);\n";
+        valid_function.erase(valid_function.find(checked_line), checked_line.size());
+
+        std::pmr::vector<iris::compiler::Diagnostic> const expected_instance_diagnostics =
+        {
+            create(create_source_range(20, 16, 20, 69)),
+        };
+        test_validate_module(valid_function, {}, expected_instance_diagnostics);
+    }
+
+    TEST_CASE("Validates create_soa_array_view_from_pointer() argument count", "[Validation][SoA]")
+    {
+        std::string_view const input = R"(@memory_safety("unchecked") module Test;
 
 struct Particle
 {

@@ -4702,6 +4702,10 @@ namespace iris::compiler
                 {
                     return std::pair<std::string_view, iris::Instance_call_expression>{"reinterpret_slice", instance_call_expression};
                 }
+                else if (variable_expression.name == "create_soa_array_view_from_pointer")
+                {
+                    return std::pair<std::string_view, iris::Instance_call_expression>{"create_soa_array_view_from_pointer", instance_call_expression};
+                }
             }
         }
 
