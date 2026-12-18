@@ -64,6 +64,7 @@ namespace iris
     {
         std::pmr::unordered_map<Module_name, Declaration_map, String_hash, String_equal> map;
         std::pmr::unordered_map<Module_name, Module_dependencies const*> dependencies;
+        std::pmr::unordered_map<Module_name, Module const*, String_hash, String_equal> modules;
         // Memory safety level of the artifact that owns each module. A module without an entry is
         // 'checked'. A module's own @memory_safety attribute takes precedence.
         std::pmr::unordered_map<Module_name, Memory_safety_level, String_hash, String_equal> default_memory_safety_levels;
@@ -117,6 +118,12 @@ namespace iris
         Declaration_database& database,
         Type_instance const& type_instance,
         Struct_declaration const& struct_declaration
+    );
+
+    // Null when the module was not added as a whole.
+    export Module const* find_module(
+        Declaration_database const& database,
+        std::string_view const module_name
     );
 
     export Module_dependencies const& get_module_dependencies(

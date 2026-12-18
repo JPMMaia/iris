@@ -144,6 +144,11 @@ namespace iris::compiler
         Diagnostic const& diagnostic
     );
 
+    // Expects sorted diagnostics.
+    export void remove_duplicate_diagnostics(
+        std::pmr::vector<Diagnostic>& diagnostics
+    );
+
     export void sort_diagnostics(
         std::pmr::vector<Diagnostic>& diagnostics
     );

@@ -59,6 +59,9 @@ namespace iris::compiler
         std::pmr::vector<Scope_pipeline> pipelines;
         // True inside an 'unsafe' block, including nested blocks and lambdas written there.
         bool is_unsafe = false;
+        // True in the body of an instantiated function constructor. A 'compile_time' branch there may
+        // only be valid for other type arguments, and validation cannot tell which one is taken.
+        bool is_function_constructor_instance = false;
     };
 
     export void add_pipeline_to_scope(
@@ -577,6 +580,15 @@ namespace iris::compiler
         std::string_view const name
     );
 
+    // Adds the variable that a `compile_time var` statement declares. Does nothing for other statements.
+    export void add_compile_time_variable_to_scope(
+        std::string_view const module_name,
+        iris::Function_declaration const* const function_declaration,
+        Scope& scope,
+        iris::Statement const& statement,
+        iris::Declaration_database const& declaration_database
+    );
+
     export template <typename Function>
     void visit_statements_using_scope(
         std::string_view const module_name,
@@ -752,6 +764,10 @@ namespace iris::compiler
                             create_variable(data.name, std::move(type_reference.value()), data.is_mutable, false, expression.source_range)
                         );
                     }
+                }
+                else if (std::holds_alternative<iris::Compile_time_expression>(expression.data))
+                {
+                    add_compile_time_variable_to_scope(module_name, function_declaration, scope, statement, declaration_database);
                 }
                 else if (std::holds_alternative<iris::While_loop_expression>(expression.data))
                 {

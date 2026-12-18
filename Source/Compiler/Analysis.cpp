@@ -165,11 +165,27 @@ namespace iris::compiler
 
         if (options.validate)
         {
-            std::pmr::vector<iris::compiler::Diagnostic> const diagnostics = validate_module(
+            std::pmr::vector<iris::compiler::Diagnostic> diagnostics = validate_module(
                 core_module,
                 declaration_database,
                 temporaries_allocator
             );
+
+            bool const contains_errors = std::any_of(
+                diagnostics.begin(),
+                diagnostics.end(),
+                [](iris::compiler::Diagnostic const& diagnostic) -> bool { return diagnostic.severity == iris::compiler::Diagnostic_severity::Error; }
+            );
+            if (!contains_errors)
+            {
+                std::pmr::vector<iris::compiler::Diagnostic> const instance_diagnostics = validate_instantiated_functions(
+                    core_module,
+                    declaration_database,
+                    temporaries_allocator
+                );
+                diagnostics.insert(diagnostics.end(), instance_diagnostics.begin(), instance_diagnostics.end());
+            }
+
             if (!diagnostics.empty())
             {
                 result.diagnostics.insert(result.diagnostics.end(), diagnostics.begin(), diagnostics.end());
@@ -1069,6 +1085,28 @@ namespace iris::compiler
                     scope.variables.push_back(create_variable(data.name, type_reference.value(), data.is_mutable, false, expression.source_range));
             }
         }
+    }
+
+    void add_compile_time_variable_to_scope(
+        std::string_view const module_name,
+        iris::Function_declaration const* const function_declaration,
+        Scope& scope,
+        iris::Statement const& statement,
+        iris::Declaration_database const& declaration_database
+    )
+    {
+        if (statement.expressions.empty() || !std::holds_alternative<iris::Compile_time_expression>(statement.expressions[0].data))
+            return;
+
+        iris::Compile_time_expression const& compile_time_expression = std::get<iris::Compile_time_expression>(statement.expressions[0].data);
+        iris::Expression const& expression = statement.expressions[compile_time_expression.expression.expression_index];
+        if (!std::holds_alternative<iris::Variable_declaration_expression>(expression.data))
+            return;
+
+        iris::Variable_declaration_expression const& data = std::get<iris::Variable_declaration_expression>(expression.data);
+        std::optional<iris::Type_reference> const type_reference = get_expression_type(module_name, function_declaration, scope, statement, statement.expressions[data.right_hand_side.expression_index], std::nullopt, declaration_database);
+        if (type_reference.has_value())
+            scope.variables.push_back(create_variable(data.name, type_reference.value(), data.is_mutable, true, expression.source_range));
     }
 
     std::optional<iris::Type_reference> get_pipeline_output_type(
@@ -2814,7 +2852,7 @@ namespace iris::compiler
             {
                 return Type_info
                 {
-                    .type = create_pointer_type_type_reference({}, type_info->is_mutable),
+                    .type = create_pointer_type_type_reference({}, type_info->is_mutable || std::get<iris::Soa_array_view_type>(type_reference.value().data).is_mutable),
                     .is_mutable = false,
                 };
             }
@@ -3001,10 +3039,21 @@ namespace iris::compiler
                 if (!element_type.has_value())
                     return std::nullopt;
 
-                std::optional<Declaration> const declaration = find_underlying_declaration(
-                    declaration_database,
-                    element_type.value()
-                );
+                // A type instance has no declaration in the database: it is created on demand.
+                std::optional<iris::Type_reference> const underlying_element_type = get_underlying_type(declaration_database, element_type.value());
+                std::optional<Declaration_instance_storage> instance_storage;
+                std::optional<Declaration> declaration;
+                if (underlying_element_type.has_value() && std::holds_alternative<iris::Type_instance>(underlying_element_type->data))
+                {
+                    iris::Type_instance const& type_instance = std::get<iris::Type_instance>(underlying_element_type->data);
+                    instance_storage = instantiate_type_instance(declaration_database, type_instance);
+                    if (std::holds_alternative<iris::Struct_declaration>(instance_storage->data))
+                        declaration = Declaration{ .data = &std::get<iris::Struct_declaration>(instance_storage->data), .module_name = type_instance.type_constructor.module_reference.name };
+                }
+                else
+                {
+                    declaration = find_underlying_declaration(declaration_database, element_type.value());
+                }
                 if (!declaration.has_value())
                     return std::nullopt;
 

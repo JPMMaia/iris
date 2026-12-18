@@ -1757,6 +1757,9 @@ namespace iris::compiler
 
         sort_diagnostics(all_diagnostics);
 
+        // Modules that instantiate the same function constructor report the same errors in its body.
+        remove_duplicate_diagnostics(all_diagnostics);
+
         print_diagnostics_and_exit_if_needed(all_diagnostics, temporaries_allocator);
     }
 

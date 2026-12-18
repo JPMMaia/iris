@@ -872,6 +872,166 @@ namespace iris::compiler
         return {};
     }
 
+    struct Function_instance_request
+    {
+        Instance_call_key key;
+        std::size_t depth;
+    };
+
+    static void add_function_instance_requests(
+        std::pmr::vector<Function_instance_request>& requests,
+        std::string_view const module_name,
+        Scope const& scope,
+        iris::Statement const& statement,
+        std::size_t const depth,
+        Declaration_database const& declaration_database,
+        std::pmr::polymorphic_allocator<> const& temporaries_allocator
+    )
+    {
+        for (iris::Expression const& expression : statement.expressions)
+        {
+            if (std::holds_alternative<iris::Instance_call_expression>(expression.data))
+            {
+                iris::Instance_call_expression const& instance_call_expression = std::get<iris::Instance_call_expression>(expression.data);
+                iris::Expression const& callee = statement.expressions[instance_call_expression.left_hand_side.expression_index];
+
+                // Null for the builtin functions that take type arguments.
+                if (get_function_constructor(declaration_database, module_name, callee, statement) == nullptr)
+                    continue;
+
+                requests.push_back({ .key = create_instance_call_key(declaration_database, module_name, instance_call_expression, statement), .depth = depth });
+            }
+            else if (std::holds_alternative<iris::Call_expression>(expression.data))
+            {
+                std::optional<Deduced_instance_call> const deduced_instance_call = deduce_instance_call_arguments(
+                    declaration_database,
+                    module_name,
+                    scope,
+                    statement,
+                    std::get<iris::Call_expression>(expression.data),
+                    temporaries_allocator
+                );
+                if (!deduced_instance_call.has_value())
+                    continue;
+
+                Instance_call_key key
+                {
+                    .module_name = deduced_instance_call->custom_type_reference.module_reference.name,
+                    .function_constructor_name = deduced_instance_call->custom_type_reference.name,
+                    .arguments = deduced_instance_call->arguments
+                };
+                requests.push_back({ .key = std::move(key), .depth = depth });
+            }
+        }
+    }
+
+    static void add_function_instance_requests(
+        std::pmr::vector<Function_instance_request>& requests,
+        iris::Module const& core_module,
+        iris::Function_declaration const& declaration,
+        iris::Function_definition const& definition,
+        std::size_t const depth,
+        Declaration_database const& declaration_database,
+        std::pmr::polymorphic_allocator<> const& temporaries_allocator
+    )
+    {
+        Scope scope
+        {
+            .variables{temporaries_allocator}
+        };
+        add_parameters_to_scope(
+            scope,
+            declaration.input_parameter_names,
+            declaration.type.input_parameter_types,
+            declaration.input_parameter_source_positions
+        );
+        add_module_pipelines_to_scope(scope, core_module);
+
+        visit_statements_using_scope_including_lambda_bodies(
+            core_module.name,
+            &declaration,
+            scope,
+            definition.statements,
+            declaration_database,
+            [&](iris::Statement const& statement, Scope const& statement_scope) -> void
+            {
+                add_function_instance_requests(requests, core_module.name, statement_scope, statement, depth, declaration_database, temporaries_allocator);
+            }
+        );
+    }
+
+    std::pmr::vector<iris::compiler::Diagnostic> validate_instantiated_functions(
+        iris::Module const& core_module,
+        Declaration_database const& declaration_database,
+        std::pmr::polymorphic_allocator<> const& temporaries_allocator
+    )
+    {
+        // An instance that instantiates itself with a larger type every time never finishes.
+        constexpr std::size_t maximum_depth = 64;
+
+        std::pmr::vector<iris::compiler::Diagnostic> diagnostics{temporaries_allocator};
+        std::pmr::vector<Function_instance_request> requests{temporaries_allocator};
+
+        for (Module_declarations const* const declarations : { &core_module.export_declarations, &core_module.internal_declarations })
+        {
+            for (iris::Global_variable_declaration const& declaration : declarations->global_variable_declarations)
+                add_function_instance_requests(requests, core_module.name, Scope{}, declaration.initial_value, 0, declaration_database, temporaries_allocator);
+
+            for (iris::Function_declaration const& declaration : declarations->function_declarations)
+            {
+                std::optional<Function_definition const*> const definition = find_function_definition(core_module, declaration.name);
+                if (definition.has_value())
+                    add_function_instance_requests(requests, core_module, declaration, *definition.value(), 0, declaration_database, temporaries_allocator);
+            }
+        }
+
+        std::unordered_set<std::string> visited;
+
+        while (!requests.empty())
+        {
+            Function_instance_request const request = std::move(requests.back());
+            requests.pop_back();
+
+            if (!visited.insert(mangle_instance_call_name(request.key)).second)
+                continue;
+
+            iris::Module const* const constructor_module = find_module(declaration_database, request.key.module_name);
+            Function_constructor const* const function_constructor = get_function_constructor(declaration_database, request.key.module_name, request.key.function_constructor_name);
+            if (constructor_module == nullptr || function_constructor == nullptr || function_constructor->parameters.size() != request.key.arguments.size())
+                continue;
+
+            if (request.depth > maximum_depth)
+            {
+                diagnostics.push_back(
+                    create_error_diagnostic(
+                        constructor_module->source_file_path,
+                        function_constructor->source_location.has_value() ? std::optional<iris::Source_range>{ function_constructor->source_location->range } : std::nullopt,
+                        std::format("Function constructor '{}' instantiates itself without end.", function_constructor->name)
+                    )
+                );
+                break;
+            }
+
+            Function_expression const instance = create_instance_call_expression_value(*function_constructor, request.key.arguments, request.key);
+
+            std::pmr::vector<iris::compiler::Diagnostic> const instance_diagnostics = validate_function(
+                *constructor_module,
+                instance.declaration,
+                &instance.definition,
+                declaration_database,
+                temporaries_allocator,
+                true
+            );
+            diagnostics.insert(diagnostics.end(), instance_diagnostics.begin(), instance_diagnostics.end());
+
+            add_function_instance_requests(requests, *constructor_module, instance.declaration, instance.definition, request.depth + 1, declaration_database, temporaries_allocator);
+        }
+
+        sort_diagnostics(diagnostics);
+        remove_duplicate_diagnostics(diagnostics);
+        return diagnostics;
+    }
+
     static bool is_builtin_import(
         std::string_view const module_name
     )
@@ -2017,7 +2177,8 @@ namespace iris::compiler
         iris::Function_declaration const& declaration,
         iris::Function_definition const* const definition,
         Declaration_database const& declaration_database,
-        std::pmr::polymorphic_allocator<> const& temporaries_allocator
+        std::pmr::polymorphic_allocator<> const& temporaries_allocator,
+        bool const is_function_constructor_instance
     )
     {
         std::pmr::vector<iris::compiler::Diagnostic> diagnostics{temporaries_allocator};
@@ -2073,7 +2234,8 @@ namespace iris::compiler
         {
             Scope scope
             {
-                .variables{temporaries_allocator}
+                .variables{temporaries_allocator},
+                .is_function_constructor_instance = is_function_constructor_instance
             };
 
             add_parameters_to_scope(
@@ -2256,6 +2418,10 @@ namespace iris::compiler
                 else if (std::holds_alternative<iris::Pipeline_expression>(expression.data))
                 {
                     add_pipeline_to_scope(new_scope, std::get<iris::Pipeline_expression>(expression.data));
+                }
+                else if (std::holds_alternative<iris::Compile_time_expression>(expression.data))
+                {
+                    add_compile_time_variable_to_scope(core_module.name, function_declaration, new_scope, statement, declaration_database);
                 }
             }
         }
@@ -2809,6 +2975,29 @@ namespace iris::compiler
                     expression.member_name,
                     iris::format_type_reference(parameters.core_module.dependencies, optional_type, parameters.temporaries_allocator, parameters.temporaries_allocator),
                     expression.member_name
+                )
+            )
+        };
+    }
+
+    static std::pmr::vector<iris::compiler::Diagnostic> validate_access_array_expression(
+        Validate_expression_parameters const& parameters,
+        iris::Access_array_expression const& expression,
+        std::optional<iris::Source_range> const& source_range
+    )
+    {
+        std::optional<iris::Type_reference> const optional_type = get_optional_pointer_type(parameters, expression.expression);
+        if (!optional_type.has_value())
+            return {};
+
+        return
+        {
+            create_error_diagnostic(
+                parameters.core_module.source_file_path,
+                source_range,
+                std::format(
+                    "Cannot index '{}', which may be null. Test '.has_value' and use '.value[...]'.",
+                    iris::format_type_reference(parameters.core_module.dependencies, optional_type, parameters.temporaries_allocator, parameters.temporaries_allocator)
                 )
             )
         };
@@ -3499,6 +3688,11 @@ namespace iris::compiler
         {
             iris::Break_expression const& value = std::get<iris::Break_expression>(expression.data);
             return validate_break_expression(parameters, value, expression.source_range);
+        }
+        else if (std::holds_alternative<iris::Access_array_expression>(expression.data))
+        {
+            iris::Access_array_expression const& value = std::get<iris::Access_array_expression>(expression.data);
+            return validate_access_array_expression(parameters, value, expression.source_range);
         }
         else if (std::holds_alternative<iris::Call_expression>(expression.data))
         {
@@ -5298,6 +5492,28 @@ namespace iris::compiler
                             "check() can only be called from a function marked with @test."
                         )
                     };
+                }
+            }
+            else if (builtin_type_reference.value == "offset_pointer")
+            {
+                if (!expression.arguments.empty())
+                {
+                    std::optional<iris::Type_reference> const& pointer_type = get_expression_type_from_type_info(parameters.expression_types, expression.arguments[0]);
+                    std::optional<iris::Type_reference> const underlying_pointer_type = pointer_type.has_value() ? get_underlying_type(parameters.declaration_database, pointer_type.value()) : std::nullopt;
+                    if (underlying_pointer_type.has_value() && is_optional_represented_as_pointer(underlying_pointer_type.value()))
+                    {
+                        return
+                        {
+                            create_error_diagnostic(
+                                parameters.core_module.source_file_path,
+                                parameters.statement.expressions[expression.arguments[0].expression_index].source_range,
+                                std::format(
+                                    "Cannot offset '{}', which may be null. Test '.has_value' and use '.value'.",
+                                    iris::format_type_reference(parameters.core_module.dependencies, underlying_pointer_type, parameters.temporaries_allocator, parameters.temporaries_allocator)
+                                )
+                            )
+                        };
+                    }
                 }
             }
             else if (builtin_type_reference.value == "create_array_slice_from_pointer")
@@ -7343,6 +7559,22 @@ namespace iris::compiler
         return {};
     }
 
+    // True for `compile_time if` and `compile_time for`.
+    static bool is_marked_as_compile_time(
+        Validate_expression_parameters const& parameters
+    )
+    {
+        return std::any_of(
+            parameters.statement.expressions.begin(),
+            parameters.statement.expressions.end(),
+            [&](iris::Expression const& expression) -> bool
+            {
+                return std::holds_alternative<iris::Compile_time_expression>(expression.data) &&
+                    std::get<iris::Compile_time_expression>(expression.data).expression.expression_index == parameters.expression_index;
+            }
+        );
+    }
+
     std::pmr::vector<iris::compiler::Diagnostic> validate_for_loop_expression(
         Validate_expression_parameters const& parameters,
         iris::For_loop_expression const& expression,
@@ -7446,6 +7678,7 @@ namespace iris::compiler
             }
         }
 
+        if (!parameters.scope.is_function_constructor_instance || !is_marked_as_compile_time(parameters))
         {
             std::pmr::vector<iris::compiler::Diagnostic> const statements_diagnostics = validate_statements(
                 parameters.core_module,
@@ -7470,19 +7703,7 @@ namespace iris::compiler
     {
         std::pmr::vector<iris::compiler::Diagnostic> diagnostics{parameters.temporaries_allocator};
 
-        bool const is_compile_time_if = [&]()
-        {
-            for (iris::Expression const& expr : parameters.statement.expressions)
-            {
-                if (std::holds_alternative<iris::Compile_time_expression>(expr.data))
-                {
-                    iris::Compile_time_expression const& cte = std::get<iris::Compile_time_expression>(expr.data);
-                    if (cte.expression.expression_index == parameters.expression_index)
-                        return true;
-                }
-            }
-            return false;
-        }();
+        bool const is_compile_time_if = is_marked_as_compile_time(parameters);
 
         for (Condition_statement_pair const& pair : expression.series)
         {
@@ -7559,17 +7780,21 @@ namespace iris::compiler
                     }
                 }
 
-                std::pmr::vector<iris::compiler::Diagnostic> const then_diagnostics = validate_statements(
-                    parameters.core_module,
-                    parameters.function_declaration,
-                    parameters.scope,
-                    pair.then_statements,
-                    parameters.declaration_database,
-                    parameters.temporaries_allocator
-                );
-                if (!then_diagnostics.empty())
-                    diagnostics.insert(diagnostics.end(), then_diagnostics.begin(), then_diagnostics.end());
             }
+
+            if (is_compile_time_if && parameters.scope.is_function_constructor_instance)
+                continue;
+
+            std::pmr::vector<iris::compiler::Diagnostic> const then_diagnostics = validate_statements(
+                parameters.core_module,
+                parameters.function_declaration,
+                parameters.scope,
+                pair.then_statements,
+                parameters.declaration_database,
+                parameters.temporaries_allocator
+            );
+            if (!then_diagnostics.empty())
+                diagnostics.insert(diagnostics.end(), then_diagnostics.begin(), then_diagnostics.end());
         }
 
         return diagnostics;
@@ -9557,6 +9782,23 @@ namespace iris::compiler
         else if (std::holds_alternative<iris::Null_pointer_expression>(expression.data))
         {
             return true;
+        }
+        else if (std::holds_alternative<iris::Reflection_expression>(expression.data))
+        {
+            return true;
+        }
+        else if (std::holds_alternative<iris::Parenthesis_expression>(expression.data))
+        {
+            iris::Parenthesis_expression const& parenthesis_expression = std::get<iris::Parenthesis_expression>(expression.data);
+
+            return is_computable_at_compile_time(
+                core_module,
+                scope,
+                statement,
+                parenthesis_expression.expression,
+                expression_types,
+                declaration_database
+            );
         }
         else if (std::holds_alternative<iris::Instantiate_expression>(expression.data))
         {

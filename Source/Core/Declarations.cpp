@@ -177,6 +177,7 @@ namespace iris
     )
     {
         set_dependencies(database, core_module.name, core_module.dependencies);
+        database.modules.insert_or_assign(core_module.name, &core_module);
 
         add_declarations(
             database,
@@ -213,6 +214,15 @@ namespace iris
     {
         Declaration_map& map = database.map[module_name.data()];
         map.insert(std::make_pair(declaration.name, Declaration{ .data = &declaration, .module_name = std::pmr::string{ module_name }, .is_export = is_export}));
+    }
+
+    Module const* find_module(
+        Declaration_database const& database,
+        std::string_view const module_name
+    )
+    {
+        auto const location = database.modules.find(module_name);
+        return location != database.modules.end() ? location->second : nullptr;
     }
 
     Module_dependencies const& get_module_dependencies(

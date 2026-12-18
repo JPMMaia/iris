@@ -269,6 +269,13 @@ namespace iris::compiler
         return output_stream;
     }
 
+    void remove_duplicate_diagnostics(
+        std::pmr::vector<Diagnostic>& diagnostics
+    )
+    {
+        diagnostics.erase(std::unique(diagnostics.begin(), diagnostics.end()), diagnostics.end());
+    }
+
     void sort_diagnostics(
         std::pmr::vector<Diagnostic>& diagnostics
     )

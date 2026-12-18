@@ -7583,6 +7583,389 @@ export function run_checked(pointer: Optional::<*Int32>) -> (result: Int32)
         test_validate_module(input, {}, expected_diagnostics);
     }
 
+    static iris::compiler::Diagnostic create_error(iris::Source_range const range, std::string_view const message, std::optional<Diagnostic_code> const code = std::nullopt)
+    {
+        return iris::compiler::Diagnostic
+        {
+            .range = range,
+            .source = Diagnostic_source::Compiler,
+            .severity = Diagnostic_severity::Error,
+            .code = code,
+            .message = std::pmr::string{message},
+            .related_information = {},
+        };
+    }
+
+    TEST_CASE("Validates the body of a final else", "[Validation][If_expression]")
+    {
+        std::string_view const input = R"(module Test;
+
+export function f(pick: Bool) -> ()
+{
+    if pick
+    {
+    }
+    else
+    {
+        var b: Int32 = true;
+        unknown_function(3i32);
+    }
+}
+
+export function nested(pick: Bool, pointer: *Int32) -> ()
+{
+    if pick
+    {
+    }
+    else if !pick
+    {
+    }
+    else
+    {
+        if pick
+        {
+        }
+        else
+        {
+            var a = offset_pointer(pointer, 1i64);
+            unsafe
+            {
+                var b = offset_pointer(pointer, 1i64);
+            }
+        }
+    }
+}
+)";
+
+        std::pmr::vector<iris::compiler::Diagnostic> const expected_diagnostics =
+        {
+            create_error(create_source_range(10, 24, 10, 28), "Expression type 'Bool' does not match expected type 'Int32'.", Diagnostic_code::Type_mismatch),
+            create_error(create_source_range(11, 9, 11, 25), "Variable 'unknown_function' does not exist."),
+            create_error(create_source_range(30, 21, 30, 50), "'offset_pointer' is not bounds-checked. Use an Array_slice and its view() instead, or do it in an unsafe block."),
+        };
+
+        test_validate_module(input, {}, expected_diagnostics);
+    }
+
+    TEST_CASE("Validates indexing an Optional pointer", "[Validation][Optional][Null_safety]")
+    {
+        std::string_view const input = R"(module Test;
+
+using Optional_int = Optional::<*mutable Int32>;
+
+export function run(values: Optional::<*Int32>, alias: Optional_int) -> (result: Int32)
+{
+    var a = values[1u64];
+    unsafe
+    {
+        var rest = reinterpret_as::<*Int32>(&values[1u64]);
+        alias[0u64] = 1;
+    }
+    return values[1u64];
+}
+
+export function run_checked(values: Optional::<*Int32>) -> (result: Int32)
+{
+    if values.has_value
+    {
+        unsafe
+        {
+            return values.value[1u64];
+        }
+    }
+    return 0;
+}
+)";
+
+        std::pmr::vector<iris::compiler::Diagnostic> const expected_diagnostics =
+        {
+            create_error(create_source_range(7, 13, 7, 25), "Cannot index 'Optional::<*Int32>', which may be null. Test '.has_value' and use '.value[...]'."),
+            create_error(create_source_range(10, 46, 10, 58), "Cannot index 'Optional::<*Int32>', which may be null. Test '.has_value' and use '.value[...]'."),
+            create_error(create_source_range(11, 9, 11, 20), "Cannot index 'Optional::<*mutable Int32>', which may be null. Test '.has_value' and use '.value[...]'."),
+            create_error(create_source_range(13, 12, 13, 24), "Cannot index 'Optional::<*Int32>', which may be null. Test '.has_value' and use '.value[...]'."),
+        };
+
+        test_validate_module(input, {}, expected_diagnostics);
+    }
+
+    TEST_CASE("Validates the body of an instantiated function constructor", "[Validation][Function_constructor]")
+    {
+        std::string_view const input = R"(module Test;
+
+struct Buffer
+{
+    host_address: Optional::<*mutable Void> = null;
+}
+
+function_constructor mapped_view(T: Type)
+{
+    return function (buffer: *Buffer, value: T) -> ()
+    {
+        unsafe
+        {
+            var address = offset_pointer(buffer->host_address, 4i64);
+        }
+    };
+}
+
+function_constructor never_used(T: Type)
+{
+    return function (value: T) -> ()
+    {
+        var a: Int32 = true;
+    };
+}
+
+export function run(buffer: *Buffer) -> ()
+{
+    mapped_view::<Int32>(buffer, 1);
+    mapped_view(buffer, 2);
+    mapped_view(buffer, 2.0f32);
+}
+)";
+
+        std::pmr::vector<iris::compiler::Diagnostic> const expected_diagnostics =
+        {
+            create_error(create_source_range(14, 42, 14, 62), "Cannot offset 'Optional::<*mutable Void>', which may be null. Test '.has_value' and use '.value'."),
+        };
+
+        test_validate_module(input, {}, expected_diagnostics);
+    }
+
+    TEST_CASE("Validates nested and recursive instantiated function constructors", "[Validation][Function_constructor]")
+    {
+        std::string_view const input = R"(module Test;
+
+function_constructor inner(T: Type)
+{
+    return function (value: T) -> (result: T)
+    {
+        var a: Int32 = value;
+        return value;
+    };
+}
+
+function_constructor outer(T: Type)
+{
+    return function (value: T) -> (result: T)
+    {
+        if false
+        {
+            return outer::<T>(value);
+        }
+        return inner::<T>(value);
+    };
+}
+
+export function run() -> ()
+{
+    var a = outer::<Int32>(1);
+    var b = outer::<Float32>(1.0f32);
+}
+)";
+
+        std::pmr::vector<iris::compiler::Diagnostic> const expected_diagnostics =
+        {
+            create_error(create_source_range(7, 24, 7, 29), "Expression type 'Float32' does not match expected type 'Int32'.", Diagnostic_code::Type_mismatch),
+        };
+
+        test_validate_module(input, {}, expected_diagnostics);
+    }
+
+    TEST_CASE("Validates an endless instantiation of a function constructor", "[Validation][Function_constructor]")
+    {
+        std::string_view const input = R"(module Test;
+
+function_constructor grow(T: Type)
+{
+    return function (value: *T) -> ()
+    {
+        grow::<*T>(&value);
+    };
+}
+
+export function run(value: *Int32) -> ()
+{
+    grow::<Int32>(value);
+}
+)";
+
+        std::pmr::vector<iris::compiler::Diagnostic> const expected_diagnostics =
+        {
+            create_error(create_source_range(3, 22, 9, 2), "Function constructor 'grow' instantiates itself without end."),
+        };
+
+        test_validate_module(input, {}, expected_diagnostics);
+    }
+
+    TEST_CASE("Validates an instantiated function constructor of another module", "[Validation][Function_constructor]")
+    {
+        std::string_view const dependency_0 = R"(module provider;
+
+function helper(value: Int32) -> ()
+{
+}
+
+export function_constructor use(T: Type)
+{
+    return function (value: *T) -> ()
+    {
+        helper(1);
+        var a: Int32 = value;
+    };
+}
+)";
+
+        std::pmr::vector<std::string_view> const dependencies = { dependency_0 };
+
+        std::string_view const input = R"(module Test;
+
+import provider as provider;
+
+struct Local
+{
+    value: Int32 = 0;
+}
+
+export function run(value: *Local) -> ()
+{
+    provider.use::<Local>(value);
+    provider.use(value);
+}
+)";
+
+        std::pmr::vector<iris::compiler::Diagnostic> const expected_diagnostics =
+        {
+            create_error(create_source_range(12, 24, 12, 29), "Expression type '*Local' does not match expected type 'Int32'.", Diagnostic_code::Type_mismatch),
+        };
+
+        test_validate_module(input, dependencies, expected_diagnostics);
+    }
+
+    TEST_CASE("Allows a compile_time var in the condition of a compile_time if", "[Validation][If_expression]")
+    {
+        std::string_view const input = R"(module Test;
+
+export function run() -> ()
+{
+    compile_time var kind = true;
+
+    compile_time if kind
+    {
+        return;
+    }
+}
+)";
+
+        test_validate_module(input, {}, {});
+    }
+
+    TEST_CASE("Allows parentheses and reflection in the condition of a compile_time if", "[Validation][If_expression]")
+    {
+        std::string_view const input = R"(module Test;
+
+export function run() -> ()
+{
+    compile_time var kind = true;
+
+    compile_time if (kind == true) || (@size_of::<Int32>() == 4u64)
+    {
+        return;
+    }
+}
+)";
+
+        test_validate_module(input, {}, {});
+    }
+
+    TEST_CASE("Validates a Soa_array_view of a type instance in an instantiated function constructor", "[Validation][Function_constructor][SoA]")
+    {
+        std::string_view const input = R"(module Test;
+
+type_constructor Node(T: Type)
+{
+    return struct
+    {
+        key: T = {};
+        count: Int32 = 0;
+    };
+}
+
+type_constructor Map(T: Type)
+{
+    return struct
+    {
+        slots: Soa_array_view::<mutable Node::<T>> = {};
+    };
+}
+
+function take_data(data: *mutable Void) -> ()
+{
+}
+
+function_constructor insert(T: Type)
+{
+    return function (map: *mutable Map::<T>, key: T) -> (result: Int32)
+    {
+        var slots = map->slots;
+        slots->key[0u64] = key;
+        map->slots->count[0u64] = 1;
+        take_data(map->slots.data);
+        take_data(slots.data);
+        var count = map->slots->count[0u64];
+        return count;
+    };
+}
+
+export var insert_int64 = insert::<Int64>;
+)";
+
+        test_validate_module(input, {}, {});
+    }
+
+    TEST_CASE("Skips compile_time branches of an instantiated function constructor", "[Validation][Function_constructor]")
+    {
+        std::string_view const input = R"(module Test;
+
+function_constructor describe(T: Type)
+{
+    return function (value: T) -> ()
+    {
+        compile_time var kind = @get_type_kind::<T>();
+
+        compile_time if kind == Type_kind.Bool
+        {
+            var a: Bool = value;
+        }
+        else if kind == Type_kind.Struct
+        {
+            compile_time for member_index in 0u64 to @member_count::<T>()
+            {
+                describe(@get_member::<T>(value, member_index));
+            }
+        }
+        else
+        {
+            var b: Int32 = value;
+        }
+    };
+}
+
+export function run() -> ()
+{
+    describe(1);
+    describe(true);
+    describe(1.0f32);
+}
+)";
+
+        std::pmr::vector<iris::compiler::Diagnostic> const expected_diagnostics =
+        {
+        };
+
+        test_validate_module(input, {}, expected_diagnostics);
+    }
+
     TEST_CASE("Validates Optional member access", "[Validation][Optional]")
     {
         std::string_view const input = R"(module Optional_members;

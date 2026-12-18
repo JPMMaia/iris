@@ -34,6 +34,15 @@ namespace iris::compiler
         std::pmr::polymorphic_allocator<> const& temporaries_allocator
     );
 
+    // Validates the body of every function constructor that the module instantiates, directly or through
+    // another instance. The diagnostics are in the file that declares the function constructor.
+    // Expects a module without errors.
+    export std::pmr::vector<iris::compiler::Diagnostic> validate_instantiated_functions(
+        iris::Module const& core_module,
+        Declaration_database const& declaration_database,
+        std::pmr::polymorphic_allocator<> const& temporaries_allocator
+    );
+
     std::pmr::vector<iris::compiler::Diagnostic> validate_imports(
         iris::Module const& core_module,
         Declaration_database const& declaration_database,
@@ -120,7 +129,8 @@ namespace iris::compiler
         iris::Function_declaration const& declaration,
         iris::Function_definition const* const definition,
         Declaration_database const& declaration_database,
-        std::pmr::polymorphic_allocator<> const& temporaries_allocator
+        std::pmr::polymorphic_allocator<> const& temporaries_allocator,
+        bool const is_function_constructor_instance = false
     );
 
     std::pmr::vector<iris::compiler::Diagnostic> validate_function_contracts(
