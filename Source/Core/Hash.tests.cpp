@@ -468,3 +468,58 @@ TEST_CASE("The same type still hashes the same after the kind tag", "[Core][Hash
     CHECK(hash_of_type(iris::create_integer_type_type_reference(8, false))
         != hash_of_type(iris::create_integer_type_type_reference(8, true)));
 }
+
+namespace
+{
+    static iris::Type_reference instance_of(std::string_view const name, iris::Type_reference argument)
+    {
+        iris::Statement statement;
+        statement.expressions.push_back(iris::Expression{ .data = iris::Type_expression{ .type = std::move(argument) } });
+
+        iris::Type_instance type_instance;
+        type_instance.type_constructor = std::get<iris::Custom_type_reference>(create_custom_type("my_module", name).data);
+        type_instance.arguments.push_back(std::move(statement));
+        return iris::Type_reference{ .data = std::move(type_instance) };
+    }
+}
+
+TEST_CASE("Hashes type instances by constructor and arguments", "[Core][Hash]")
+{
+    iris::Type_reference const int32 = iris::create_integer_type_type_reference(32, true);
+    iris::Type_reference const uint32 = iris::create_integer_type_type_reference(32, false);
+
+    CHECK(hash_of_type(instance_of("Node", int32)) == hash_of_type(instance_of("Node", int32)));
+    CHECK(hash_of_type(instance_of("Node", int32)) != hash_of_type(instance_of("Node", uint32)));
+    CHECK(hash_of_type(instance_of("Node", int32)) != hash_of_type(instance_of("List", int32)));
+    CHECK(hash_of_type(instance_of("Node", instance_of("Node", int32))) != hash_of_type(instance_of("Node", int32)));
+}
+
+TEST_CASE("Hashes every other kind of type reference", "[Core][Hash]")
+{
+    iris::Type_reference const int32 = iris::create_integer_type_type_reference(32, true);
+    iris::Type_reference const uint32 = iris::create_integer_type_type_reference(32, false);
+
+    auto const view_of = [](iris::Type_reference element_type, bool const is_mutable) -> iris::Type_reference
+    {
+        return iris::Type_reference{ .data = iris::Soa_array_view_type{ .value_type = { std::move(element_type) }, .is_mutable = is_mutable } };
+    };
+    CHECK(hash_of_type(view_of(int32, false)) == hash_of_type(view_of(int32, false)));
+    CHECK(hash_of_type(view_of(int32, false)) != hash_of_type(view_of(int32, true)));
+    CHECK(hash_of_type(view_of(int32, false)) != hash_of_type(view_of(uint32, false)));
+
+    auto const parameter = [](std::string_view const name) -> iris::Type_reference
+    {
+        return iris::Type_reference{ .data = iris::Parameter_type{ .name = std::pmr::string{ name } } };
+    };
+    CHECK(hash_of_type(parameter("T")) == hash_of_type(parameter("T")));
+    CHECK(hash_of_type(parameter("T")) != hash_of_type(parameter("U")));
+
+    auto const lambda = [](std::pmr::vector<iris::Type_reference> inputs, std::pmr::vector<iris::Type_reference> outputs) -> iris::Type_reference
+    {
+        return iris::Type_reference{ .data = create_lambda_type(std::move(inputs), std::move(outputs)) };
+    };
+    CHECK(hash_of_type(lambda({ int32 }, {})) == hash_of_type(lambda({ int32 }, {})));
+    CHECK(hash_of_type(lambda({ int32 }, {})) != hash_of_type(lambda({}, { int32 })));
+
+    CHECK(hash_of_type(iris::Type_reference{ .data = iris::Null_pointer_type{} }) != hash_of_type(int32));
+}

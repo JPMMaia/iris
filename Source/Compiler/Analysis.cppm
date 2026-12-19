@@ -465,6 +465,24 @@ namespace iris::compiler
         iris::Declaration_database const& declaration_database
     );
 
+    // The type that a `{ ... }` or `[...]` takes from where it is: an assignment, an argument, a member,
+    // a return value or a typed variable. `expected_statement_type` is the type of the whole statement.
+    export std::optional<iris::Type_reference> get_type_to_instantiate(
+        std::string_view const module_name,
+        iris::Function_declaration const* const function_declaration,
+        Scope const& scope,
+        iris::Statement const& statement,
+        iris::Expression const& expression,
+        std::optional<iris::Type_reference> const& expected_statement_type,
+        iris::Declaration_database const& declaration_database
+    );
+
+    // The type that each element of a `[...]` has when the literal is expected to be an `array_type`.
+    export std::optional<iris::Type_reference> get_array_literal_element_type(
+        iris::Declaration_database const& declaration_database,
+        std::optional<iris::Type_reference> const& array_type
+    );
+
     export std::optional<iris::Type_reference> get_expression_type(
         std::string_view const module_name,
         iris::Function_declaration const* const function_declaration,

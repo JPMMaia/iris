@@ -899,7 +899,19 @@ namespace iris::compiler
                 if (get_function_constructor(declaration_database, module_name, callee, statement) == nullptr)
                     continue;
 
-                requests.push_back({ .key = create_instance_call_key(declaration_database, module_name, instance_call_expression, statement), .depth = depth });
+                // Code generation instantiates it once the arguments are known.
+                std::optional<std::pmr::vector<iris::Statement>> arguments = resolve_instance_call_arguments(declaration_database, instance_call_expression.arguments);
+                if (!arguments.has_value())
+                    continue;
+
+                Instance_call_key key = create_instance_call_key(declaration_database, module_name, instance_call_expression, statement);
+                key.arguments = std::move(arguments.value());
+                requests.push_back({ .key = std::move(key), .depth = depth });
+            }
+            else if (std::holds_alternative<iris::Constant_array_expression>(expression.data))
+            {
+                for (iris::Statement const& element : std::get<iris::Constant_array_expression>(expression.data).array_data)
+                    add_function_instance_requests(requests, module_name, scope, element, depth, declaration_database, temporaries_allocator);
             }
             else if (std::holds_alternative<iris::Call_expression>(expression.data))
             {
@@ -3653,6 +3665,46 @@ namespace iris::compiler
         return {};
     }
 
+    // The elements of `[...]` are statements of their own, so nothing else reaches the expressions in them.
+    static std::pmr::vector<iris::compiler::Diagnostic> validate_constant_array_expression(
+        Validate_expression_parameters const& parameters,
+        iris::Constant_array_expression const& expression
+    )
+    {
+        // Where the array is stored gives the type of elements such as `{ ... }`.
+        std::optional<iris::Type_reference> array_type = get_type_to_instantiate(
+            parameters.core_module.name,
+            parameters.function_declaration,
+            parameters.scope,
+            parameters.statement,
+            parameters.statement.expressions[parameters.expression_index],
+            parameters.expected_statement_type,
+            parameters.declaration_database
+        );
+        if (!array_type.has_value())
+            array_type = get_expression_type_from_type_info(parameters.expression_types, parameters.expression_index);
+
+        std::optional<iris::Type_reference> const element_type = get_array_literal_element_type(parameters.declaration_database, array_type);
+
+        std::pmr::vector<iris::compiler::Diagnostic> diagnostics{parameters.temporaries_allocator};
+
+        for (iris::Statement const& element : expression.array_data)
+        {
+            std::pmr::vector<iris::compiler::Diagnostic> const element_diagnostics = validate_statement(
+                parameters.core_module,
+                parameters.function_declaration,
+                parameters.scope,
+                element,
+                element_type,
+                parameters.declaration_database,
+                parameters.temporaries_allocator
+            );
+            diagnostics.insert(diagnostics.end(), element_diagnostics.begin(), element_diagnostics.end());
+        }
+
+        return diagnostics;
+    }
+
     static std::pmr::vector<iris::compiler::Diagnostic> validate_expression_by_kind(
         Validate_expression_parameters const& parameters
     )
@@ -3708,6 +3760,11 @@ namespace iris::compiler
         {
             iris::Constant_expression const& value = std::get<iris::Constant_expression>(expression.data);
             return validate_constant_expression(parameters, value, expression.source_range);
+        }
+        else if (std::holds_alternative<iris::Constant_array_expression>(expression.data))
+        {
+            iris::Constant_array_expression const& value = std::get<iris::Constant_array_expression>(expression.data);
+            return validate_constant_array_expression(parameters, value);
         }
         else if (std::holds_alternative<iris::Continue_expression>(expression.data))
         {
@@ -8164,6 +8221,26 @@ namespace iris::compiler
         return {};
     }
 
+    static bool is_struct_or_union_type(
+        Declaration_database const& declaration_database,
+        iris::Type_reference const& type
+    )
+    {
+        std::optional<iris::Type_reference> const underlying_type = get_underlying_type(declaration_database, type);
+        if (!underlying_type.has_value())
+            return false;
+
+        std::optional<Declaration> const declaration = find_declaration(declaration_database, underlying_type.value());
+        if (!declaration.has_value())
+            return false;
+
+        // A type instance that was not instantiated yet only has its type constructor, which makes structs.
+        return
+            std::holds_alternative<Struct_declaration const*>(declaration->data) ||
+            std::holds_alternative<Union_declaration const*>(declaration->data) ||
+            (std::holds_alternative<iris::Type_instance>(underlying_type->data) && std::holds_alternative<Type_constructor const*>(declaration->data));
+    }
+
     std::pmr::vector<iris::compiler::Diagnostic> validate_reflection_expression(
         Validate_expression_parameters const& parameters,
         iris::Reflection_expression const& expression,
@@ -8262,13 +8339,7 @@ namespace iris::compiler
 
             if (!std::holds_alternative<iris::Parameter_type>(expression.type_arguments[0].data))
             {
-                std::optional<Declaration> const declaration = find_declaration(
-                    parameters.declaration_database,
-                    expression.type_arguments[0]
-                );
-                if (!declaration.has_value() ||
-                    (!std::holds_alternative<Struct_declaration const*>(declaration.value().data) &&
-                     !std::holds_alternative<Union_declaration const*>(declaration.value().data)))
+                if (!is_struct_or_union_type(parameters.declaration_database, expression.type_arguments[0]))
                 {
                     return
                     {
@@ -8312,13 +8383,7 @@ namespace iris::compiler
 
             if (!std::holds_alternative<iris::Parameter_type>(expression.type_arguments[0].data))
             {
-                std::optional<Declaration> const declaration = find_declaration(
-                    parameters.declaration_database,
-                    expression.type_arguments[0]
-                );
-                if (!declaration.has_value() ||
-                    (!std::holds_alternative<Struct_declaration const*>(declaration.value().data) &&
-                     !std::holds_alternative<Union_declaration const*>(declaration.value().data)))
+                if (!is_struct_or_union_type(parameters.declaration_database, expression.type_arguments[0]))
                 {
                     return
                     {
@@ -8359,13 +8424,7 @@ namespace iris::compiler
 
             if (!std::holds_alternative<iris::Parameter_type>(expression.type_arguments[0].data))
             {
-                std::optional<Declaration> const declaration = find_declaration(
-                    parameters.declaration_database,
-                    expression.type_arguments[0]
-                );
-                if (!declaration.has_value() ||
-                    (!std::holds_alternative<Struct_declaration const*>(declaration.value().data) &&
-                     !std::holds_alternative<Union_declaration const*>(declaration.value().data)))
+                if (!is_struct_or_union_type(parameters.declaration_database, expression.type_arguments[0]))
                 {
                     return
                     {
@@ -8412,7 +8471,7 @@ namespace iris::compiler
 
             if (!std::holds_alternative<iris::Parameter_type>(expression.type_arguments[0].data))
             {
-                std::optional<Declaration> const declaration = find_declaration(
+                std::optional<Declaration> const declaration = find_underlying_declaration(
                     parameters.declaration_database,
                     expression.type_arguments[0]
                 );
@@ -8616,41 +8675,41 @@ namespace iris::compiler
                         )
                     };
                 }
-
-                continue;
             }
-
-            iris::Expression const& case_value_expression = parameters.statement.expressions[pair.case_value->expression_index];
-            std::optional<iris::Type_reference> const case_value_type_optional = get_expression_type_from_type_info(parameters.expression_types, pair.case_value.value());
-
-            if (!are_compatible_types(parameters.declaration_database, type_optional, case_value_type_optional))
+            else
             {
-                std::pmr::string const expected_type_name = iris::format_type_reference(parameters.core_module.dependencies, type_optional, parameters.temporaries_allocator, parameters.temporaries_allocator);
-                std::pmr::string const provided_type_name = iris::format_type_reference(parameters.core_module.dependencies, case_value_type_optional, parameters.temporaries_allocator, parameters.temporaries_allocator);
+                iris::Expression const& case_value_expression = parameters.statement.expressions[pair.case_value->expression_index];
+                std::optional<iris::Type_reference> const case_value_type_optional = get_expression_type_from_type_info(parameters.expression_types, pair.case_value.value());
 
-                diagnostics.push_back(
-                    create_error_diagnostic_with_code(
-                        parameters.core_module.source_file_path,
-                        case_value_expression.source_range,
-                        std::format(
-                            "Switch case value type '{}' does not match switch condition type '{}'.",
-                            provided_type_name,
-                            expected_type_name
-                        ),
-                        Diagnostic_code::Type_mismatch,
-                        create_diagnostic_mismatch_type_data(case_value_type_optional, type_optional)
-                    )
-                );
-            }
-            else if (!is_computable_at_compile_time(case_value_expression, case_value_type_optional, parameters))
-            {
-                diagnostics.push_back(
-                    create_error_diagnostic(
-                        parameters.core_module.source_file_path,
-                        case_value_expression.source_range,
-                        "Switch case expression must be computable at compile-time, and evaluate to an integer or an enum value."
-                    )
-                );
+                if (!are_compatible_types(parameters.declaration_database, type_optional, case_value_type_optional))
+                {
+                    std::pmr::string const expected_type_name = iris::format_type_reference(parameters.core_module.dependencies, type_optional, parameters.temporaries_allocator, parameters.temporaries_allocator);
+                    std::pmr::string const provided_type_name = iris::format_type_reference(parameters.core_module.dependencies, case_value_type_optional, parameters.temporaries_allocator, parameters.temporaries_allocator);
+
+                    diagnostics.push_back(
+                        create_error_diagnostic_with_code(
+                            parameters.core_module.source_file_path,
+                            case_value_expression.source_range,
+                            std::format(
+                                "Switch case value type '{}' does not match switch condition type '{}'.",
+                                provided_type_name,
+                                expected_type_name
+                            ),
+                            Diagnostic_code::Type_mismatch,
+                            create_diagnostic_mismatch_type_data(case_value_type_optional, type_optional)
+                        )
+                    );
+                }
+                else if (!is_computable_at_compile_time(case_value_expression, case_value_type_optional, parameters))
+                {
+                    diagnostics.push_back(
+                        create_error_diagnostic(
+                            parameters.core_module.source_file_path,
+                            case_value_expression.source_range,
+                            "Switch case expression must be computable at compile-time, and evaluate to an integer or an enum value."
+                        )
+                    );
+                }
             }
 
             {
@@ -9412,6 +9471,27 @@ namespace iris::compiler
             expression_index != 0 &&
             std::holds_alternative<iris::Lambda_expression>(statement.expressions[expression_index].data);
 
+        // So is a nested `{ ... }` or `[...]`: in `{ inner: { x: 1 } }` the inner one is a member.
+        bool const is_nested_literal =
+            expression_index != 0 &&
+            (std::holds_alternative<iris::Instantiate_expression>(statement.expressions[expression_index].data) ||
+             std::holds_alternative<iris::Constant_array_expression>(statement.expressions[expression_index].data));
+
+        if (expected_statement_type.has_value() && is_nested_literal)
+        {
+            std::optional<iris::Type_reference> literal_type = get_type_to_instantiate(
+                module_name,
+                function_declaration,
+                scope,
+                statement,
+                statement.expressions[expression_index],
+                expected_statement_type,
+                declaration_database
+            );
+            if (literal_type.has_value())
+                return literal_type;
+        }
+
         if (expected_statement_type.has_value() && !is_nested_lambda)
             return expected_statement_type.value();
 
@@ -9770,11 +9850,22 @@ namespace iris::compiler
 
             for (iris::Statement const& element : constant_array_expression.array_data)
             {
+                // An element is a statement of its own, so `expression_types` does not describe it.
+                std::pmr::vector<std::optional<Type_info>> const element_expression_types = calculate_expression_type_infos_of_statement(
+                    core_module.name,
+                    nullptr,
+                    scope,
+                    element,
+                    std::nullopt,
+                    declaration_database,
+                    {}
+                );
+
                 bool const is_compile_time = is_computable_at_compile_time(
                     core_module,
                     scope,
                     element,
-                    expression_types,
+                    element_expression_types,
                     declaration_database
                 );
                 if (!is_compile_time)

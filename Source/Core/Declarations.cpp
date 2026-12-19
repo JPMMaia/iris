@@ -744,6 +744,128 @@ namespace iris
         };
     }
 
+    std::optional<Type_reference> get_reflection_element_type(
+        Declaration_database const& declaration_database,
+        Type_reference const& type_reference
+    )
+    {
+        std::optional<Type_reference> const underlying_type = get_underlying_type(declaration_database, type_reference);
+        Type_reference const& resolved_type = underlying_type.has_value() ? underlying_type.value() : type_reference;
+
+        std::pmr::vector<Type_reference> const* element_type = nullptr;
+        if (std::holds_alternative<Pointer_type>(resolved_type.data))
+            element_type = &std::get<Pointer_type>(resolved_type.data).element_type;
+        else if (std::holds_alternative<Array_slice_type>(resolved_type.data))
+            element_type = &std::get<Array_slice_type>(resolved_type.data).element_type;
+        else if (std::holds_alternative<Constant_array_type>(resolved_type.data))
+            element_type = &std::get<Constant_array_type>(resolved_type.data).value_type;
+        else if (std::holds_alternative<Fixed_capacity_array_type>(resolved_type.data))
+            element_type = &std::get<Fixed_capacity_array_type>(resolved_type.data).value_type;
+
+        if (element_type == nullptr || element_type->empty())
+            return std::nullopt;
+
+        return element_type->front();
+    }
+
+    std::optional<Type_reference> get_reflection_member_type(
+        Declaration_database const& declaration_database,
+        Type_reference const& type_reference,
+        std::uint64_t const member_index
+    )
+    {
+        auto const get_member_type = [&](std::pmr::vector<Type_reference> const& member_types) -> std::optional<Type_reference>
+        {
+            if (member_index >= member_types.size())
+                return std::nullopt;
+
+            return member_types[member_index];
+        };
+
+        std::optional<Declaration> const declaration = find_underlying_declaration(declaration_database, type_reference);
+        if (!declaration.has_value())
+            return std::nullopt;
+
+        if (std::holds_alternative<Struct_declaration const*>(declaration->data))
+            return get_member_type(std::get<Struct_declaration const*>(declaration->data)->member_types);
+
+        if (std::holds_alternative<Union_declaration const*>(declaration->data))
+            return get_member_type(std::get<Union_declaration const*>(declaration->data)->member_types);
+
+        // Until the instantiate pass runs, a type instance only has its type constructor.
+        if (std::holds_alternative<Type_constructor const*>(declaration->data))
+        {
+            std::optional<Type_reference> const underlying_type = get_underlying_type(declaration_database, type_reference);
+            if (!underlying_type.has_value() || !std::holds_alternative<Type_instance>(underlying_type->data))
+                return std::nullopt;
+
+            Declaration_instance_storage const storage = instantiate_type_instance(declaration_database, std::get<Type_instance>(underlying_type->data));
+            if (std::holds_alternative<Struct_declaration>(storage.data))
+                return get_member_type(std::get<Struct_declaration>(storage.data).member_types);
+        }
+
+        return std::nullopt;
+    }
+
+    static std::optional<Type_reference> resolve_reflection_type(
+        Declaration_database const& declaration_database,
+        Statement const& statement,
+        Reflection_expression const& expression
+    )
+    {
+        if (expression.type_arguments.size() != 1)
+            return std::nullopt;
+
+        if (expression.name == "element_type")
+            return get_reflection_element_type(declaration_database, expression.type_arguments[0]);
+
+        if (expression.name == "member_type" && expression.arguments.size() == 1)
+        {
+            Expression const& index_expression = statement.expressions[expression.arguments[0].expression_index];
+            if (!std::holds_alternative<Constant_expression>(index_expression.data))
+                return std::nullopt;
+
+            std::pmr::string const& index_data = std::get<Constant_expression>(index_expression.data).data;
+            std::uint64_t member_index = 0;
+            std::from_chars_result const result = std::from_chars(index_data.data(), index_data.data() + index_data.size(), member_index);
+            if (result.ec != std::errc{} || result.ptr != index_data.data() + index_data.size())
+                return std::nullopt;
+
+            return get_reflection_member_type(declaration_database, expression.type_arguments[0], member_index);
+        }
+
+        return std::nullopt;
+    }
+
+    std::optional<std::pmr::vector<Statement>> resolve_instance_call_arguments(
+        Declaration_database const& declaration_database,
+        std::span<Statement const> const arguments
+    )
+    {
+        std::pmr::vector<Statement> resolved_arguments{ arguments.begin(), arguments.end() };
+
+        for (Statement& argument : resolved_arguments)
+        {
+            if (argument.expressions.empty() || !std::holds_alternative<Reflection_expression>(argument.expressions[0].data))
+                continue;
+
+            std::optional<Type_reference> type = resolve_reflection_type(
+                declaration_database,
+                argument,
+                std::get<Reflection_expression>(argument.expressions[0].data)
+            );
+            if (!type.has_value())
+                return std::nullopt;
+
+            // Only the type is left, so that the argument hashes like one that names the type itself.
+            Expression type_expression{ .data = Type_expression{ .type = std::move(type.value()) }, .source_range = argument.expressions[0].source_range };
+            argument.expressions.clear();
+            argument.expressions.push_back(std::move(type_expression));
+        }
+
+        return resolved_arguments;
+    }
+
     Function_constructor const* get_function_constructor(
         Declaration_database const& declaration_database,
         std::string_view const module_name,

@@ -1985,7 +1985,7 @@ namespace iris::compiler
         Scope const& scope,
         iris::Statement const& statement,
         iris::Expression const& expression,
-        iris::Instantiate_expression const& instantiate_expression,
+        std::optional<iris::Type_reference> const& expected_statement_type,
         iris::Declaration_database const& declaration_database
     )
     {
@@ -2001,6 +2001,9 @@ namespace iris::compiler
 
         if (expression_index == statement.expressions.size())
             return std::nullopt;
+
+        if (expression_index == 0 && expected_statement_type.has_value())
+            return expected_statement_type;
 
         for (std::size_t index = 0; index < statement.expressions.size(); ++index)
         {
@@ -2055,13 +2058,13 @@ namespace iris::compiler
                 {
                     if (member.value.expression_index == expression_index)
                     {
-                        std::optional<iris::Type_reference> const current_expression_type = get_expression_type(
+                        std::optional<iris::Type_reference> const current_expression_type = get_type_to_instantiate(
                             module_name,
                             function_declaration,
                             scope,
                             statement,
                             current_expression,
-                            std::nullopt,
+                            expected_statement_type,
                             declaration_database
                         );
                         if (!current_expression_type.has_value())
@@ -3574,6 +3577,32 @@ namespace iris::compiler
         return create_optional(common);
     }
 
+    std::optional<iris::Type_reference> get_array_literal_element_type(
+        iris::Declaration_database const& declaration_database,
+        std::optional<iris::Type_reference> const& array_type
+    )
+    {
+        if (!array_type.has_value())
+            return std::nullopt;
+
+        std::optional<iris::Type_reference> const underlying_type = get_underlying_type(declaration_database, array_type.value());
+        if (!underlying_type.has_value())
+            return std::nullopt;
+
+        std::pmr::vector<iris::Type_reference> const* element_type = nullptr;
+        if (std::holds_alternative<iris::Constant_array_type>(underlying_type->data))
+            element_type = &std::get<iris::Constant_array_type>(underlying_type->data).value_type;
+        else if (std::holds_alternative<iris::Array_slice_type>(underlying_type->data))
+            element_type = &std::get<iris::Array_slice_type>(underlying_type->data).element_type;
+        else if (std::holds_alternative<iris::Soa_array_type>(underlying_type->data))
+            element_type = &std::get<iris::Soa_array_type>(underlying_type->data).value_type;
+
+        if (element_type == nullptr || element_type->empty())
+            return std::nullopt;
+
+        return element_type->front();
+    }
+
     static std::optional<Type_info> get_constant_array_expression_type_info(
         std::string_view const module_name,
         iris::Function_declaration const* const function_declaration,
@@ -3606,22 +3635,11 @@ namespace iris::compiler
 
         // Each element expects the element type of the list's own expected type, as in code
         // generation, so that an element such as `{ ... }` knows what it instantiates.
-        std::optional<iris::Type_reference> expected_element_type = std::nullopt;
-        if (expected_expression_type.has_value())
-        {
-            if (std::holds_alternative<iris::Constant_array_type>(expected_expression_type->data))
-            {
-                iris::Constant_array_type const& array_type = std::get<iris::Constant_array_type>(expected_expression_type->data);
-                if (!array_type.value_type.empty())
-                    expected_element_type = array_type.value_type[0];
-            }
-            else if (std::holds_alternative<iris::Array_slice_type>(expected_expression_type->data))
-            {
-                iris::Array_slice_type const& slice_type = std::get<iris::Array_slice_type>(expected_expression_type->data);
-                if (!slice_type.element_type.empty())
-                    expected_element_type = slice_type.element_type[0];
-            }
-        }
+        std::optional<iris::Type_reference> const expected_array_type =
+            expected_expression_type.has_value() ?
+            expected_expression_type :
+            get_type_to_instantiate(module_name, function_declaration, scope, statement, expression, std::nullopt, declaration_database);
+        std::optional<iris::Type_reference> const expected_element_type = get_array_literal_element_type(declaration_database, expected_array_type);
 
         std::optional<iris::Type_reference> element_type = get_expression_type(module_name, function_declaration, scope, data.array_data[0], expected_element_type, declaration_database);
         if (!element_type.has_value())
@@ -3685,6 +3703,32 @@ namespace iris::compiler
                 Pointer_type const& pointer_type = std::get<Pointer_type>(underlying_expected_element_type->data);
                 if (!pointer_type.is_mutable)
                     element_type = expected_element_type.value();
+            }
+        }
+
+        // A Soa_array has no conversion from a Constant_array: the literal builds it directly.
+        std::optional<iris::Type_reference> const underlying_array_type = expected_array_type.has_value() ? get_underlying_type(declaration_database, expected_array_type.value()) : std::nullopt;
+        if (underlying_array_type.has_value() && std::holds_alternative<iris::Soa_array_type>(underlying_array_type->data) && expected_element_type.has_value())
+        {
+            std::optional<iris::Type_reference> const underlying_expected_element_type = get_underlying_type(declaration_database, expected_element_type.value());
+
+            bool const has_expected_elements = std::all_of(
+                data.array_data.begin(),
+                data.array_data.end(),
+                [&](iris::Statement const& element) -> bool
+                {
+                    std::optional<iris::Type_reference> const type = get_expression_type(module_name, function_declaration, scope, element, expected_element_type, declaration_database);
+                    return type.has_value() && get_underlying_type(declaration_database, type.value()) == underlying_expected_element_type;
+                }
+            );
+
+            if (has_expected_elements && std::get<iris::Soa_array_type>(underlying_array_type->data).size == data.array_data.size())
+            {
+                return Type_info
+                {
+                    .type = expected_array_type.value(),
+                    .is_mutable = false,
+                };
             }
         }
 
@@ -4050,10 +4094,14 @@ namespace iris::compiler
         if (!custom_type_reference.has_value())
             return std::nullopt;
 
+        std::optional<std::pmr::vector<iris::Statement>> arguments = resolve_instance_call_arguments(declaration_database, data.arguments);
+        if (!arguments.has_value())
+            return std::nullopt;
+
         Instance_call_key const key = {
             .module_name = custom_type_reference->module_reference.name,
             .function_constructor_name = custom_type_reference->name,
-            .arguments = data.arguments
+            .arguments = std::move(arguments.value())
         };
 
         return get_instanced_function_type(declaration_database, key);
@@ -4165,8 +4213,6 @@ namespace iris::compiler
         iris::Declaration_database const& declaration_database
     )
     {
-        iris::Instantiate_expression const& instantiate_expression = std::get<iris::Instantiate_expression>(expression.data);
-
         std::optional<iris::Type_reference> const type_to_instantiate =
             expected_expression_type.has_value() ?
             expected_expression_type.value() :            
@@ -4176,7 +4222,7 @@ namespace iris::compiler
                 scope,
                 statement,
                 expression,
-                instantiate_expression,
+                std::nullopt,
                 declaration_database
             );
 
@@ -4292,32 +4338,11 @@ namespace iris::compiler
             if (data.type_arguments.size() != 1 || data.arguments.size() != 2)
                 return std::nullopt;
 
-            std::optional<Declaration> const declaration = find_underlying_declaration(declaration_database, data.type_arguments[0]);
-            if (!declaration.has_value())
-                return std::nullopt;
-
             std::optional<std::uint64_t> const member_index = get_constant_integer_value(statement, statement.expressions[data.arguments[1].expression_index]);
             if (!member_index.has_value())
                 return std::nullopt;
 
-            std::optional<iris::Type_reference> member_type = std::nullopt;
-            if (std::holds_alternative<Struct_declaration const*>(declaration.value().data))
-            {
-                Struct_declaration const& struct_declaration = *std::get<Struct_declaration const*>(declaration.value().data);
-                if (*member_index >= struct_declaration.member_types.size())
-                    return std::nullopt;
-
-                member_type = struct_declaration.member_types[*member_index];
-            }
-            else if (std::holds_alternative<Union_declaration const*>(declaration.value().data))
-            {
-                Union_declaration const& union_declaration = *std::get<Union_declaration const*>(declaration.value().data);
-                if (*member_index >= union_declaration.member_types.size())
-                    return std::nullopt;
-
-                member_type = union_declaration.member_types[*member_index];
-            }
-
+            std::optional<iris::Type_reference> member_type = get_reflection_member_type(declaration_database, data.type_arguments[0], member_index.value());
             if (!member_type.has_value())
                 return std::nullopt;
 
@@ -5006,9 +5031,13 @@ namespace iris::compiler
             if (std::holds_alternative<iris::Instance_call_expression>(left_hand_side.data))
             {
                 iris::Instance_call_expression const& instance_call_expression = std::get<iris::Instance_call_expression>(left_hand_side.data);
-                for (std::size_t index = 0; index < instance_call_expression.arguments.size(); ++index)
+                std::optional<std::pmr::vector<iris::Statement>> const arguments = resolve_instance_call_arguments(declaration_database, instance_call_expression.arguments);
+                if (!arguments.has_value())
+                    return std::nullopt;
+
+                for (std::size_t index = 0; index < arguments->size(); ++index)
                 {
-                    iris::Statement const& argument_statement = instance_call_expression.arguments[index];
+                    iris::Statement const& argument_statement = arguments.value()[index];
                     if (argument_statement.expressions.size() == 1)
                     {
                         iris::Expression const& argument_expression = argument_statement.expressions[0];

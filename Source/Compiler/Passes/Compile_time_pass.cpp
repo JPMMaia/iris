@@ -1010,29 +1010,6 @@ namespace iris::compiler
         return std::pmr::string{"Custom", parameters.output_allocator};
     }
 
-    static std::optional<Type_reference> get_element_type(
-        Declaration_database const& declaration_database,
-        Type_reference const& type_reference
-    )
-    {
-        std::optional<Type_reference> const underlying_type = get_underlying_type(declaration_database, type_reference);
-        Type_reference const& resolved_type = underlying_type.value_or(type_reference);
-
-        if (std::holds_alternative<iris::Pointer_type>(resolved_type.data))
-            return std::get<iris::Pointer_type>(resolved_type.data).element_type.at(0);
-
-        if (std::holds_alternative<iris::Array_slice_type>(resolved_type.data))
-            return std::get<iris::Array_slice_type>(resolved_type.data).element_type.at(0);
-
-        if (std::holds_alternative<iris::Constant_array_type>(resolved_type.data))
-            return std::get<iris::Constant_array_type>(resolved_type.data).value_type.at(0);
-
-        if (std::holds_alternative<iris::Fixed_capacity_array_type>(resolved_type.data))
-            return std::get<iris::Fixed_capacity_array_type>(resolved_type.data).value_type.at(0);
-
-        return std::nullopt;
-    }
-
     static void replace_variable_with_constant_in_statement(
         iris::Statement& statement,
         std::string_view const variable_name,
@@ -1436,32 +1413,9 @@ namespace iris::compiler
 
             std::uint64_t const member_index = get_required_reflection_index_argument(module_name, statement, expression, "member_type", parameters, compile_time_local_variables);
 
-            Type_reference const& type_reference = expression.type_arguments[0];
-            std::optional<iris::Declaration> const declaration = find_underlying_declaration(parameters.declaration_database, type_reference);
-            if (!declaration.has_value())
-                throw std::runtime_error{ "member_type() could not resolve declaration for type argument!" };
-
-            std::optional<Type_reference> output_type = std::nullopt;
-            if (std::holds_alternative<iris::Struct_declaration const*>(declaration->data))
-            {
-                iris::Struct_declaration const& struct_declaration = *std::get<iris::Struct_declaration const*>(declaration->data);
-                if (member_index >= struct_declaration.member_types.size())
-                    throw std::runtime_error{ "member_type() index is out of bounds!" };
-
-                output_type = struct_declaration.member_types[member_index];
-            }
-            else if (std::holds_alternative<iris::Union_declaration const*>(declaration->data))
-            {
-                iris::Union_declaration const& union_declaration = *std::get<iris::Union_declaration const*>(declaration->data);
-                if (member_index >= union_declaration.member_types.size())
-                    throw std::runtime_error{ "member_type() index is out of bounds!" };
-
-                output_type = union_declaration.member_types[member_index];
-            }
-            else
-            {
-                throw std::runtime_error{ "member_type() requires a struct or union type argument!" };
-            }
+            std::optional<Type_reference> const output_type = get_reflection_member_type(parameters.declaration_database, expression.type_arguments[0], member_index);
+            if (!output_type.has_value())
+                throw std::runtime_error{ "member_type() requires a struct or union type argument, and the index of one of its members!" };
 
             add_import_usage_for_module(parameters.dependencies, "iris.builtin", "Type_kind");
 
@@ -1475,7 +1429,7 @@ namespace iris::compiler
             if (!expression.arguments.empty())
                 throw std::runtime_error{ "element_type() does not take runtime arguments!" };
 
-            std::optional<Type_reference> const element_type = get_element_type(parameters.declaration_database, expression.type_arguments[0]);
+            std::optional<Type_reference> const element_type = get_reflection_element_type(parameters.declaration_database, expression.type_arguments[0]);
             if (!element_type.has_value())
                 throw std::runtime_error{ "element_type() requires a pointer, Array_slice or Constant_array type argument!" };
 

@@ -6813,6 +6813,18 @@ namespace iris::compiler
         Module const core_module = parameters.core_module;
         Type_database const& type_database = parameters.type_database;
 
+        // The code below looks at the kind of the expected type, which an alias hides.
+        if (parameters.expression_type.has_value() && std::holds_alternative<Custom_type_reference>(parameters.expression_type->data))
+        {
+            std::optional<Type_reference> const underlying_type = get_underlying_type(parameters.declaration_database, parameters.expression_type.value());
+            if (underlying_type.has_value() && !std::holds_alternative<Custom_type_reference>(underlying_type->data))
+            {
+                Expression_parameters underlying_parameters = parameters;
+                underlying_parameters.expression_type = underlying_type;
+                return create_constant_array_expression_value(expression, statement, underlying_parameters);
+            }
+        }
+
         if (parameters.expression_type.has_value() && std::holds_alternative<Soa_array_type>(parameters.expression_type->data))
         {
             Soa_array_type_info const soa_info = get_soa_array_type_info(parameters.expression_type.value(), parameters);

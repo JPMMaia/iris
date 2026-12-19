@@ -1,0 +1,9 @@
+{
+    "name": "Generic_type_arguments",
+    "artifacts": [
+        {
+            "name": "generic_type_arguments",
+            "location": "app/iris_artifact.json"
+        }
+    ]
+}

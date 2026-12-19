@@ -232,6 +232,38 @@ namespace iris
 
             update_hash(state, &data.size, sizeof(data.size));
         }
+        else if (std::holds_alternative<iris::Soa_array_view_type>(type_reference.data))
+        {
+            iris::Soa_array_view_type const& data = std::get<iris::Soa_array_view_type>(type_reference.data);
+
+            for (iris::Type_reference const& value_type : data.value_type)
+            {
+                update_hash(state, value_type);
+            }
+
+            update_hash(state, &data.is_mutable, sizeof(data.is_mutable));
+        }
+        else if (std::holds_alternative<iris::Type_instance>(type_reference.data))
+        {
+            update_hash(state, std::get<iris::Type_instance>(type_reference.data));
+        }
+        else if (std::holds_alternative<iris::Parameter_type>(type_reference.data))
+        {
+            update_hash(state, std::get<iris::Parameter_type>(type_reference.data).name);
+        }
+        else if (std::holds_alternative<iris::Lambda_type>(type_reference.data))
+        {
+            iris::Lambda_type const& data = std::get<iris::Lambda_type>(type_reference.data);
+
+            // Separates the inputs from the outputs, which are hashed one after the other.
+            std::uint64_t const input_count = data.input_parameter_types.size();
+            update_hash(state, &input_count, sizeof(input_count));
+            update_hash(state, data);
+        }
+        else if (std::holds_alternative<iris::Null_pointer_type>(type_reference.data))
+        {
+            // The kind says it all.
+        }
         else
         {
             iris::common::print_message_and_exit("Hash of type reference data is not implemented!");

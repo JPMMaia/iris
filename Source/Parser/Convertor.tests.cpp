@@ -11,6 +11,7 @@ import iris.core.formatter;
 import iris.parser.convertor;
 import iris.parser.parse_tree;
 import iris.parser.parser;
+import iris.parser.type_name_parser;
 
 namespace iris::parser
 {
@@ -781,4 +782,29 @@ namespace iris::parser
         test_convertor(input_file);
     }
 
+
+    TEST_CASE("Parses integer type names", "[Convertor][Type_name]")
+    {
+        auto const parse = [](std::string_view const name) -> std::optional<iris::Type_reference> { return parse_type_name("Test", name, {}); };
+        auto const integer = [](std::uint32_t const number_of_bits, bool const is_signed) -> std::optional<iris::Type_reference>
+        {
+            return iris::Type_reference{ .data = iris::Integer_type{ .number_of_bits = number_of_bits, .is_signed = is_signed } };
+        };
+
+        CHECK(parse("Int") == integer(32, true));
+        CHECK(parse("Uint") == integer(32, false));
+        CHECK(parse("Int8") == integer(8, true));
+        CHECK(parse("Int16") == integer(16, true));
+        CHECK(parse("Int32") == integer(32, true));
+        CHECK(parse("Uint64") == integer(64, false));
+
+        for (std::string_view const name : { "Int_node", "Interval", "Uint_box", "Int32_pair", "Int999", "Int08", "Int0", "Int12" })
+        {
+            INFO(name);
+            std::optional<iris::Type_reference> const type = parse(name);
+            REQUIRE(type.has_value());
+            REQUIRE(std::holds_alternative<iris::Custom_type_reference>(type->data));
+            CHECK(std::get<iris::Custom_type_reference>(type->data).name == name);
+        }
+    }
 }

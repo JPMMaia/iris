@@ -780,6 +780,56 @@ namespace iris::compiler
         );
     }
 
+    // Function constructors instantiated with type instances, reflection calls and type aliases.
+    TEST_CASE("Build and run Generic_type_arguments in test mode", "[Builder]")
+    {
+        iris::compiler::Target const target = iris::compiler::get_default_target();
+
+        std::pmr::vector<std::filesystem::path> const repository_paths
+        {
+            g_examples_directory / "Generic_type_arguments" / "iris_repository.json"
+        };
+
+        std::pmr::vector<std::filesystem::path> const expected_output_paths
+        {
+            std::filesystem::path{"bin"} / get_binary_name("generic_type_arguments.iris.test", target)
+        };
+
+        test_builder_and_run(
+            "Generic_type_arguments",
+            {"app/iris_artifact.json"},
+            target,
+            repository_paths,
+            expected_output_paths,
+            "generic_type_arguments.iris.test"
+        );
+    }
+
+    // Array literals with `{ ... }` elements as arguments, results, assigned values and Soa_arrays.
+    TEST_CASE("Build and run Array_literals in test mode", "[Builder]")
+    {
+        iris::compiler::Target const target = iris::compiler::get_default_target();
+
+        std::pmr::vector<std::filesystem::path> const repository_paths
+        {
+            g_examples_directory / "Array_literals" / "iris_repository.json"
+        };
+
+        std::pmr::vector<std::filesystem::path> const expected_output_paths
+        {
+            std::filesystem::path{"bin"} / get_binary_name("array_literals.iris.test", target)
+        };
+
+        test_builder_and_run(
+            "Array_literals",
+            {"app/iris_artifact.json"},
+            target,
+            repository_paths,
+            expected_output_paths,
+            "array_literals.iris.test"
+        );
+    }
+
     // iris.slice.copy copies between slices and aborts when the destination is too short.
     TEST_CASE("Build and run Slices in test mode", "[Builder][Slices]")
     {

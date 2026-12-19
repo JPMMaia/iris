@@ -227,6 +227,27 @@ namespace iris
         Statement const& statement
     );
 
+    // The type that `@element_type::<T>()` names, or nothing if T has no elements.
+    export std::optional<Type_reference> get_reflection_element_type(
+        Declaration_database const& declaration_database,
+        Type_reference const& type_reference
+    );
+
+    // The type that `@member_type::<T>(index)` names, or nothing if T has no such member.
+    export std::optional<Type_reference> get_reflection_member_type(
+        Declaration_database const& declaration_database,
+        Type_reference const& type_reference,
+        std::uint64_t const member_index
+    );
+
+    // Replaces the reflection calls in the arguments of an instance call by the types they name.
+    // Returns nothing if one of them is not known yet, such as a `@member_type` that is indexed by
+    // the variable of a `compile_time for`.
+    export std::optional<std::pmr::vector<Statement>> resolve_instance_call_arguments(
+        Declaration_database const& declaration_database,
+        std::span<Statement const> const arguments
+    );
+
     export Function_constructor const* get_function_constructor(
         Declaration_database const& declaration_database,
         std::string_view const module_name,

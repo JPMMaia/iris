@@ -11,22 +11,16 @@ namespace iris::parser
         std::string_view const type_name
     )
     {
-        if (type_name.starts_with("Int"))
-        {
-            std::string_view const number_of_bits_string = type_name.substr(3);
-            std::uint32_t const number_of_bits = parse_number_of_bits(number_of_bits_string);
-            return create_integer_type_type_reference(number_of_bits, true);
-        }
-        else if (type_name.starts_with("Uint"))
-        {
-            std::string_view const number_of_bits_string = type_name.substr(4);
-            std::uint32_t const number_of_bits = parse_number_of_bits(number_of_bits_string);
-            return create_integer_type_type_reference(number_of_bits, false);
-        }
-        else
-        {
+        bool const is_signed = type_name.starts_with("Int");
+        if (!is_signed && !type_name.starts_with("Uint"))
             return std::nullopt;
-        }
+
+        // Any other name, such as `Interval` or `Int_node`, can be declared by the user.
+        std::string_view const number_of_bits = type_name.substr(is_signed ? 3 : 4);
+        if (!number_of_bits.empty() && number_of_bits != "8" && number_of_bits != "16" && number_of_bits != "32" && number_of_bits != "64")
+            return std::nullopt;
+
+        return create_integer_type_type_reference(parse_number_of_bits(number_of_bits), is_signed);
     }
 
     static std::optional<Type_reference> parse_decimal_type_name(

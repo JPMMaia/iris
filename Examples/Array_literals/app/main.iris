@@ -1,0 +1,134 @@
+module array_literals;
+
+// An array literal takes its element type from where it is, so its elements can be `{ ... }`.
+
+struct Point
+{
+    x: Int32 = 0;
+    y: Int32 = 7;
+}
+
+struct Interval
+{
+    first: Int16 = 0i16;
+    last: Int64 = 0i64;
+}
+
+using Points = Constant_array::<Point, 2>;
+using Points_alias = Points;
+using Soa_points = Soa_array::<Point, 2>;
+
+function make_point(x: Int32) -> (point: Point)
+{
+    return { x: x };
+}
+
+function sum(points: Array_slice::<Point>) -> (sum: Int32)
+{
+    mutable result = 0;
+    for index in 0u64 to points.length
+    {
+        result += points[index].x * 100 + points[index].y;
+    }
+    return result;
+}
+
+function sum_array(points: Constant_array::<Point, 2>) -> (sum: Int32)
+{
+    return points[0].x * 100 + points[0].y + points[1].x * 100 + points[1].y;
+}
+
+function sum_alias(points: Points_alias) -> (sum: Int32)
+{
+    return sum_array(points);
+}
+
+function_constructor last_element(T: Type)
+{
+    return function(values: Array_slice::<T>) -> (value: T)
+    {
+        return values[values.length - 1u64];
+    };
+}
+
+function make_points() -> (points: Constant_array::<Point, 2>)
+{
+    return [{ x: 1, y: 2 }, { x: 3 }];
+}
+
+function make_points_alias() -> (points: Points)
+{
+    return [{ x: 1, y: 2 }, { x: 3 }];
+}
+
+@test
+function test_arguments() -> ()
+{
+    check(sum([{ x: 1, y: 2 }, { x: 3 }]) == 409);
+    check(sum_array([{ x: 1, y: 2 }, { x: 3 }]) == 409);
+    check(sum_alias([{ x: 1, y: 2 }, { x: 3 }]) == 409);
+    check(sum([{ x: 1 }, make_point(2)]) == 314);
+
+    var last = last_element::<Point>([{ x: 1 }, { x: 5, y: 6 }]);
+    check(last.x == 5);
+    check(last.y == 6);
+}
+
+@test
+function test_return() -> ()
+{
+    var points = make_points();
+    check(sum_array(points) == 409);
+    var alias_points = make_points_alias();
+    check(sum_alias(alias_points) == 409);
+}
+
+@test
+function test_assignment() -> ()
+{
+    mutable points: Constant_array::<Point, 2> = [];
+    points = [{ x: 1, y: 2 }, { x: 3 }];
+    check(sum_array(points) == 409);
+
+    mutable alias_points: Points = [make_point(9), { x: 1 }];
+    check(sum_alias(alias_points) == 1014);
+    alias_points = [{ x: 4 }, { x: 5, y: 1 }];
+    check(sum_alias(alias_points) == 908);
+}
+
+@test
+function test_nested_arrays() -> ()
+{
+    var grid: Constant_array::<Constant_array::<Point, 2>, 2> = [[{ x: 1 }, { x: 2 }], [{ x: 3 }, { x: 4, y: 5 }]];
+    check(grid[0][0].x == 1);
+    check(grid[0][1].y == 7);
+    check(grid[1][0].x == 3);
+    check(grid[1][1].y == 5);
+}
+
+@test
+function test_soa_array() -> ()
+{
+    var points: Soa_array::<Point, 2> = [{ x: 1, y: 2 }, make_point(3)];
+    check(points[0].x == 1);
+    check(points[0].y == 2);
+    check(points[1].x == 3);
+    check(points[1].y == 7);
+
+    var alias_points: Soa_points = [{ x: 4 }, { x: 5, y: 6 }];
+}
+
+// A type name that starts with `Int` is not an integer type.
+@test
+function test_type_name_that_starts_with_int() -> ()
+{
+    var intervals: Constant_array::<Interval, 1> = [{ first: 2i16, last: 5i64 }];
+    check(intervals[0].last == 5i64);
+    check(@size_of::<Interval>() == 16u64);
+}
+
+@unique_name("main")
+export function main() -> (result: Int32)
+{
+    return sum([{ x: 0, y: 0 }]);
+}

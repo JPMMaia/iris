@@ -7772,6 +7772,518 @@ export function run() -> ()
         test_validate_module(input, {}, expected_diagnostics);
     }
 
+    TEST_CASE("Validates the body of a switch default case", "[Validation][Switch_expression][Null_safety]")
+    {
+        std::string_view const input = R"(module Test;
+
+struct A
+{
+    x: Int32 = 0;
+}
+
+function f(p: Optional::<*A>, k: Int32) -> (r: Int32)
+{
+    switch k
+    {
+        case 1: return p->x;
+        default: return p->x;
+    }
+}
+
+function g(k: Int32) -> ()
+{
+    switch k
+    {
+        default:
+        {
+            var b: Int32 = true;
+            unknown_function(3i32);
+        }
+    }
+}
+)";
+
+        std::pmr::vector<iris::compiler::Diagnostic> const expected_diagnostics =
+        {
+            create_error(create_source_range(12, 24, 12, 28), "Cannot access member 'x' through 'Optional::<*A>', which may be null. Test '.has_value' and use '.value->x'."),
+            create_error(create_source_range(13, 25, 13, 29), "Cannot access member 'x' through 'Optional::<*A>', which may be null. Test '.has_value' and use '.value->x'."),
+            create_error(create_source_range(23, 28, 23, 32), "Expression type 'Bool' does not match expected type 'Int32'.", Diagnostic_code::Type_mismatch),
+            create_error(create_source_range(24, 13, 24, 29), "Variable 'unknown_function' does not exist."),
+        };
+
+        test_validate_module(input, {}, expected_diagnostics);
+    }
+
+    TEST_CASE("Validates the elements of an array literal", "[Validation][Constant_array_expression][Null_safety]")
+    {
+        std::string_view const input = R"(module Test;
+
+struct A
+{
+    x: Int32 = 0;
+}
+
+struct B
+{
+    v: Constant_array::<Int32, 2> = [0, 0];
+}
+
+function take(v: Array_slice::<Int32>) -> (r: Int32)
+{
+    return v[0];
+}
+
+function f(p: Optional::<*A>) -> (r: Int32)
+{
+    var a = take([p->x, 1]);
+    var b: Constant_array::<Int32, 2> = [p->x, 1];
+    var c: B = explicit { v: [1, p->x] };
+    var d: Constant_array::<Constant_array::<Int32, 1>, 2> = [[0], [p->x]];
+    var e: Constant_array::<A, 2> = [{}, { x: p->x }];
+    return p->x;
+}
+)";
+
+        std::pmr::vector<iris::compiler::Diagnostic> const expected_diagnostics =
+        {
+            create_error(create_source_range(20, 19, 20, 23), "Cannot access member 'x' through 'Optional::<*A>', which may be null. Test '.has_value' and use '.value->x'."),
+            create_error(create_source_range(21, 42, 21, 46), "Cannot access member 'x' through 'Optional::<*A>', which may be null. Test '.has_value' and use '.value->x'."),
+            create_error(create_source_range(22, 34, 22, 38), "Cannot access member 'x' through 'Optional::<*A>', which may be null. Test '.has_value' and use '.value->x'."),
+            create_error(create_source_range(23, 69, 23, 73), "Cannot access member 'x' through 'Optional::<*A>', which may be null. Test '.has_value' and use '.value->x'."),
+            create_error(create_source_range(24, 47, 24, 51), "Cannot access member 'x' through 'Optional::<*A>', which may be null. Test '.has_value' and use '.value->x'."),
+            create_error(create_source_range(25, 12, 25, 16), "Cannot access member 'x' through 'Optional::<*A>', which may be null. Test '.has_value' and use '.value->x'."),
+        };
+
+        test_validate_module(input, {}, expected_diagnostics);
+    }
+
+    TEST_CASE("Allows array literals with elements that take their type from the array", "[Validation][Constant_array_expression]")
+    {
+        std::string_view const input = R"(module Test;
+
+struct Inner
+{
+    x: Int32 = 0;
+}
+
+struct Outer
+{
+    inner: Inner = {};
+    values: Constant_array::<Inner, 2> = [{ x: 1 }, {}];
+}
+
+struct Holder
+{
+    outers: Constant_array::<Outer, 2> = [{ inner: { x: 1 } }, { values: [{ x: 1 }, { x: 2 }] }];
+}
+
+using Outers = Constant_array::<Outer, 1>;
+
+function make(inner: Inner) -> (outer: Outer)
+{
+    return { inner: inner };
+}
+
+function take(outers: Array_slice::<Outer>) -> ()
+{
+}
+
+function make_array() -> (outers: Constant_array::<Outer, 1>)
+{
+    return [make({ x: 1 })];
+}
+
+function run() -> ()
+{
+    take([make({ x: 2 }), { inner: { x: 1 } }]);
+    mutable a: Constant_array::<Outer, 2> = [make({ x: 1 }), { values: [{}, { x: 3 }] }];
+    a = [make({ x: 1 }), {}];
+    var b: Outers = [make({ x: 1 })];
+    var c: Constant_array::<Constant_array::<Inner, 1>, 1> = [[{ x: 1 }]];
+    var d: Holder = { outers: [{ inner: { x: 1 } }, {}] };
+    var f: Array_slice::<Int32> = [1, 2, 3];
+}
+)";
+
+        test_validate_module(input, {}, {});
+    }
+
+    TEST_CASE("Array literals take their element type from where they are", "[Validation][Constant_array_expression]")
+    {
+        std::string_view const input = R"(module Test;
+
+struct P
+{
+    x: Int32 = 0;
+}
+
+using Ps = Constant_array::<P, 2>;
+using Ps_alias = Ps;
+
+function take(v: Array_slice::<P>) -> () {}
+function take_array(v: Constant_array::<P, 2>) -> () {}
+function take_alias(v: Ps_alias) -> () {}
+
+function_constructor generic(T: Type)
+{
+    return function (v: Array_slice::<T>) -> () {};
+}
+
+function make() -> (p: P)
+{
+    return { x: 1 };
+}
+
+function make_array() -> (ps: Constant_array::<P, 2>)
+{
+    return [{ x: 1 }, { x: 2 }];
+}
+
+function make_alias() -> (ps: Ps)
+{
+    return [{ x: 1 }, make()];
+}
+
+function run() -> ()
+{
+    take([{ x: 1 }]);
+    take_array([{ x: 1 }, { x: 2 }]);
+    take_alias([{ x: 1 }, { x: 2 }]);
+    generic::<P>([{ x: 1 }, { x: 2 }]);
+    mutable a: Ps = [{ x: 1 }, { x: 2 }];
+    a = [{ x: 3 }, make()];
+    var b: Constant_array::<Ps, 1> = [[{ x: 1 }, { x: 2 }]];
+    var c: Soa_array::<P, 2> = [{ x: 1 }, make()];
+    var d: Soa_array::<P, 2> = [make(), make()];
+}
+)";
+
+        test_validate_module(input, {}, {});
+    }
+
+    TEST_CASE("Validates the elements and size of array literals that take their type from where they are", "[Validation][Constant_array_expression]")
+    {
+        std::string_view const input = R"(module Test;
+
+struct P
+{
+    x: Int32 = 0;
+}
+
+function take(v: Array_slice::<P>) -> () {}
+function_constructor generic(T: Type)
+{
+    return function (v: Array_slice::<T>) -> () {};
+}
+
+function run() -> ()
+{
+    take([{ y: 1 }]);
+    take([{ x: true }]);
+    mutable a: Constant_array::<P, 2> = [];
+    a = [{ x: 1 }];
+    var b: Soa_array::<P, 2> = [{ x: 1 }];
+    var c: Soa_array::<P, 2> = [1, 2];
+    var d = [{ x: 1 }];
+    generic([{ x: 1 }]);
+}
+)";
+
+        std::pmr::vector<iris::compiler::Diagnostic> const expected_diagnostics =
+        {
+            create_error(create_source_range(16, 13, 16, 14), "'P.y' does not exist."),
+            create_error(create_source_range(17, 16, 17, 20), "Cannot assign value of type 'Bool' to member 'P.x' of type 'Int32'.", Diagnostic_code::Type_mismatch),
+            create_error(create_source_range(19, 9, 19, 19), "Expected type is 'Constant_array::<P, 2>' but got 'Constant_array::<P, 1>'."),
+            create_error(create_source_range(20, 32, 20, 42), "Expression type 'Constant_array::<P, 1>' does not match expected type 'Soa_array::<P, 2>'.", Diagnostic_code::Type_mismatch),
+            create_error(create_source_range(21, 32, 21, 38), "Expression type 'Constant_array::<Int32, 2>' does not match expected type 'Soa_array::<P, 2>'.", Diagnostic_code::Type_mismatch),
+            create_error(create_source_range(22, 14, 22, 22), "Could not deduce type to instantiate."),
+            create_error(create_source_range(23, 14, 23, 22), "Could not deduce type to instantiate."),
+        };
+
+        test_validate_module(input, {}, expected_diagnostics);
+    }
+
+    TEST_CASE("Type names that start with Int or Uint are only integers when they name one", "[Validation][Integer_type]")
+    {
+        std::string_view const input = R"(module Test;
+
+struct Int_node
+{
+    value: Int32 = 0;
+}
+
+struct Interval
+{
+    value: Int32 = 0;
+}
+
+struct Uint_box
+{
+    value: Int32 = 0;
+}
+
+function sum(a: Int_node, b: Interval, c: Uint_box) -> (sum: Int32)
+{
+    return a.value + b.value + c.value;
+}
+
+function run(a: Int999) -> ()
+{
+}
+)";
+
+        std::pmr::vector<iris::compiler::Diagnostic> const expected_diagnostics =
+        {
+            create_error(create_source_range(23, 17, 23, 23), "Type 'Int999' does not exist."),
+        };
+
+        test_validate_module(input, {}, expected_diagnostics);
+    }
+
+    TEST_CASE("Validates function constructors instantiated inside an array literal", "[Validation][Function_constructor][Constant_array_expression]")
+    {
+        std::string_view const input = R"(module Test;
+
+function_constructor broken(T: Type)
+{
+    return function (value: T) -> (result: Int32)
+    {
+        var a: Int32 = value;
+        return a;
+    };
+}
+
+export function run() -> ()
+{
+    var a: Constant_array::<Int32, 2> = [0, broken::<Float32>(1.0f32)];
+}
+)";
+
+        std::pmr::vector<iris::compiler::Diagnostic> const expected_diagnostics =
+        {
+            create_error(create_source_range(7, 24, 7, 29), "Expression type 'Float32' does not match expected type 'Int32'.", Diagnostic_code::Type_mismatch),
+        };
+
+        test_validate_module(input, {}, expected_diagnostics);
+    }
+
+    TEST_CASE("Struct and enum reflection accept type aliases and type instances", "[Validation][Reflection][Alias]")
+    {
+        std::string_view const things = R"(module things;
+
+export struct A
+{
+    x: Int32 = 0;
+}
+
+export enum E
+{
+    First,
+}
+
+export type_constructor Node(T: Type)
+{
+    return struct
+    {
+        value: T = {};
+    };
+}
+
+export using B = A;
+export using C = B;
+export using Enum_alias = E;
+export using Node_of_int = Node::<Int32>;
+export using Node_alias = Node_of_int;
+)";
+
+        std::string_view const input = R"(module Test;
+
+import things as things;
+
+function_constructor reflect(T: Type)
+{
+    return function (value: T) -> (count: Uint64)
+    {
+        var name = @member_name::<T>(0u64);
+        var offset = @member_offset::<T>(0u64);
+        var member: Int32 = @member_access::<T>(value, 0u64);
+        return @member_count::<T>();
+    };
+}
+
+export function run(b: things.B, c: things.C, node: things.Node_alias, direct: things.Node::<Int32>) -> ()
+{
+    var v0 = reflect::<things.B>(b);
+    var v1 = reflect::<things.C>(c);
+    var v2 = reflect::<things.Node_alias>(node);
+    var v3 = reflect::<things.Node::<Int32>>(direct);
+    var v4 = @enum_count::<things.Enum_alias>();
+}
+)";
+
+        std::pmr::vector<std::string_view> const dependencies{ things };
+        test_validate_module(input, dependencies, {});
+    }
+
+    TEST_CASE("Struct and enum reflection reject aliases of other types", "[Validation][Reflection][Alias]")
+    {
+        std::string_view const input = R"(module Test;
+
+using Number = Int32;
+
+type_constructor Node(T: Type)
+{
+    return struct
+    {
+        value: T = {};
+    };
+}
+
+function run() -> ()
+{
+    var v0 = @member_count::<Number>();
+    var v1 = @enum_count::<Number>();
+    var v2 = @enum_count::<Node::<Int32>>();
+}
+)";
+
+        std::pmr::vector<iris::compiler::Diagnostic> const expected_diagnostics =
+        {
+            create_error(create_source_range(15, 14, 15, 39), "@member_count type argument must be a struct or union type."),
+            create_error(create_source_range(16, 14, 16, 37), "@enum_count type argument must be an enum type."),
+            create_error(create_source_range(17, 14, 17, 44), "@enum_count type argument must be an enum type."),
+        };
+
+        test_validate_module(input, {}, expected_diagnostics);
+    }
+
+    TEST_CASE("Validates a function constructor instantiated with a type instance of its parameter", "[Validation][Function_constructor]")
+    {
+        std::string_view const input = R"(module Test;
+
+type_constructor Node(T: Type)
+{
+    return struct
+    {
+        value: T = {};
+    };
+}
+
+function_constructor read(T: Type, U: Type)
+{
+    return function (node: T) -> (value: U)
+    {
+        var copy: Int32 = node.value;
+        return node.value;
+    };
+}
+
+function_constructor read_node(T: Type)
+{
+    return function (node: Node::<T>) -> (value: T)
+    {
+        return read::<Node::<T>, T>(node);
+    };
+}
+
+export function run(a: Node::<Int32>, b: Node::<Float32>) -> ()
+{
+    var v0 = read_node::<Int32>(a);
+    var v1 = read_node::<Float32>(b);
+}
+)";
+
+        std::pmr::vector<iris::compiler::Diagnostic> const expected_diagnostics =
+        {
+            create_error(create_source_range(15, 27, 15, 37), "Expression type 'Float32' does not match expected type 'Int32'.", Diagnostic_code::Type_mismatch),
+        };
+
+        test_validate_module(input, {}, expected_diagnostics);
+    }
+
+    TEST_CASE("Validates a function constructor instantiated with a reflection call", "[Validation][Function_constructor][Reflection]")
+    {
+        std::string_view const input = R"(module Test;
+
+struct Pair
+{
+    first: Int32 = 0;
+    second: Float32 = 0.0f32;
+}
+
+type_constructor Node(T: Type)
+{
+    return struct
+    {
+        value: T = {};
+    };
+}
+
+function_constructor size_of_type(T: Type)
+{
+    return function () -> (size: Uint64)
+    {
+        return @size_of::<T>();
+    };
+}
+
+function_constructor to_int(T: Type)
+{
+    return function (value: T) -> (result: Int32)
+    {
+        var copy: Int32 = value;
+        return copy;
+    };
+}
+
+function_constructor element_size(T: Type)
+{
+    return function () -> (size: Uint64)
+    {
+        return size_of_type::<@element_type::<T>()>();
+    };
+}
+
+function_constructor members_to_int(T: Type)
+{
+    return function (pair: T) -> ()
+    {
+        var a = to_int::<@member_type::<T>(0u64)>(pair.first);
+        var b = to_int::<@member_type::<T>(1u64)>(pair.second);
+    };
+}
+
+function_constructor total_size(T: Type)
+{
+    return function () -> (size: Uint64)
+    {
+        mutable size = 0u64;
+        compile_time for i in 0u64 to @member_count::<T>()
+        {
+            size += size_of_type::<@member_type::<T>(i)>();
+        }
+        return size;
+    };
+}
+
+export function run(pair: Pair) -> (size: Uint64)
+{
+    members_to_int::<Pair>(pair);
+    var a = element_size::<Array_slice::<Uint64>>();
+    var b = element_size::<*Node::<Int32>>();
+    var c = size_of_type::<@member_type::<Node::<Int32>>(0u64)>();
+    return a + b + c + total_size::<Pair>();
+}
+)";
+
+        std::pmr::vector<iris::compiler::Diagnostic> const expected_diagnostics =
+        {
+            create_error(create_source_range(29, 27, 29, 32), "Expression type 'Float32' does not match expected type 'Int32'.", Diagnostic_code::Type_mismatch),
+        };
+
+        test_validate_module(input, {}, expected_diagnostics);
+    }
+
     TEST_CASE("Validates an endless instantiation of a function constructor", "[Validation][Function_constructor]")
     {
         std::string_view const input = R"(module Test;

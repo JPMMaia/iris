@@ -1,0 +1,92 @@
+module generic_type_arguments;
+
+import generic_type_arguments.things as things;
+
+function_constructor size_of_type(T: Type)
+{
+    return function() -> (size: Uint64)
+    {
+        return @size_of::<T>();
+    };
+}
+
+// The type argument is a type instance built from the parameter.
+function_constructor node_size(T: Type)
+{
+    return function() -> (size: Uint64)
+    {
+        return size_of_type::<things.Node::<T>>();
+    };
+}
+
+// The type argument is a reflection call.
+function_constructor element_size(T: Type)
+{
+    return function() -> (size: Uint64)
+    {
+        return size_of_type::<@element_type::<T>()>();
+    };
+}
+
+function_constructor first_member_size(T: Type)
+{
+    return function() -> (size: Uint64)
+    {
+        return size_of_type::<@member_type::<T>(0u64)>();
+    };
+}
+
+// Here the type argument is only known once the loop is unrolled.
+function_constructor members_size(T: Type)
+{
+    return function() -> (size: Uint64)
+    {
+        mutable size = 0u64;
+        compile_time for index in 0u64 to @member_count::<T>()
+        {
+            size += size_of_type::<@member_type::<T>(index)>();
+        }
+        return size;
+    };
+}
+
+function_constructor member_count(T: Type)
+{
+    return function() -> (count: Uint64)
+    {
+        return @member_count::<T>();
+    };
+}
+
+@test
+function test_type_instance_as_argument() -> ()
+{
+    check(node_size::<Int32>() == 16u64);
+    check(node_size::<Constant_array::<Uint64, 2>>() == 24u64);
+}
+
+@test
+function test_reflection_call_as_argument() -> ()
+{
+    check(element_size::<Array_slice::<Uint64>>() == 8u64);
+    check(element_size::<*Int16>() == 2u64);
+    check(first_member_size::<things.Pair>() == 8u64);
+    check(first_member_size::<things.Node::<Int16>>() == 2u64);
+    check(members_size::<things.Pair>() == 12u64);
+}
+
+@test
+function test_alias_as_argument() -> ()
+{
+    check(member_count::<things.Pair_alias>() == 2u64);
+    check(member_count::<things.Node_alias>() == 2u64);
+    check(first_member_size::<things.Pair_alias>() == 8u64);
+    check(first_member_size::<things.Node_alias>() == 4u64);
+    check(members_size::<things.Node_alias>() == 12u64);
+}
+
+@unique_name("main")
+export function main() -> (result: Int32)
+{
+    return node_size::<Int32>() as Int32 - 16;
+}

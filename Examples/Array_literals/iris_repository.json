@@ -1,0 +1,9 @@
+{
+    "name": "Array_literals",
+    "artifacts": [
+        {
+            "name": "array_literals",
+            "location": "app/iris_artifact.json"
+        }
+    ]
+}

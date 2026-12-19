@@ -1,0 +1,20 @@
+module generic_type_arguments.things;
+
+export struct Pair
+{
+    first: Int64 = 0i64;
+    second: Int32 = 0;
+}
+
+export type_constructor Node(T: Type)
+{
+    return struct
+    {
+        value: T = {};
+        next: Uint64 = 0u64;
+    };
+}
+
+export using Pair_alias = Pair;
+export using Node_of_int = Node::<Int32>;
+export using Node_alias = Node_of_int;
