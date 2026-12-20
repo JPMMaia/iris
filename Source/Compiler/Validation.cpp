@@ -320,6 +320,27 @@ namespace iris::compiler
         return iris::is_c_string(is_first_c_string ? second_underlying_type.value() : first_underlying_type.value());
     }
 
+    // A C_string compared with null. A C_string is never null, even in unsafe code, because the
+    // builtins that create one from a pointer return an Optional::<C_string>.
+    static bool is_c_string_null_comparison(
+        Declaration_database const& declaration_database,
+        std::optional<iris::Type_reference> const& first,
+        std::optional<iris::Type_reference> const& second
+    )
+    {
+        if (!first.has_value() || !second.has_value())
+            return false;
+
+        std::optional<iris::Type_reference> const first_underlying_type = get_underlying_type(declaration_database, first.value());
+        std::optional<iris::Type_reference> const second_underlying_type = get_underlying_type(declaration_database, second.value());
+        if (!first_underlying_type.has_value() || !second_underlying_type.has_value())
+            return false;
+
+        return
+            (iris::is_c_string_type_reference(first_underlying_type.value()) && is_null_pointer_type(second_underlying_type.value())) ||
+            (is_null_pointer_type(first_underlying_type.value()) && iris::is_c_string_type_reference(second_underlying_type.value()));
+    }
+
     // A C_string converts to *C_char and to Optional::<C_string> wherever a value is stored, even
     // where the types must otherwise be compatible.
     static bool is_c_string_conversion(
@@ -4939,7 +4960,21 @@ namespace iris::compiler
         bool const has_simd_operand =
             get_underlying_simd_type(parameters.declaration_database, left_hand_side_type_optional).has_value() ||
             get_underlying_simd_type(parameters.declaration_database, right_hand_side_type_optional).has_value();
-        
+
+        // Not a memory safety rule: a C_string cannot be null even in an unsafe block, and code
+        // generation has no comparison of a C_string with null.
+        if (is_equality_binary_operation(expression.operation) && is_c_string_null_comparison(parameters.declaration_database, left_hand_side_type_optional, right_hand_side_type_optional))
+        {
+            return
+            {
+                create_error_diagnostic(
+                    parameters.core_module.source_file_path,
+                    source_range,
+                    std::format("A C_string is never null, so this comparison is always {}. Use Optional::<C_string> for a string that may be missing.", expression.operation == iris::Binary_operation::Equal ? "false" : "true")
+                )
+            };
+        }
+
         if (!has_simd_operand && !are_compatible_types(parameters.declaration_database, left_hand_side_type_optional, right_hand_side_type_optional))
         {
             std::pmr::string const left_hand_side_type_name = iris::format_type_reference(parameters.core_module.dependencies, left_hand_side_type_optional, parameters.temporaries_allocator, parameters.temporaries_allocator);

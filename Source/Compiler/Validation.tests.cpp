@@ -4907,6 +4907,59 @@ export function run(a: C_string, b: C_string) -> ()
         test_validate_module(input, {}, expected_diagnostics);
     }
 
+    // A C_string is never null, whatever the memory safety level and even in an unsafe block, so
+    // comparing one with null is always an error. An Optional::<C_string> can be compared with null.
+    TEST_CASE("Validates that a C_string compared with null is never null", "[Validation][C_string][Null_safety]")
+    {
+        for (std::string_view const level : { "checked", "warn", "unchecked" })
+        {
+            std::string const input = std::format(R"(@memory_safety("{}")
+module Test;
+
+using Name = C_string;
+
+export function run(text: C_string, name: Name, maybe: Optional::<C_string>) -> ()
+{{
+    var a = text == null;
+    var b = null != text;
+    var c = name == null;
+    unsafe
+    {{
+        var d = text != null;
+    }}
+    var e = maybe == null;
+    var f = maybe != null;
+}}
+)", level);
+
+            auto const create = [](iris::Source_range const range, std::string_view const message) -> iris::compiler::Diagnostic
+            {
+                return iris::compiler::Diagnostic
+                {
+                    .range = range,
+                    .source = Diagnostic_source::Compiler,
+                    .severity = Diagnostic_severity::Error,
+                    .message = std::pmr::string{message},
+                    .related_information = {},
+                };
+            };
+
+            std::string_view const always_false = "A C_string is never null, so this comparison is always false. Use Optional::<C_string> for a string that may be missing.";
+            std::string_view const always_true = "A C_string is never null, so this comparison is always true. Use Optional::<C_string> for a string that may be missing.";
+
+            std::pmr::vector<iris::compiler::Diagnostic> expected_diagnostics =
+            {
+                create(create_source_range(8, 13, 8, 25), always_false),
+                create(create_source_range(9, 13, 9, 25), always_true),
+                create(create_source_range(10, 13, 10, 25), always_false),
+                create(create_source_range(13, 17, 13, 29), always_true),
+            };
+
+            INFO("memory_safety: " << level);
+            test_validate_module(input, {}, expected_diagnostics);
+        }
+    }
+
     static std::string create_c_string_zero_initialized_input(std::string_view const level, bool const is_unsafe)
     {
         std::string_view const body = is_unsafe ?
