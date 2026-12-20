@@ -2616,7 +2616,7 @@ namespace iris::compiler
         Access_expression const& data = std::get<iris::Access_expression>(expression.data);
         
         std::optional<Type_info> const type_info = get_expression_type_info(module_name, nullptr, scope, statement, statement.expressions[data.expression.expression_index], std::nullopt, declaration_database);
-        std::optional<iris::Type_reference> const type_reference = type_info.has_value() ? std::optional<iris::Type_reference>{type_info->type} : std::optional<iris::Type_reference>{std::nullopt};
+        std::optional<iris::Type_reference> const type_reference = type_info.has_value() ? std::optional<iris::Type_reference>{resolve_array_alias(declaration_database, type_info->type)} : std::optional<iris::Type_reference>{std::nullopt};
 
         bool const is_import_alias_or_enum_name = !type_reference.has_value();
         if (is_import_alias_or_enum_name)
@@ -3021,7 +3021,7 @@ namespace iris::compiler
         {
             iris::Dereference_and_access_expression const& dereference_and_access_expression = std::get<iris::Dereference_and_access_expression>(left_hand_side_expression.data);
 
-            std::optional<Type_info> const soa_type_info = get_expression_type_info(
+            std::optional<Type_info> soa_type_info = get_expression_type_info(
                 module_name,
                 nullptr,
                 scope,
@@ -3030,6 +3030,9 @@ namespace iris::compiler
                 std::nullopt,
                 declaration_database
             );
+            if (soa_type_info.has_value())
+                soa_type_info->type = resolve_array_alias(declaration_database, soa_type_info->type);
+
             if (
                 soa_type_info.has_value() &&
                 (
@@ -3081,7 +3084,7 @@ namespace iris::compiler
         }
 
         std::optional<Type_info> const lhs_type_info = get_expression_type_info(module_name, nullptr, scope, statement, statement.expressions[data.expression.expression_index], std::nullopt, declaration_database);;
-        std::optional<iris::Type_reference> const lhs_type_reference = lhs_type_info.has_value() ? std::optional<iris::Type_reference>{lhs_type_info->type} : std::optional<iris::Type_reference>{std::nullopt};
+        std::optional<iris::Type_reference> const lhs_type_reference = lhs_type_info.has_value() ? std::optional<iris::Type_reference>{resolve_array_alias(declaration_database, lhs_type_info->type)} : std::optional<iris::Type_reference>{std::nullopt};
         if (!lhs_type_reference.has_value())
             return std::nullopt;
 
@@ -3577,6 +3580,71 @@ namespace iris::compiler
         return create_optional(common);
     }
 
+    // The type two values meet as, in the arms of a ternary condition or the elements of an
+    // initializer list. Types are compared through their aliases, so an alias and its underlying
+    // type meet as the first one, as Analysis reports for a ternary. Two pointers to the same type,
+    // one of which may be mutable, meet as the non-mutable pointer; a pointer and null meet as an
+    // Optional of the pointer.
+    std::optional<Type_reference> common_value_type(
+        Declaration_database const& declaration_database,
+        Type_reference const& then_type,
+        Type_reference const& else_type
+    )
+    {
+        if (then_type == else_type)
+            return then_type;
+
+        std::optional<Type_reference> const then_underlying_type = get_underlying_type(declaration_database, then_type);
+        std::optional<Type_reference> const else_underlying_type = get_underlying_type(declaration_database, else_type);
+        if (!then_underlying_type.has_value() || !else_underlying_type.has_value())
+            return std::nullopt;
+
+        if (then_underlying_type.value() == else_underlying_type.value())
+            return then_type;
+
+        if (std::optional<Type_reference> const nullable_type = find_common_nullable_pointer_type(declaration_database, then_type, else_type))
+            return nullable_type;
+
+        // A C_string and a pointer to characters meet as a read-only *C_char.
+        {
+            bool const is_then_c_string = is_c_string_type_reference(then_underlying_type.value());
+            bool const is_else_c_string = is_c_string_type_reference(else_underlying_type.value());
+            Type_reference const& other_type = is_then_c_string ? else_underlying_type.value() : then_underlying_type.value();
+            if ((is_then_c_string || is_else_c_string) && is_c_string(other_type))
+                return create_c_char_pointer_type_reference(false);
+        }
+
+        if (std::holds_alternative<Pointer_type>(then_underlying_type->data) && std::holds_alternative<Pointer_type>(else_underlying_type->data))
+        {
+            Pointer_type const& then_pointer = std::get<Pointer_type>(then_underlying_type->data);
+            Pointer_type const& else_pointer = std::get<Pointer_type>(else_underlying_type->data);
+            if (then_pointer.element_type == else_pointer.element_type)
+            {
+                // The underlying type, since then_type may be an alias whose data is not a Pointer_type.
+                Type_reference common = then_underlying_type.value();
+                std::get<Pointer_type>(common.data).is_mutable = false;
+                return common;
+            }
+        }
+
+        return std::nullopt;
+    }
+
+    iris::Type_reference resolve_array_alias(
+        iris::Declaration_database const& declaration_database,
+        iris::Type_reference const& type
+    )
+    {
+        if (!std::holds_alternative<iris::Custom_type_reference>(type.data))
+            return type;
+
+        std::optional<iris::Type_reference> underlying_type = get_underlying_type(declaration_database, type);
+        if (!underlying_type.has_value() || std::holds_alternative<iris::Custom_type_reference>(underlying_type->data) || std::holds_alternative<iris::Type_instance>(underlying_type->data))
+            return type;
+
+        return std::move(underlying_type.value());
+    }
+
     std::optional<iris::Type_reference> get_array_literal_element_type(
         iris::Declaration_database const& declaration_database,
         std::optional<iris::Type_reference> const& array_type
@@ -3777,9 +3845,11 @@ namespace iris::compiler
 
         iris::Pointer_type const& pointer_type = std::get<iris::Pointer_type>(left_side_type->data);
 
-        std::optional<Type_reference> const left_side_value_type = remove_pointer(left_side_type.value());
+        std::optional<Type_reference> left_side_value_type = remove_pointer(left_side_type.value());
         if (!left_side_value_type.has_value())
             return std::nullopt;
+
+        left_side_value_type = resolve_array_alias(declaration_database, left_side_value_type.value());
 
         // `p->length`, `p->capacity` and `p->push(...)` on a *Fixed_capacity_array. The methods
         // can mutate only through a *mutable pointer, which validation checks.
@@ -4229,8 +4299,10 @@ namespace iris::compiler
         if (!type_to_instantiate.has_value())
             return std::nullopt;
 
+        iris::Type_reference const array_type = resolve_array_alias(declaration_database, type_to_instantiate.value());
+
         // A String_view has the layout of an Array_slice, so `{}` gives an empty view.
-        if (std::holds_alternative<iris::Array_slice_type>(type_to_instantiate->data) || iris::is_string_view_type_reference(type_to_instantiate.value()))
+        if (std::holds_alternative<iris::Array_slice_type>(array_type.data) || iris::is_string_view_type_reference(array_type))
         {
             return Type_info
             {
@@ -4239,10 +4311,10 @@ namespace iris::compiler
             };
         }
 
-        if (std::holds_alternative<iris::Optional_type>(type_to_instantiate->data) ||
-            std::holds_alternative<iris::Fixed_capacity_array_type>(type_to_instantiate->data) ||
-            std::holds_alternative<iris::Simd_type>(type_to_instantiate->data) ||
-            std::holds_alternative<iris::Simd_mask_type>(type_to_instantiate->data))
+        if (std::holds_alternative<iris::Optional_type>(array_type.data) ||
+            std::holds_alternative<iris::Fixed_capacity_array_type>(array_type.data) ||
+            std::holds_alternative<iris::Simd_type>(array_type.data) ||
+            std::holds_alternative<iris::Simd_mask_type>(array_type.data))
         {
             return Type_info
             {
@@ -4251,7 +4323,7 @@ namespace iris::compiler
             };
         }
 
-        if (std::holds_alternative<iris::Soa_array_type>(type_to_instantiate->data))
+        if (std::holds_alternative<iris::Soa_array_type>(array_type.data))
         {
             return Type_info
             {
@@ -4260,7 +4332,7 @@ namespace iris::compiler
             };
         }
 
-        if (std::holds_alternative<iris::Soa_array_view_type>(type_to_instantiate->data))
+        if (std::holds_alternative<iris::Soa_array_view_type>(array_type.data))
         {
             return Type_info
             {
@@ -4269,7 +4341,7 @@ namespace iris::compiler
             };
         }
 
-        if (is_primitive_type(type_to_instantiate.value()) || is_constant_array_type_reference(type_to_instantiate.value()))
+        if (is_primitive_type(array_type) || is_constant_array_type_reference(array_type))
         {
             return Type_info
             {

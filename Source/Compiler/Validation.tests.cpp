@@ -8003,6 +8003,312 @@ function run() -> ()
         test_validate_module(input, {}, expected_diagnostics);
     }
 
+    TEST_CASE("Array aliases can be indexed and viewed like the type they name", "[Validation][Access_array_expression]")
+    {
+        std::string_view const input = R"(module Test;
+
+struct P
+{
+    x: Int32 = 0;
+}
+
+using Ps = Constant_array::<P, 2>;
+using Ps_alias = Ps;
+using Slice = Array_slice::<P>;
+using Fixed = Fixed_capacity_array::<P, 2>;
+using Soa = Soa_array::<P, 2>;
+using Soa_view = Soa_array_view::<mutable P>;
+
+function make(x: Int32) -> (p: P)
+{
+    return { x: x };
+}
+
+function read(a: Ps_alias, b: Slice, c: Soa_view, d: *Ps, e: *mutable Fixed) -> (sum: Int32)
+{
+    var whole: Slice = a.view(0u64, 2u64);
+    var part = d->view(0u64, 1u64);
+    e->push(make(1));
+    var count: Uint64 = b.length + c.length + e->length + whole.length;
+    return a[0].x + b[0].x + c[0].x + c->x[1] + part[0].x;
+}
+
+function write() -> ()
+{
+    mutable a: Ps_alias = [];
+    a[0].x = 1;
+    a[1] = { x: 2 };
+    mutable b: Fixed = {};
+    b.push(make(1));
+    b[0].x = 2;
+    mutable c: Soa = [];
+    c[0] = { x: 3 };
+    c->x[1] = 4;
+    var view: Soa_view = c.view();
+    view->x[0] = 5;
+    var length: Uint64 = c.length;
+}
+)";
+
+        test_validate_module(input, {}, {});
+    }
+
+    TEST_CASE("Validates members and mutability through array aliases", "[Validation][Access_array_expression]")
+    {
+        std::string_view const input = R"(module Test;
+
+using Values = Constant_array::<Int32, 2>;
+
+function run(a: Values) -> ()
+{
+    a[0] = 1;
+    a.size;
+}
+)";
+
+        std::pmr::vector<iris::compiler::Diagnostic> const expected_diagnostics =
+        {
+            create_error(create_source_range(7, 5, 7, 13), "Cannot modify non-mutable value."),
+            create_error(create_source_range(8, 5, 8, 11), "Member 'size' does not exist in the type 'Values'."),
+        };
+
+        test_validate_module(input, {}, expected_diagnostics);
+    }
+
+    TEST_CASE("Validates that the elements of an array literal have a common type", "[Validation][Constant_array_expression]")
+    {
+        std::string_view const input = R"(module Test;
+
+struct P
+{
+    x: Int32 = 0;
+}
+
+function make() -> (p: P)
+{
+    return {};
+}
+
+function nothing() -> () {}
+function take(v: Array_slice::<P>) -> () {}
+
+function run() -> ()
+{
+    var a = [1, true, 2, 3.0f32];
+    var b = [1, nothing()];
+    var c: Constant_array::<P, 2> = [make(), 3];
+    take([make(), 4]);
+    var d: Soa_array::<P, 2> = [make(), 5];
+}
+)";
+
+        auto const create_expected = [](std::uint32_t const line, std::uint32_t const start, std::uint32_t const end, std::string_view const first, std::string_view const other)
+        {
+            return create_error(create_source_range(line, start, line, end), std::format("Type mismatch between elements of the array. The first element has type '{}' but this one has type '{}'.", first, other), Diagnostic_code::Type_mismatch);
+        };
+
+        std::pmr::vector<iris::compiler::Diagnostic> const expected_diagnostics =
+        {
+            create_expected(18, 17, 21, "Int32", "Bool"),
+            create_expected(18, 26, 32, "Int32", "Float32"),
+            create_expected(19, 17, 26, "Int32", "Void"),
+            create_expected(20, 46, 47, "P", "Int32"),
+            create_expected(21, 19, 20, "P", "Int32"),
+            create_expected(22, 41, 42, "P", "Int32"),
+        };
+
+        test_validate_module(input, {}, expected_diagnostics);
+    }
+
+    TEST_CASE("Array literals accept elements that meet in a common type", "[Validation][Constant_array_expression]")
+    {
+        std::string_view const input = R"(module Test;
+
+using Number = Int32;
+
+function run(p: *Int32, q: *mutable Int32, s: C_string, c: *C_char, n: Number) -> ()
+{
+    var a = [p, null];
+    var b = [null, p];
+    var d = [p, q];
+    var e = [s, c];
+    var h = [1, n];
+    var j: Constant_array::<Optional::<*Int32>, 2> = [p, null];
+}
+)";
+
+        test_validate_module(input, {}, {});
+    }
+
+    TEST_CASE("Allows a Soa_array where it keeps its own storage", "[Validation][Soa_array]")
+    {
+        std::string_view const input = R"(module Test;
+
+struct P
+{
+    x: Int32 = 0;
+}
+
+using Soa = Soa_array::<P, 2>;
+
+struct Holder
+{
+    points: Soa = [];
+}
+
+struct Holders
+{
+    slice: Array_slice::<Holder> = {};
+}
+
+function count(holders: Array_slice::<Holder>) -> (count: Uint64)
+{
+    return holders.length;
+}
+
+function read(view: Soa_array_view::<P>, pointer: *Holder) -> (sum: Int32)
+{
+    return view[0].x;
+}
+
+function run() -> ()
+{
+    mutable a: Soa = [];
+    mutable b: Soa_array::<P, 2> = {};
+    var c: Soa = [{ x: 1 }, { x: 2 }];
+    var d: Holder = {};
+    var e: Holder = { points: [{ x: 1 }, { x: 2 }] };
+    var f: Constant_array::<Holder, 2> = [{}, { points: [] }];
+    a[0] = c[1];
+    a->x[1] = b->x[0];
+    var length = a.length;
+    var data = a.data;
+    var sum = read(a.view(), &d);
+    var pointer = &a;
+    var holder_count = count(f);
+    var slice: Array_slice::<Holder> = f;
+    var holders: Holders = { slice: f };
+}
+)";
+
+        test_validate_module(input, {}, {});
+    }
+
+    TEST_CASE("Rejects uses that share or outlive the storage of a Soa_array", "[Validation][Soa_array]")
+    {
+        std::string_view const input = R"(module Test;
+
+struct P
+{
+    x: Int32 = 0;
+}
+
+using Soa = Soa_array::<P, 2>;
+
+struct Holder
+{
+    points: Soa = [];
+}
+
+function_constructor identity(T: Type)
+{
+    return function (value: T) -> (result: T)
+    {
+        return value;
+    };
+}
+
+function give() -> (points: Soa)
+{
+    return [{ x: 1 }, { x: 2 }];
+}
+
+lambda Read(index: Uint64) -> (x: Int32);
+function take(holder: Holder) -> () {}
+
+function write(pointer: *mutable Soa, holder: *mutable Holder) -> ()
+{
+    *pointer = [{ x: 1 }, { x: 2 }];
+    holder->points = [];
+    *holder = {};
+}
+
+function run() -> ()
+{
+    mutable a: Soa = [];
+    var b = a;
+    var c: Soa = a;
+    var d: Holder = { points: a };
+    var e: Constant_array::<Holder, 2> = [{}, d];
+    var f = e[0];
+    take({});
+    identity::<Holder>(d);
+    mutable g: Fixed_capacity_array::<Holder, 2> = {};
+    g.push(d);
+    var h: Optional::<Holder> = d;
+    var i: Read = lambda (index) => a[index].x;
+}
+)";
+
+        std::string_view const reason = "The elements of a Soa_array are stored on the stack of the function that declares it. Use a pointer or a Soa_array_view instead.";
+        auto const create_expected = [&](std::uint32_t const line, std::uint32_t const start, std::uint32_t const end, std::string_view const message)
+        {
+            return create_error(create_source_range(line, start, line, end), std::format("{} {}", message, reason));
+        };
+
+        std::pmr::vector<iris::compiler::Diagnostic> const expected_diagnostics =
+        {
+            create_expected(23, 29, 32, "Cannot return a 'Soa' by value."),
+            create_expected(29, 23, 29, "Cannot pass a 'Holder' by value."),
+            create_expected(33, 5, 36, "Cannot assign a 'Soa' by value."),
+            create_expected(34, 5, 24, "Cannot assign a 'Soa' by value."),
+            create_expected(35, 5, 17, "Cannot assign a 'Holder' by value."),
+            create_expected(41, 13, 14, "Cannot copy a 'Soa' by value."),
+            create_expected(42, 18, 19, "Cannot copy a 'Soa' by value."),
+            create_expected(43, 31, 32, "Cannot copy a 'Soa' by value."),
+            create_expected(44, 47, 48, "Cannot copy a 'Holder' by value."),
+            create_expected(45, 13, 17, "Cannot copy a 'Holder' by value."),
+            create_expected(46, 10, 12, "Cannot pass a 'Holder' by value."),
+            create_expected(47, 24, 25, "Cannot pass a 'Holder' by value."),
+            create_expected(49, 12, 13, "Cannot pass a 'Holder' by value."),
+            create_expected(50, 33, 34, "Cannot copy a 'Holder' by value."),
+            create_expected(51, 19, 47, "Cannot capture a 'Soa' by value."),
+        };
+
+        test_validate_module(input, {}, expected_diagnostics);
+    }
+
+    TEST_CASE("Rejects global variables that hold a Soa_array", "[Validation][Soa_array]")
+    {
+        std::string_view const input = R"(module Test;
+
+struct P
+{
+    x: Int32 = 0;
+}
+
+using Soa = Soa_array::<P, 2>;
+
+struct Holder
+{
+    points: Soa = [];
+}
+
+mutable a: Soa = [];
+var b: Soa_array::<P, 2> = [{ x: 1 }, { x: 2 }];
+var c: Holder = {};
+)";
+
+        std::pmr::vector<iris::compiler::Diagnostic> const expected_diagnostics =
+        {
+            create_error(create_source_range(15, 18, 15, 20), "Global variable 'a' of type 'Soa' holds a Soa_array, which is only supported in local variables."),
+            create_error(create_source_range(16, 28, 16, 48), "Global variable 'b' of type 'Soa_array::<P, 2>' holds a Soa_array, which is only supported in local variables."),
+            create_error(create_source_range(17, 17, 17, 19), "Global variable 'c' of type 'Holder' holds a Soa_array, which is only supported in local variables."),
+        };
+
+        test_validate_module(input, {}, expected_diagnostics);
+    }
+
     TEST_CASE("Type names that start with Int or Uint are only integers when they name one", "[Validation][Integer_type]")
     {
         std::string_view const input = R"(module Test;

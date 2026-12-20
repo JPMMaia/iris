@@ -424,6 +424,20 @@ namespace iris::compiler
 
     // The null safety rules for the initial value of a global or the default of a struct member,
     // which are not validated as part of a function body.
+    static bool contains_soa_array(
+        Declaration_database const& declaration_database,
+        iris::Type_reference const& type,
+        std::uint32_t const depth
+    );
+
+    static std::pmr::vector<iris::compiler::Diagnostic> validate_soa_array_function_type(
+        iris::Module const& core_module,
+        iris::Function_type const& function_type,
+        std::optional<iris::Source_range> const& source_range,
+        Declaration_database const& declaration_database,
+        std::pmr::polymorphic_allocator<> const& temporaries_allocator
+    );
+
     static std::pmr::vector<iris::compiler::Diagnostic> validate_null_safety_of_declared_value(
         iris::Module const& core_module,
         Declaration_database const& declaration_database,
@@ -1867,6 +1881,23 @@ namespace iris::compiler
             temporaries_allocator
         );
 
+        std::optional<iris::Type_reference> const variable_type = declaration.type.has_value() ? declaration.type : get_expression_type_from_type_info(expression_types, 0);
+        if (variable_type.has_value() && contains_soa_array(declaration_database, variable_type.value(), 0))
+        {
+            return
+            {
+                create_error_diagnostic(
+                    core_module.source_file_path,
+                    get_statement_source_range(declaration.initial_value),
+                    std::format(
+                        "Global variable '{}' of type '{}' holds a Soa_array, which is only supported in local variables.",
+                        declaration.name,
+                        iris::format_type_reference(core_module.dependencies, variable_type, temporaries_allocator, temporaries_allocator)
+                    )
+                )
+            };
+        }
+
         bool const is_compile_time = is_computable_at_compile_time(
             core_module,
             {},
@@ -2196,6 +2227,17 @@ namespace iris::compiler
         std::pmr::vector<iris::compiler::Diagnostic> diagnostics{temporaries_allocator};
 
         // TODO validate parameters
+
+        {
+            std::pmr::vector<iris::compiler::Diagnostic> soa_array_diagnostics = validate_soa_array_function_type(
+                core_module,
+                declaration.type,
+                declaration.source_location.has_value() ? std::optional<iris::Source_range>{ declaration.source_location->range } : std::nullopt,
+                declaration_database,
+                temporaries_allocator
+            );
+            diagnostics.insert(diagnostics.end(), std::make_move_iterator(soa_array_diagnostics.begin()), std::make_move_iterator(soa_array_diagnostics.end()));
+        }
 
         {
             Scope scope
@@ -2911,8 +2953,10 @@ namespace iris::compiler
         if (pointer.element_type.empty())
             return {};
 
+        iris::Type_reference const array_type = resolve_array_alias(parameters.declaration_database, pointer.element_type[0]);
+
         bool is_known_member = false;
-        if (std::holds_alternative<iris::Fixed_capacity_array_type>(pointer.element_type[0].data))
+        if (std::holds_alternative<iris::Fixed_capacity_array_type>(array_type.data))
         {
             is_known_member =
                 expression.member_name == "length" ||
@@ -2920,7 +2964,7 @@ namespace iris::compiler
                 expression.member_name == "view" ||
                 iris::get_fixed_capacity_array_method_builtin_name(expression.member_name).has_value();
         }
-        else if (std::holds_alternative<iris::Constant_array_type>(pointer.element_type[0].data))
+        else if (std::holds_alternative<iris::Constant_array_type>(array_type.data))
         {
             is_known_member = expression.member_name == "view";
         }
@@ -3036,10 +3080,225 @@ namespace iris::compiler
         Validate_expression_parameters const& parameters
     );
 
+    // Whether a value of this type is, or has inside it, a Soa_array. Pointers and views only refer to one.
+    static bool contains_soa_array(
+        Declaration_database const& declaration_database,
+        iris::Type_reference const& type,
+        std::uint32_t const depth
+    )
+    {
+        if (depth > 16)
+            return false;
+
+        std::optional<iris::Type_reference> const underlying_type = get_underlying_type(declaration_database, type);
+        if (!underlying_type.has_value())
+            return false;
+
+        iris::Type_reference const& value = underlying_type.value();
+
+        auto const any_contains = [&](std::pmr::vector<iris::Type_reference> const& types) -> bool
+        {
+            return std::any_of(types.begin(), types.end(), [&](iris::Type_reference const& current) { return contains_soa_array(declaration_database, current, depth + 1); });
+        };
+
+        if (std::holds_alternative<iris::Soa_array_type>(value.data))
+            return true;
+
+        if (std::holds_alternative<iris::Constant_array_type>(value.data))
+            return any_contains(std::get<iris::Constant_array_type>(value.data).value_type);
+
+        if (std::holds_alternative<iris::Fixed_capacity_array_type>(value.data))
+            return any_contains(std::get<iris::Fixed_capacity_array_type>(value.data).value_type);
+
+        if (std::holds_alternative<iris::Optional_type>(value.data))
+            return any_contains(std::get<iris::Optional_type>(value.data).value_type);
+
+        if (!std::holds_alternative<iris::Custom_type_reference>(value.data) && !std::holds_alternative<iris::Type_instance>(value.data))
+            return false;
+
+        std::pmr::vector<iris::Declaration_instance_storage> temporary_storage;
+        std::optional<Declaration> const declaration = find_declaration_to_instantiate(declaration_database, value, temporary_storage);
+        if (!declaration.has_value())
+            return false;
+
+        if (std::holds_alternative<iris::Struct_declaration const*>(declaration->data))
+            return any_contains(std::get<iris::Struct_declaration const*>(declaration->data)->member_types);
+
+        if (std::holds_alternative<iris::Union_declaration const*>(declaration->data))
+            return any_contains(std::get<iris::Union_declaration const*>(declaration->data)->member_types);
+
+        return false;
+    }
+
+    static iris::compiler::Diagnostic create_soa_array_storage_diagnostic(
+        iris::Module const& core_module,
+        std::optional<iris::Source_range> const& source_range,
+        std::string_view const action,
+        iris::Type_reference const& type,
+        std::pmr::polymorphic_allocator<> const& temporaries_allocator
+    )
+    {
+        return create_error_diagnostic(
+            core_module.source_file_path,
+            source_range,
+            std::format(
+                "Cannot {} a '{}' by value. The elements of a Soa_array are stored on the stack of the function that declares it. Use a pointer or a Soa_array_view instead.",
+                action,
+                iris::format_type_reference(core_module.dependencies, type, temporaries_allocator, temporaries_allocator)
+            )
+        );
+    }
+
+    static std::pmr::vector<iris::compiler::Diagnostic> validate_soa_array_function_type(
+        iris::Module const& core_module,
+        iris::Function_type const& function_type,
+        std::optional<iris::Source_range> const& source_range,
+        Declaration_database const& declaration_database,
+        std::pmr::polymorphic_allocator<> const& temporaries_allocator
+    )
+    {
+        std::pmr::vector<iris::compiler::Diagnostic> diagnostics{temporaries_allocator};
+
+        auto const validate_types = [&](std::pmr::vector<iris::Type_reference> const& types, std::string_view const action) -> void
+        {
+            for (iris::Type_reference const& type : types)
+            {
+                if (contains_soa_array(declaration_database, type, 0))
+                    diagnostics.push_back(create_soa_array_storage_diagnostic(core_module, type.source_range.has_value() ? type.source_range : source_range, action, type, temporaries_allocator));
+            }
+        };
+
+        validate_types(function_type.input_parameter_types, "pass");
+        validate_types(function_type.output_parameter_types, "return");
+
+        return diagnostics;
+    }
+
+    // A Soa_array value only points at its elements, so a copy shares them, and a copy that outlives
+    // the function that made the array points at dead stack memory. Only a literal makes new storage,
+    // and only a local variable keeps it. Function signatures are checked where they are declared.
+    static std::pmr::vector<iris::compiler::Diagnostic> validate_soa_array_storage(
+        Validate_expression_parameters const& parameters
+    )
+    {
+        std::pmr::vector<iris::compiler::Diagnostic> diagnostics{parameters.temporaries_allocator};
+        iris::Expression const& expression = parameters.statement.expressions[parameters.expression_index];
+
+        auto const report_if_soa_array = [&](std::string_view const action, std::optional<iris::Type_reference> const& type, std::optional<iris::Source_range> const& source_range) -> void
+        {
+            if (type.has_value() && contains_soa_array(parameters.declaration_database, type.value(), 0))
+                diagnostics.push_back(create_soa_array_storage_diagnostic(parameters.core_module, source_range, action, type.value(), parameters.temporaries_allocator));
+        };
+
+        auto const is_literal = [](iris::Statement const& statement, std::size_t expression_index) -> bool
+        {
+            while (std::holds_alternative<iris::Parenthesis_expression>(statement.expressions[expression_index].data))
+                expression_index = std::get<iris::Parenthesis_expression>(statement.expressions[expression_index].data).expression.expression_index;
+
+            return
+                std::holds_alternative<iris::Constant_array_expression>(statement.expressions[expression_index].data) ||
+                std::holds_alternative<iris::Instantiate_expression>(statement.expressions[expression_index].data);
+        };
+
+        // An array that converts to a slice is not copied: the slice refers to it.
+        auto const is_stored_as_type_without_soa_array = [&](iris::Expression_index const value) -> bool
+        {
+            std::optional<iris::Type_reference> const expected_type = get_type_to_instantiate(
+                parameters.core_module.name,
+                parameters.function_declaration,
+                parameters.scope,
+                parameters.statement,
+                parameters.statement.expressions[value.expression_index],
+                parameters.expected_statement_type,
+                parameters.declaration_database
+            );
+            return expected_type.has_value() && !contains_soa_array(parameters.declaration_database, expected_type.value(), 0);
+        };
+
+        auto const report_value_if_soa_array = [&](std::string_view const action, iris::Expression_index const value) -> void
+        {
+            std::optional<iris::Type_reference> const type = get_expression_type_from_type_info(parameters.expression_types, value);
+            if (type.has_value() && contains_soa_array(parameters.declaration_database, type.value(), 0) && !is_stored_as_type_without_soa_array(value))
+                diagnostics.push_back(create_soa_array_storage_diagnostic(parameters.core_module, parameters.statement.expressions[value.expression_index].source_range, action, type.value(), parameters.temporaries_allocator));
+        };
+
+        auto const validate_copy = [&](iris::Expression_index const value) -> void
+        {
+            if (!is_literal(parameters.statement, value.expression_index))
+                report_value_if_soa_array("copy", value);
+        };
+
+        if (std::holds_alternative<iris::Variable_declaration_expression>(expression.data))
+        {
+            validate_copy(std::get<iris::Variable_declaration_expression>(expression.data).right_hand_side);
+        }
+        else if (std::holds_alternative<iris::Variable_declaration_with_type_expression>(expression.data))
+        {
+            validate_copy(std::get<iris::Variable_declaration_with_type_expression>(expression.data).right_hand_side);
+        }
+        else if (std::holds_alternative<iris::Instantiate_expression>(expression.data))
+        {
+            for (iris::Instantiate_member_value_pair const& pair : std::get<iris::Instantiate_expression>(expression.data).members)
+                validate_copy(pair.value);
+        }
+        else if (std::holds_alternative<iris::Constant_array_expression>(expression.data))
+        {
+            for (iris::Statement const& element : std::get<iris::Constant_array_expression>(expression.data).array_data)
+            {
+                if (element.expressions.empty() || is_literal(element, 0))
+                    continue;
+
+                std::optional<iris::Type_reference> const type = get_expression_type(parameters.core_module.name, parameters.function_declaration, parameters.scope, element, std::nullopt, parameters.declaration_database);
+                report_if_soa_array("copy", type, get_statement_source_range(element));
+            }
+        }
+        else if (std::holds_alternative<iris::Assignment_expression>(expression.data))
+        {
+            // Even a literal is rejected: the destination may be reached through a pointer, and so
+            // outlive the storage of the literal.
+            iris::Assignment_expression const& assignment_expression = std::get<iris::Assignment_expression>(expression.data);
+            report_if_soa_array("assign", get_expression_type_from_type_info(parameters.expression_types, assignment_expression.left_hand_side), expression.source_range);
+        }
+        else if (std::holds_alternative<iris::Call_expression>(expression.data))
+        {
+            for (iris::Expression_index const argument : std::get<iris::Call_expression>(expression.data).arguments)
+                report_value_if_soa_array("pass", argument);
+        }
+        else if (std::holds_alternative<iris::Lambda_expression>(expression.data))
+        {
+            for (std::pmr::string const& name : get_lambda_captures(std::get<iris::Lambda_expression>(expression.data), parameters.scope))
+            {
+                Variable const* const variable = find_variable_from_scope(parameters.scope, name);
+                if (variable != nullptr)
+                    report_if_soa_array("capture", variable->type, expression.source_range);
+            }
+
+            std::optional<Type_info> const& type_info = parameters.expression_types[parameters.expression_index];
+            std::optional<iris::Lambda_type> const lambda_type = type_info.has_value() ? resolve_lambda_type(parameters.declaration_database, type_info->type) : std::nullopt;
+            if (lambda_type.has_value())
+            {
+                iris::Function_type const function_type
+                {
+                    .input_parameter_types = lambda_type->input_parameter_types,
+                    .output_parameter_types = lambda_type->output_parameter_types,
+                    .is_variadic = false,
+                };
+                std::pmr::vector<iris::compiler::Diagnostic> type_diagnostics = validate_soa_array_function_type(parameters.core_module, function_type, expression.source_range, parameters.declaration_database, parameters.temporaries_allocator);
+                diagnostics.insert(diagnostics.end(), std::make_move_iterator(type_diagnostics.begin()), std::make_move_iterator(type_diagnostics.end()));
+            }
+        }
+
+        return diagnostics;
+    }
+
     std::pmr::vector<iris::compiler::Diagnostic> validate_expression(
         Validate_expression_parameters const& parameters
     )
     {
+        std::pmr::vector<iris::compiler::Diagnostic> soa_array_diagnostics = validate_soa_array_storage(parameters);
+        if (!soa_array_diagnostics.empty())
+            return soa_array_diagnostics;
+
         std::pmr::vector<iris::compiler::Diagnostic> diagnostics = validate_expression_by_kind(parameters);
 
         std::pmr::vector<iris::compiler::Diagnostic> c_string_diagnostics = validate_c_string_indexing(parameters);
@@ -3702,6 +3961,58 @@ namespace iris::compiler
             diagnostics.insert(diagnostics.end(), element_diagnostics.begin(), element_diagnostics.end());
         }
 
+        if (!diagnostics.empty() || expression.array_data.empty())
+            return diagnostics;
+
+        auto const type_of_element = [&](iris::Statement const& element) -> std::optional<iris::Type_reference>
+        {
+            return get_expression_type(
+                parameters.core_module.name,
+                parameters.function_declaration,
+                parameters.scope,
+                element,
+                element_type,
+                parameters.declaration_database
+            );
+        };
+
+        // When the first element doesn't fit, the type of the whole array is the one to report.
+        std::optional<iris::Type_reference> const first_type = type_of_element(expression.array_data[0]);
+        if (!first_type.has_value() || (element_type.has_value() && !can_assign_type(parameters.declaration_database, element_type, first_type)))
+            return diagnostics;
+
+        // Code generation converts each element to the expected type, and then looks for a common type.
+        iris::Type_reference common_type = first_type.value();
+        for (std::size_t index = 1; index < expression.array_data.size(); ++index)
+        {
+            iris::Statement const& element = expression.array_data[index];
+            std::optional<iris::Type_reference> const type = type_of_element(element);
+
+            if (element_type.has_value() && type.has_value() && can_assign_type(parameters.declaration_database, element_type, type))
+                continue;
+
+            std::optional<iris::Type_reference> new_common_type = type.has_value() ? common_value_type(parameters.declaration_database, common_type, type.value()) : std::nullopt;
+            if (new_common_type.has_value())
+            {
+                common_type = std::move(new_common_type.value());
+                continue;
+            }
+
+            diagnostics.push_back(
+                create_error_diagnostic_with_code(
+                    parameters.core_module.source_file_path,
+                    get_statement_source_range(element),
+                    std::format(
+                        "Type mismatch between elements of the array. The first element has type '{}' but this one has type '{}'.",
+                        iris::format_type_reference(parameters.core_module.dependencies, first_type, parameters.temporaries_allocator, parameters.temporaries_allocator),
+                        iris::format_type_reference(parameters.core_module.dependencies, type, parameters.temporaries_allocator, parameters.temporaries_allocator)
+                    ),
+                    Diagnostic_code::Type_mismatch,
+                    create_diagnostic_mismatch_type_data(type, first_type)
+                )
+            );
+        }
+
         return diagnostics;
     }
 
@@ -3958,7 +4269,9 @@ namespace iris::compiler
                 }
             }
 
-            if (std::holds_alternative<iris::Array_slice_type>(left_hand_side_type->data) || iris::is_string_view_type_reference(left_hand_side_type.value()))
+            iris::Type_reference const array_type = resolve_array_alias(parameters.declaration_database, left_hand_side_type.value());
+
+            if (std::holds_alternative<iris::Array_slice_type>(array_type.data) || iris::is_string_view_type_reference(array_type))
             {
                 if (access_expression.member_name != "data" && access_expression.member_name != "length" && access_expression.member_name != "view")
                 {
@@ -3978,7 +4291,7 @@ namespace iris::compiler
                     };
                 }
             }
-            else if (std::holds_alternative<iris::Fixed_capacity_array_type>(left_hand_side_type->data))
+            else if (std::holds_alternative<iris::Fixed_capacity_array_type>(array_type.data))
             {
                 bool const is_known_member =
                     access_expression.member_name == "length" ||
@@ -4004,7 +4317,7 @@ namespace iris::compiler
                     };
                 }
             }
-            else if (std::holds_alternative<iris::Constant_array_type>(left_hand_side_type->data))
+            else if (std::holds_alternative<iris::Constant_array_type>(array_type.data))
             {
                 if (access_expression.member_name != "view")
                 {
@@ -4024,7 +4337,7 @@ namespace iris::compiler
                     };
                 }
             }
-            else if (std::holds_alternative<iris::Optional_type>(left_hand_side_type->data))
+            else if (std::holds_alternative<iris::Optional_type>(array_type.data))
             {
                 if (access_expression.member_name != "value" && access_expression.member_name != "has_value")
                 {
@@ -4044,7 +4357,7 @@ namespace iris::compiler
                     };
                 }
             }
-            else if (std::holds_alternative<iris::Soa_array_type>(left_hand_side_type->data))
+            else if (std::holds_alternative<iris::Soa_array_type>(array_type.data))
             {
                 if (access_expression.member_name != "data" && access_expression.member_name != "length" && access_expression.member_name != "view")
                 {
@@ -4064,7 +4377,7 @@ namespace iris::compiler
                     };
                 }
             }
-            else if (std::holds_alternative<iris::Soa_array_view_type>(left_hand_side_type->data))
+            else if (std::holds_alternative<iris::Soa_array_view_type>(array_type.data))
             {
                 if (access_expression.member_name != "data" && access_expression.member_name != "length" && access_expression.member_name != "start_index" && access_expression.member_name != "end_index" && access_expression.member_name != "view")
                 {
@@ -4878,20 +5191,29 @@ namespace iris::compiler
                 return std::nullopt;
 
             iris::Pointer_type const& pointer_type = std::get<iris::Pointer_type>(receiver_type_info.type.data);
-            if (pointer_type.element_type.empty() || !std::holds_alternative<iris::Fixed_capacity_array_type>(pointer_type.element_type[0].data))
+            if (pointer_type.element_type.empty())
+                return std::nullopt;
+
+            iris::Type_reference array_type = resolve_array_alias(parameters.declaration_database, pointer_type.element_type[0]);
+            if (!std::holds_alternative<iris::Fixed_capacity_array_type>(array_type.data))
                 return std::nullopt;
 
             return Type_info
             {
-                .type = pointer_type.element_type[0],
+                .type = std::move(array_type),
                 .is_mutable = pointer_type.is_mutable,
             };
         }
 
-        if (!std::holds_alternative<iris::Fixed_capacity_array_type>(receiver_type_info.type.data))
+        iris::Type_reference array_type = resolve_array_alias(parameters.declaration_database, receiver_type_info.type);
+        if (!std::holds_alternative<iris::Fixed_capacity_array_type>(array_type.data))
             return std::nullopt;
 
-        return receiver_type_info;
+        return Type_info
+        {
+            .type = std::move(array_type),
+            .is_mutable = receiver_type_info.is_mutable,
+        };
     }
 
     static std::optional<iris::Type_reference> get_fixed_capacity_array_method_receiver_value_type(
@@ -8015,7 +8337,9 @@ namespace iris::compiler
             };
         }
 
-        if (std::holds_alternative<iris::Fixed_capacity_array_type>(type_to_instantiate->data) && !expression.members.empty())
+        iris::Type_reference const array_type = resolve_array_alias(parameters.declaration_database, type_to_instantiate.value());
+
+        if (std::holds_alternative<iris::Fixed_capacity_array_type>(array_type.data) && !expression.members.empty())
         {
             return
             {
@@ -8027,7 +8351,7 @@ namespace iris::compiler
             };
         }
 
-        if (std::holds_alternative<iris::Soa_array_type>(type_to_instantiate->data) && expression.type == Instantiate_expression_type::Explicit)
+        if (std::holds_alternative<iris::Soa_array_type>(array_type.data) && expression.type == Instantiate_expression_type::Explicit)
         {
             return
             {
@@ -8039,8 +8363,8 @@ namespace iris::compiler
             };
         }
 
-        if (is_primitive_type(type_to_instantiate.value()) || is_constant_array_type_reference(type_to_instantiate.value()) || is_optional_represented_as_pointer(type_to_instantiate.value()) ||
-            is_simd_type_reference(type_to_instantiate.value()) || is_simd_mask_type_reference(type_to_instantiate.value()))
+        if (is_primitive_type(array_type) || is_constant_array_type_reference(array_type) || is_optional_represented_as_pointer(array_type) ||
+            is_simd_type_reference(array_type) || is_simd_mask_type_reference(array_type))
         {
             if (!expression.members.empty())
             {
@@ -8059,7 +8383,7 @@ namespace iris::compiler
         std::pmr::vector<iris::Declaration_instance_storage> temporary_storage{parameters.temporaries_allocator};
         std::optional<Declaration> const declaration_optional = find_declaration_to_instantiate(
             parameters.declaration_database,
-            type_to_instantiate.value(),
+            array_type,
             temporary_storage
         );
         if (!declaration_optional.has_value())
@@ -9221,20 +9545,22 @@ namespace iris::compiler
 
         iris::Type_reference const& type = type_optional.value();
 
+        iris::Type_reference const underlying_type = resolve_array_alias(parameters.declaration_database, type);
+
         if (
             std::holds_alternative<iris::Instantiate_expression>(right_hand_side.data) &&
-            !std::holds_alternative<iris::Array_slice_type>(type.data) &&
-            !iris::is_string_view_type_reference(type) &&
-            !std::holds_alternative<iris::Optional_type>(type.data) &&
-            !std::holds_alternative<iris::Fixed_capacity_array_type>(type.data) &&
-            !std::holds_alternative<iris::Soa_array_type>(type.data) &&
-            !std::holds_alternative<iris::Soa_array_view_type>(type.data) &&
-            !std::holds_alternative<iris::Constant_array_type>(type.data) &&
-            !std::holds_alternative<iris::Simd_type>(type.data) &&
-            !std::holds_alternative<iris::Simd_mask_type>(type.data) &&
-            !is_integer(type) && !is_floating_point(type) &&
-            !is_bool(type) && !is_c_bool(type) && !is_byte(type) && !is_decimal(type) &&
-            !is_pointer(type) && !is_null_pointer_type(type) && !is_function_pointer(type)
+            !std::holds_alternative<iris::Array_slice_type>(underlying_type.data) &&
+            !iris::is_string_view_type_reference(underlying_type) &&
+            !std::holds_alternative<iris::Optional_type>(underlying_type.data) &&
+            !std::holds_alternative<iris::Fixed_capacity_array_type>(underlying_type.data) &&
+            !std::holds_alternative<iris::Soa_array_type>(underlying_type.data) &&
+            !std::holds_alternative<iris::Soa_array_view_type>(underlying_type.data) &&
+            !std::holds_alternative<iris::Constant_array_type>(underlying_type.data) &&
+            !std::holds_alternative<iris::Simd_type>(underlying_type.data) &&
+            !std::holds_alternative<iris::Simd_mask_type>(underlying_type.data) &&
+            !is_integer(underlying_type) && !is_floating_point(underlying_type) &&
+            !is_bool(underlying_type) && !is_c_bool(underlying_type) && !is_byte(underlying_type) && !is_decimal(underlying_type) &&
+            !is_pointer(underlying_type) && !is_null_pointer_type(underlying_type) && !is_function_pointer(underlying_type)
         )
         {
             std::optional<Declaration> const declaration_optional = find_underlying_declaration(parameters.declaration_database, type);

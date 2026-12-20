@@ -23,7 +23,7 @@ Iterating over all X values now reads a single cache line with no wasted bytes.
 
 ## `Soa_array::<T, N>`
 
-An owning, fixed-size SoA container. `T` must be a struct; `N` is the number of elements (known at compile time).
+A fixed-size SoA container. `T` must be a struct; `N` is the number of elements (known at compile time).
 
 ```iris
 struct Particle
@@ -74,6 +74,22 @@ particles->y[3] = 2.0f32;
 var length = particles.length;   // compile-time N (Uint64)
 var data   = particles.data;     // raw pointer to the SoA memory block
 ```
+
+### Where a `Soa_array` can be used
+
+The elements are stored on the stack of the function that declares the array, and the `Soa_array` value refers to them. A copy would share the elements, and could outlive them. So a `Soa_array` can only be a local variable, or a member of a struct in a local variable, that is initialised from a literal (`[]`, `[...]` or `{}`).
+
+These are errors, also for a struct, union, array or `Optional` that contains a `Soa_array`:
+
+```iris
+var copy = particles;                                                   // error: copies it
+particles = [];                                                         // error: assigns a whole Soa_array
+function update(particles: Soa_array::<Particle, 4>) -> () {}           // error: passes it by value
+function create() -> (particles: Soa_array::<Particle, 4>) { ... }      // error: returns it
+mutable g_particles: Soa_array::<Particle, 4> = [];                     // error: global variable
+```
+
+Pass a `Soa_array_view` or a pointer to the array instead, and assign its elements one by one.
 
 ## `Soa_array_view::<T>`
 

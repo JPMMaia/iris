@@ -477,6 +477,21 @@ namespace iris::compiler
         iris::Declaration_database const& declaration_database
     );
 
+    // The type that an alias of an array, a slice or another unnamed type stands for. Structs and their
+    // instances keep their name, which is how their declaration is found.
+    export iris::Type_reference resolve_array_alias(
+        iris::Declaration_database const& declaration_database,
+        iris::Type_reference const& type
+    );
+
+    // The type two values meet as, in the arms of a ternary condition or the elements of an
+    // initializer list.
+    export std::optional<iris::Type_reference> common_value_type(
+        iris::Declaration_database const& declaration_database,
+        iris::Type_reference const& then_type,
+        iris::Type_reference const& else_type
+    );
+
     // The type that each element of a `[...]` has when the literal is expected to be an `array_type`.
     export std::optional<iris::Type_reference> get_array_literal_element_type(
         iris::Declaration_database const& declaration_database,

@@ -965,6 +965,11 @@ namespace iris::compiler
         Soa_layout layout;
     };
 
+    static Value_and_type resolve_array_alias_of_value(
+        Value_and_type value,
+        Expression_parameters const& parameters
+    );
+
     static Soa_array_type_info get_soa_array_type_info(
         Type_reference const& type_reference,
         Expression_parameters const& parameters
@@ -1162,7 +1167,7 @@ namespace iris::compiler
         Declaration_database const& declaration_database = parameters.declaration_database;
         Enum_value_constants const& enum_value_constants = parameters.enum_value_constants;
 
-        Value_and_type const left_hand_side = create_expression_value(expression.expression.expression_index, statement, without_expected_type(parameters));
+        Value_and_type const left_hand_side = resolve_array_alias_of_value(create_expression_value(expression.expression.expression_index, statement, without_expected_type(parameters)), parameters);
 
         // Only compile_time lowering (@member_access) produces an access through a pointer:
         // validation rejects `pointer.member` written in source.
@@ -2038,7 +2043,7 @@ namespace iris::compiler
         if (std::holds_alternative<Dereference_and_access_expression>(indexed_expression.data))
         {
             Dereference_and_access_expression const& access_expression = std::get<Dereference_and_access_expression>(indexed_expression.data);
-            Value_and_type const soa_value = create_expression_value(access_expression.expression.expression_index, statement, without_expected_type(parameters));
+            Value_and_type const soa_value = resolve_array_alias_of_value(create_expression_value(access_expression.expression.expression_index, statement, without_expected_type(parameters)), parameters);
 
             if (soa_value.type.has_value() && std::holds_alternative<Soa_array_type>(soa_value.type->data))
             {
@@ -2125,7 +2130,7 @@ namespace iris::compiler
             }
         }
 
-        Value_and_type const left_hand_side_expression_value = create_expression_value(expression.expression.expression_index, statement, without_expected_type(parameters));
+        Value_and_type const left_hand_side_expression_value = resolve_array_alias_of_value(create_expression_value(expression.expression.expression_index, statement, without_expected_type(parameters)), parameters);
         if (!left_hand_side_expression_value.type.has_value())
             throw Compile_error{ "Could not deduce type of left hand side.", parameters.source_position };
 
@@ -2565,7 +2570,9 @@ namespace iris::compiler
         if (std::holds_alternative<Access_array_expression>(left_hand_side_expression.data))
         {
             // An element of a structure of arrays is spread over several arrays: it has no storage to build into.
-            std::optional<Type_reference> const array_type = type_of(std::get<Access_array_expression>(left_hand_side_expression.data).expression.expression_index);
+            std::optional<Type_reference> array_type = type_of(std::get<Access_array_expression>(left_hand_side_expression.data).expression.expression_index);
+            if (array_type.has_value())
+                array_type = resolve_array_alias(parameters.declaration_database, array_type.value());
             if (!array_type.has_value() || std::holds_alternative<Soa_array_type>(array_type->data) || std::holds_alternative<Soa_array_view_type>(array_type->data))
                 return false;
         }
@@ -2679,7 +2686,7 @@ namespace iris::compiler
             Access_array_expression const& access_array_expression = std::get<Access_array_expression>(left_hand_side_expression.data);
 
             Scope const scope = create_type_analysis_scope(parameters);
-            std::optional<Type_reference> const array_base_expression_type = get_expression_type(
+            std::optional<Type_reference> array_base_expression_type = get_expression_type(
                 parameters.core_module.name,
                 parameters.function_declaration.has_value() ? parameters.function_declaration.value() : nullptr,
                 scope,
@@ -2688,6 +2695,9 @@ namespace iris::compiler
                 std::nullopt,
                 parameters.declaration_database
             );
+
+            if (array_base_expression_type.has_value())
+                array_base_expression_type = resolve_array_alias(parameters.declaration_database, array_base_expression_type.value());
 
             if (
                 array_base_expression_type.has_value() &&
@@ -2698,7 +2708,7 @@ namespace iris::compiler
             )
             {
                 // This is a direct indexed access like particles[index]
-                Value_and_type const array_value = create_expression_value(access_array_expression.expression.expression_index, statement, parameters);
+                Value_and_type const array_value = resolve_array_alias_of_value(create_expression_value(access_array_expression.expression.expression_index, statement, parameters), parameters);
 
                 if (array_value.type.has_value() && std::holds_alternative<Soa_array_type>(array_value.type->data))
                 {
@@ -3902,6 +3912,17 @@ namespace iris::compiler
         return location != struct_declaration.member_names.end();
     }
 
+    // The value with the array type that its alias stands for, for code that looks at the kind of type.
+    static Value_and_type resolve_array_alias_of_value(
+        Value_and_type value,
+        Expression_parameters const& parameters
+    )
+    {
+        if (value.type.has_value())
+            value.type = resolve_array_alias(parameters.declaration_database, value.type.value());
+        return value;
+    }
+
     static Soa_array_type_info get_soa_array_type_info(
         Type_reference const& type_reference,
         Expression_parameters const& parameters
@@ -4628,10 +4649,12 @@ namespace iris::compiler
         if (!receiver_type.has_value())
             return std::nullopt;
 
-        std::optional<Type_reference> const fixed_capacity_array_type_optional =
+        std::optional<Type_reference> fixed_capacity_array_type_optional =
             is_through_pointer ?
             (is_pointer(receiver_type.value()) ? remove_pointer(receiver_type.value()) : std::nullopt) :
             receiver_type;
+        if (fixed_capacity_array_type_optional.has_value())
+            fixed_capacity_array_type_optional = resolve_array_alias(parameters.declaration_database, fixed_capacity_array_type_optional.value());
         if (!fixed_capacity_array_type_optional.has_value() || !is_fixed_capacity_array_type_reference(fixed_capacity_array_type_optional.value()))
             return std::nullopt;
 
@@ -5086,7 +5109,7 @@ namespace iris::compiler
                 if (expression.arguments.size() != 0 && expression.arguments.size() != 2)
                     throw Compile_error{ "Soa_array.view() expects 0 or 2 arguments.", parameters.source_position };
 
-                Value_and_type const& soa_value = receiver_value;
+                Value_and_type const soa_value = resolve_array_alias_of_value(receiver_value, parameters);
                 if (!soa_value.type.has_value())
                     throw Compile_error{ "Cannot deduce Soa_array receiver type for view().", parameters.source_position };
 
@@ -6795,12 +6818,6 @@ namespace iris::compiler
         };
     }
 
-    std::optional<Type_reference> common_value_type(
-        Declaration_database const& declaration_database,
-        Type_reference const& then_type,
-        Type_reference const& else_type
-    );
-
     Value_and_type create_constant_array_expression_value(
         Constant_array_expression const& expression,
         Statement const& statement,
@@ -7098,9 +7115,11 @@ namespace iris::compiler
             Type_reference const& type_reference = left_hand_side_expression.type.value();
             if (is_non_void_pointer(type_reference))
             {
-                std::optional<Type_reference> const value_type = remove_pointer(type_reference);
+                std::optional<Type_reference> value_type = remove_pointer(type_reference);
                 if (value_type.has_value())
                 {
+                    value_type = resolve_array_alias(parameters.declaration_database, value_type.value());
+
                     llvm::Value* const load_address = load_if_needed(left_hand_side_expression, dereference_and_access_expression.expression.expression_index, statement, parameters).value;
                     Value_and_type const loaded_left_hand_side
                     {
@@ -8539,56 +8558,6 @@ namespace iris::compiler
         };
     }
 
-    // The type two values meet as, in the arms of a ternary condition or the elements of an
-    // initializer list. Types are compared through their aliases, so an alias and its underlying
-    // type meet as the first one, as Analysis reports for a ternary. Two pointers to the same type,
-    // one of which may be mutable, meet as the non-mutable pointer; a pointer and null meet as an
-    // Optional of the pointer.
-    std::optional<Type_reference> common_value_type(
-        Declaration_database const& declaration_database,
-        Type_reference const& then_type,
-        Type_reference const& else_type
-    )
-    {
-        if (then_type == else_type)
-            return then_type;
-
-        std::optional<Type_reference> const then_underlying_type = get_underlying_type(declaration_database, then_type);
-        std::optional<Type_reference> const else_underlying_type = get_underlying_type(declaration_database, else_type);
-        if (!then_underlying_type.has_value() || !else_underlying_type.has_value())
-            return std::nullopt;
-
-        if (then_underlying_type.value() == else_underlying_type.value())
-            return then_type;
-
-        if (std::optional<Type_reference> const nullable_type = find_common_nullable_pointer_type(declaration_database, then_type, else_type))
-            return nullable_type;
-
-        // A C_string and a pointer to characters meet as a read-only *C_char.
-        {
-            bool const is_then_c_string = is_c_string_type_reference(then_underlying_type.value());
-            bool const is_else_c_string = is_c_string_type_reference(else_underlying_type.value());
-            Type_reference const& other_type = is_then_c_string ? else_underlying_type.value() : then_underlying_type.value();
-            if ((is_then_c_string || is_else_c_string) && is_c_string(other_type))
-                return create_c_char_pointer_type_reference(false);
-        }
-
-        if (std::holds_alternative<Pointer_type>(then_underlying_type->data) && std::holds_alternative<Pointer_type>(else_underlying_type->data))
-        {
-            Pointer_type const& then_pointer = std::get<Pointer_type>(then_underlying_type->data);
-            Pointer_type const& else_pointer = std::get<Pointer_type>(else_underlying_type->data);
-            if (then_pointer.element_type == else_pointer.element_type)
-            {
-                // The underlying type, since then_type may be an alias whose data is not a Pointer_type.
-                Type_reference common = then_underlying_type.value();
-                std::get<Pointer_type>(common.data).is_mutable = false;
-                return common;
-            }
-        }
-
-        return std::nullopt;
-    }
-
     Value_and_type create_ternary_condition_expression_value(
         Ternary_condition_expression const& expression,
         Statement const& statement,
@@ -9073,8 +9042,9 @@ namespace iris::compiler
         // Do implicit convertions:
         if (value.type.has_value() && parameters.expression_type.has_value())
         {
-            Type_reference const& source_type = value.type.value();
-            Type_reference const& expected_type = parameters.expression_type.value();
+            // An array or a slice may be named by an alias.
+            Type_reference const source_type = resolve_array_alias(parameters.declaration_database, value.type.value());
+            Type_reference const expected_type = resolve_array_alias(parameters.declaration_database, parameters.expression_type.value());
             
             if (is_fixed_capacity_array_type_reference(source_type) && is_array_slice_type_reference(expected_type))
             {

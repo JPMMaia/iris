@@ -114,8 +114,133 @@ function test_soa_array() -> ()
     check(points[0].y == 2);
     check(points[1].x == 3);
     check(points[1].y == 7);
+}
 
-    var alias_points: Soa_points = [{ x: 4 }, { x: 5, y: 6 }];
+using Point_slice = Array_slice::<Point>;
+using Fixed_points = Fixed_capacity_array::<Point, 3>;
+using Soa_view = Soa_array_view::<mutable Point>;
+
+function last_x(points: Point_slice) -> (x: Int32)
+{
+    return points[points.length - 1u64].x;
+}
+
+function first_x_of_pointer(points: *Points) -> (x: Int32)
+{
+    return points->view(0u64, 1u64)[0].x;
+}
+
+function push_point(points: *mutable Fixed_points, x: Int32) -> (length: Uint64)
+{
+    points->push(make_point(x));
+    return points->length;
+}
+
+struct Point_group
+{
+    points: Points = [];
+}
+
+struct Point_range
+{
+    points: Point_slice = {};
+}
+
+function get_slice(points: *Points) -> (slice: Point_slice)
+{
+    return points->view(0u64, 2u64);
+}
+
+function count(points: Point_slice) -> (length: Uint64)
+{
+    return points.length;
+}
+
+// An array converts to a slice, whether or not an alias names them.
+@test
+function test_alias_conversions() -> ()
+{
+    var array: Constant_array::<Point, 2> = [{ x: 1 }, { x: 2 }];
+    var points: Points = [{ x: 3 }, { x: 4 }];
+    mutable fixed: Fixed_points = {};
+    fixed.push(make_point(6));
+
+    check(count(array) == 2u64);
+    check(count(points) == 2u64);
+    check(count(fixed) == 1u64);
+    check(count([{ x: 1 }, { x: 2 }, { x: 3 }]) == 3u64);
+    check(last_x(array) == 2);
+    check(sum(points) == 714);
+    check(last_x(fixed) == 6);
+    check(last_x([{ x: 1 }, { x: 8 }]) == 8);
+
+    mutable slice: Point_slice = points;
+    check(slice.length == 2u64);
+    check(slice[1].x == 4);
+    slice = array;
+    check(slice[1].x == 2);
+    check(get_slice(&points)[1].x == 4);
+
+    var range: Point_range = { points: points };
+    check(range.points.length == 2u64);
+    check(range.points[0].x == 3);
+
+    mutable group: Point_group = { points: [{ x: 5 }, { x: 6 }] };
+    group.points[1].x = 7;
+    check(last_x(group.points) == 7);
+    check(group.points[0].y == 7);
+}
+
+// An alias of an array can be used like the array type that it names.
+@test
+function test_aliases() -> ()
+{
+    mutable points: Points_alias = [{ x: 1 }, { x: 2 }];
+    points[0].x = 5;
+    points[1] = { x: 6, y: 8 };
+    check(points[0].x == 5);
+    check(points[0].y == 7);
+    check(points[1].y == 8);
+    check(last_x(points) == 6);
+    check(first_x_of_pointer(&points) == 5);
+    check(make_points_alias()[1].x == 3);
+
+    var slice: Point_slice = points.view(0u64, 2u64);
+    check(slice.length == 2u64);
+    check(slice[0].x == 5);
+    check(slice.view(1u64, 2u64)[0].x == 6);
+
+    mutable fixed: Fixed_points = {};
+    fixed.push(make_point(1));
+    check(push_point(&fixed, 4) == 2u64);
+    fixed[0].x = 9;
+    check(fixed.length == 2u64);
+    check(fixed.capacity == 3u64);
+    check(fixed[0].x == 9);
+    check(fixed[1].x == 4);
+}
+
+@test
+function test_soa_aliases() -> ()
+{
+    mutable points: Soa_points = [{ x: 4 }, { x: 5, y: 6 }];
+    check(points.length == 2u64);
+    check(points[0].y == 7);
+    check(points[1].x == 5);
+    points[0] = { x: 1, y: 2 };
+    points->x[1] = 9;
+    check(points[0].y == 2);
+    check(points->x[0] == 1);
+    check(points[1].x == 9);
+    check(points[1].y == 6);
+
+    var view: Soa_view = points.view();
+    check(view.length == 2u64);
+    view[0] = { x: 3, y: 4 };
+    view->y[1] = 8;
+    check(view[0].x == 3);
+    check(points->y[0] == 4);
+    check(points[1].y == 8);
 }
 
 // A type name that starts with `Int` is not an integer type.
