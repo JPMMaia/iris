@@ -2795,11 +2795,14 @@ namespace iris::c
         return c_strings;
     }
 
+    // When unsaved_contents is set, clang reads it instead of the file at header_path, which then
+    // does not need to exist.
     static std::optional<CXTranslationUnit> create_translation_unit(
         CXIndex const index,
         std::filesystem::path const& header_path,
         bool const print_errors,
-        Options const& options
+        Options const& options,
+        std::optional<std::string_view> const unsaved_contents = std::nullopt
     )
     {
         std::string const source_filename = header_path.generic_string();
@@ -2836,13 +2839,21 @@ namespace iris::c
             // Keeps _Nonnull and _Nullable in the types.
             CXTranslationUnit_IncludeAttributedTypes;
 
+        CXUnsavedFile unsaved_file{};
+        if (unsaved_contents.has_value())
+        {
+            unsaved_file.Filename = source_filename.c_str();
+            unsaved_file.Contents = unsaved_contents->data();
+            unsaved_file.Length = static_cast<unsigned long>(unsaved_contents->size());
+        }
+
         CXErrorCode const error = clang_parseTranslationUnit2(
             index,
             source_filename.c_str(),
             arguments.data(),
             arguments.size(),
-            nullptr,
-            0,
+            unsaved_contents.has_value() ? &unsaved_file : nullptr,
+            unsaved_contents.has_value() ? 1u : 0u,
             flags,
             &unit
         );
@@ -3372,48 +3383,33 @@ namespace iris::c
         C_declarations& declarations
     )
     {
-        std::filesystem::path const generated_headers_directory = std::filesystem::current_path() / "build" / "generated";
+        // The header is parsed from memory. A file on disk would be shared by every import of the same
+        // header, so parallel builds or test processes could truncate it while another one parses it.
+        // The name only has to be unique among the files the translation unit sees.
+        std::filesystem::path const generated_header_path = header_path.parent_path() / std::format("__iris_macro_constants_{}.h", header_name);
+        std::string_view const special_prefix = "__h_global_variable_";
 
-        if (!std::filesystem::exists(generated_headers_directory))
-            std::filesystem::create_directories(generated_headers_directory);
+        std::string generated_header_contents;
+        generated_header_contents += "#include \"";
+        generated_header_contents += header_path.generic_string();
+        generated_header_contents += "\"\n\n";
 
-        std::filesystem::path const generated_header_path = generated_headers_directory / std::format("{}.h", header_name);
-        char const* special_prefix = "__h_global_variable_";
-
+        for (C_macro_declaration const& macro_declaration : declarations.macro_declarations)
         {
-            auto const filename = generated_header_path.generic_string();
-            std::FILE* const file = std::fopen(filename.c_str(), "w");
-            if (file == nullptr)
-                throw std::runtime_error{std::format("Cannot write to file {}\n", filename)};
-
-            std::fputs("#include \"", file);
-            std::fputs(header_path.generic_string().c_str(), file);
-            std::fputs("\"\n\n", file);
-
-            for (C_macro_declaration const& macro_declaration : declarations.macro_declarations)
+            if (!macro_declaration.name.starts_with("_") && !macro_declaration.is_function_like && !ignore_macro(macro_declaration.name))
             {
-                if (!macro_declaration.name.starts_with("_") && !macro_declaration.is_function_like && !ignore_macro(macro_declaration.name))
-                {
-                    if (!macro_declaration.replacement_text.has_value())
-                        continue;
-                    if (macro_declaration.replacement_text->starts_with("__pragma"))
-                        continue;
+                if (!macro_declaration.replacement_text.has_value())
+                    continue;
+                if (macro_declaration.replacement_text->starts_with("__pragma"))
+                    continue;
 
-                    std::fputs("auto const ", file);
-                    std::fputs(special_prefix, file);
-                    std::fputs(macro_declaration.name.c_str(), file);
-                    std::fputs(" = ", file);
-                    std::fputs(macro_declaration.name.c_str(), file);
-                    std::fputs(";\n", file);
-                }
+                generated_header_contents += std::format("auto const {}{} = {};\n", special_prefix, macro_declaration.name, macro_declaration.name);
             }
-
-            std::fclose(file);
         }
 
         Options new_options = options;
         new_options.allow_errors = true;
-        std::optional<CXTranslationUnit> unit = create_translation_unit(index, generated_header_path, false, new_options);
+        std::optional<CXTranslationUnit> unit = create_translation_unit(index, generated_header_path, false, new_options, generated_header_contents);
         if (!unit.has_value())
             return false;
 
