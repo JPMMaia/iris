@@ -288,19 +288,18 @@ namespace iris::c
     static void write_includes(
         String_stream& stream,
         iris::Module const& core_module,
-        std::pmr::unordered_map<std::pmr::string, std::filesystem::path> const& dependencies_c_file_paths
+        std::pmr::unordered_map<std::pmr::string, std::filesystem::path> const& dependencies_c_file_paths,
+        std::filesystem::path const& include_directory
     )
     {
         stream << "#include <iris_builtin.h>\n\n";
-
-        std::filesystem::path const build_include_path = "build/include";
 
         for (iris::Import_module_with_alias const& import_module : core_module.dependencies.alias_imports)
         {
             auto const location = dependencies_c_file_paths.find(import_module.module_name);
             if (location != dependencies_c_file_paths.end())
             {
-                std::filesystem::path const relative_path = std::filesystem::relative(location->second, build_include_path);
+                std::filesystem::path const relative_path = std::filesystem::relative(location->second, include_directory);
                 stream << "#include <";
                 stream << relative_path.generic_string();
                 stream << ">\n";
@@ -1224,6 +1223,7 @@ namespace iris::c
         iris::Module const& core_module,
         iris::Declaration_database const& declaration_database,
         std::pmr::unordered_map<std::pmr::string, std::filesystem::path> const& dependencies_c_file_paths,
+        std::filesystem::path const& include_directory,
         std::pmr::polymorphic_allocator<> const& output_allocator,
         std::pmr::polymorphic_allocator<> const& temporaries_allocator
     )
@@ -1233,7 +1233,7 @@ namespace iris::c
         String_stream stream{std::ios_base::in | std::ios_base::out, temporaries_allocator};
 
         write_header_start(stream, core_module.name, "");
-        write_includes(stream, core_module, dependencies_c_file_paths);
+        write_includes(stream, core_module, dependencies_c_file_paths, include_directory);
         write_extern_c_begin(stream);
 
         // Every distinct Optional::<T> and Fixed_capacity_array::<T, N> needs its own C struct, emitted
@@ -1558,6 +1558,7 @@ namespace iris::c
     Exported_cpp_header export_module_as_cpp_header(
         iris::Module const& core_module,
         std::filesystem::path const& c_header_file_path,
+        std::filesystem::path const& include_directory,
         std::pmr::polymorphic_allocator<> const& output_allocator,
         std::pmr::polymorphic_allocator<> const& temporaries_allocator
     )
@@ -1567,7 +1568,7 @@ namespace iris::c
         String_stream stream{std::ios_base::in | std::ios_base::out, temporaries_allocator};
 
         write_header_start(stream, core_module.name, "_HPP");
-        std::filesystem::path const relative_path = std::filesystem::relative(c_header_file_path, "build/include");
+        std::filesystem::path const relative_path = std::filesystem::relative(c_header_file_path, include_directory);
         stream << "#include <" << relative_path.generic_string() << ">\n\n";
 
         stream << "namespace ";

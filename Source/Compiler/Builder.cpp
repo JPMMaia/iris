@@ -1376,6 +1376,7 @@ namespace iris::compiler
         Task_context& context,
         iris::Module const& core_module,
         std::pmr::unordered_map<std::pmr::string, std::filesystem::path> const& output_header_paths,
+        std::filesystem::path const& include_directory,
         iris::Declaration_database const& declaration_database,
         std::pmr::polymorphic_allocator<> const& temporaries_allocator
     )
@@ -1386,11 +1387,11 @@ namespace iris::compiler
         create_directory_if_it_does_not_exist(output_c_header_path.parent_path());
 
         write_task_output(context, "Generating c header \"{}\"\n", output_c_header_path.generic_string());
-        iris::c::Exported_c_header const c_header = iris::c::export_module_as_c_header(core_module, declaration_database, output_header_paths, temporaries_allocator, temporaries_allocator);
+        iris::c::Exported_c_header const c_header = iris::c::export_module_as_c_header(core_module, declaration_database, output_header_paths, include_directory, temporaries_allocator, temporaries_allocator);
         iris::common::write_to_file(output_c_header_path, c_header.content);
 
         write_task_output(context, "Generating c++ header \"{}\"\n", output_cpp_header_path.generic_string());
-        iris::c::Exported_cpp_header const cpp_header = iris::c::export_module_as_cpp_header(core_module, output_c_header_path, temporaries_allocator, temporaries_allocator);
+        iris::c::Exported_cpp_header const cpp_header = iris::c::export_module_as_cpp_header(core_module, output_c_header_path, include_directory, temporaries_allocator, temporaries_allocator);
         iris::common::write_to_file(output_cpp_header_path, cpp_header.content);
     }
 
@@ -1656,6 +1657,7 @@ namespace iris::compiler
                             context,
                             core_module,
                             output_header_paths,
+                            builder.build_directory_path / "include",
                             declaration_database,
                             task_allocator
                         );

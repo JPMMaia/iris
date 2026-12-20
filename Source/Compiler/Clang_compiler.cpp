@@ -288,6 +288,8 @@ namespace iris::compiler
         std::error_code error_code;
         std::filesystem::remove(clang_output_file_path, error_code);
 
-        return result == 0;
+        // ExecuteCompilation can return 0 when a job fails, e.g. on a missing header, so the failing
+        // jobs are what decides.
+        return result == 0 && failing_commands.empty();
     }
 }

@@ -2401,7 +2401,7 @@ export function get_root() -> (result: *mutable Node);
         iris::Declaration_database declaration_database = iris::create_declaration_database();
         iris::add_declarations(declaration_database, core_module.value());
 
-        Exported_c_header const exported_c_header = export_module_as_c_header(core_module.value(), declaration_database, {}, {}, {});
+        Exported_c_header const exported_c_header = export_module_as_c_header(core_module.value(), declaration_database, {}, "build/include", {}, {});
 
         std::filesystem::path const root_directory_path = std::filesystem::temp_directory_path() / "c_header_importer" / "nullability_round_trip";
         std::filesystem::create_directories(root_directory_path);
@@ -2674,7 +2674,7 @@ export function find(allocator: *Allocator, values: Any_type) -> (result: Option
         iris::Declaration_database declaration_database = iris::create_declaration_database();
         iris::add_declarations(declaration_database, core_module.value());
 
-        Exported_c_header const exported_c_header = export_module_as_c_header(core_module.value(), declaration_database, {}, {}, {});
+        Exported_c_header const exported_c_header = export_module_as_c_header(core_module.value(), declaration_database, {}, "build/include", {}, {});
         CAPTURE(exported_c_header.content);
 
         // The importer turns the warning off, so turn it on again to find pointers without nullability.

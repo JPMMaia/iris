@@ -91,14 +91,15 @@ namespace iris::c
 
         std::pmr::string const full_expected_content = create_expected_c_header_content(core_module->name, dependencies_c_file_paths, expected_content);
 
-        Exported_c_header const exported_c_header = export_module_as_c_header(core_module.value(), declaration_database, dependencies_c_file_paths, {}, {});
+        Exported_c_header const exported_c_header = export_module_as_c_header(core_module.value(), declaration_database, dependencies_c_file_paths, "build/include", {}, {});
         CHECK(exported_c_header.content == full_expected_content);
     }
 
     static std::pmr::string export_c_header_content(
         std::string_view const source,
         std::pmr::unordered_map<std::pmr::string, std::string_view> const dependencies,
-        std::pmr::unordered_map<std::pmr::string, std::filesystem::path> const dependencies_c_file_paths
+        std::pmr::unordered_map<std::pmr::string, std::filesystem::path> const dependencies_c_file_paths,
+        std::filesystem::path const& include_directory = "build/include"
     )
     {
         std::optional<iris::Module> const core_module = iris::parser::parse_and_convert_to_module(source, std::nullopt, {}, {});
@@ -120,7 +121,7 @@ namespace iris::c
             iris::add_declarations(declaration_database, pair.second);
         iris::add_declarations(declaration_database, core_module.value());
 
-        Exported_c_header const exported_c_header = export_module_as_c_header(core_module.value(), declaration_database, dependencies_c_file_paths, {}, {});
+        Exported_c_header const exported_c_header = export_module_as_c_header(core_module.value(), declaration_database, dependencies_c_file_paths, include_directory, {}, {});
         return exported_c_header.content;
     }
 
@@ -180,7 +181,7 @@ namespace iris::c
 
         std::pmr::string const full_expected_content = create_expected_cpp_header_content(core_module->name, c_header_file_path, expected_content);
 
-        Exported_cpp_header const exported_cpp_header = export_module_as_cpp_header(core_module.value(), c_header_file_path, {}, {});
+        Exported_cpp_header const exported_cpp_header = export_module_as_cpp_header(core_module.value(), c_header_file_path, "build/include", {}, {});
         CHECK(exported_cpp_header.content == full_expected_content);
     }
 
@@ -1247,5 +1248,62 @@ struct Array_slice_my_namespace_Processor
 )RAW";
 
         test_c_exporter(input, {}, {}, expected);
+    }
+
+    TEST_CASE("Exports includes relative to any include directory", "[C_header_exporter]")
+    {
+        std::string_view const module_a = R"RAW(module my_library.module_a;
+
+export struct My_struct
+{
+    a: Int32 = 0;
+}
+)RAW";
+
+        std::string_view const input = R"RAW(module my.namespace;
+
+import my_library.module_a as ma;
+
+export struct My_struct
+{
+    b: ma.My_struct = {};
+}
+)RAW";
+
+        // Not named build, and not under the current directory.
+        std::filesystem::path const include_directory = std::filesystem::temp_directory_path() / "c_header_exporter" / "other" / "include";
+
+        std::pmr::unordered_map<std::pmr::string, std::filesystem::path> const dependencies_c_file_paths
+        {
+            { "my_library.module_a", include_directory / "my_library" / "module_a.h" }
+        };
+
+        std::pmr::string const content = export_c_header_content(input, { { "my_library.module_a", module_a } }, dependencies_c_file_paths, include_directory);
+        CAPTURE(content);
+        CHECK(content.contains("#include <my_library/module_a.h>\n"));
+        CHECK(!content.contains(".."));
+    }
+
+    TEST_CASE("Exports C++ header that includes its C header relative to any include directory", "[C_header_exporter]")
+    {
+        std::string_view const input = R"RAW(module my.module;
+
+export struct My_struct
+{
+    a: Int32 = 0;
+}
+)RAW";
+
+        std::optional<iris::Module> const core_module = iris::parser::parse_and_convert_to_module(input, std::nullopt, {}, {});
+        REQUIRE(core_module.has_value());
+
+        // Not named build, and not under the current directory.
+        std::filesystem::path const include_directory = std::filesystem::temp_directory_path() / "c_header_exporter" / "other" / "include";
+        std::filesystem::path const c_header_file_path = include_directory / "my" / "module.h";
+
+        Exported_cpp_header const exported_cpp_header = export_module_as_cpp_header(core_module.value(), c_header_file_path, include_directory, {}, {});
+        CAPTURE(exported_cpp_header.content);
+        CHECK(exported_cpp_header.content.contains("#include <my/module.h>\n"));
+        CHECK(!exported_cpp_header.content.contains(".."));
     }
 }

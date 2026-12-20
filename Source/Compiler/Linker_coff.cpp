@@ -150,7 +150,7 @@ namespace iris::compiler
         {
             llvm::Expected<llvm::NewArchiveMember> member = llvm::NewArchiveMember::getFile(object_file_paths[index].generic_string(), true);
             if (llvm::Error error = member.takeError())
-                iris::common::print_message_and_exit(std::format("Error while creating creating member for static library: {}", llvm::toString(std::move(error))));
+                iris::common::print_message_and_exit(std::format("Error while creating member \"{}\" for static library: {}", object_file_paths[index].generic_string(), llvm::toString(std::move(error))));
 
             members[index] = std::move(member.get());
         }
