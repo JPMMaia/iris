@@ -5437,6 +5437,20 @@ namespace iris::compiler
                     .output_parameter_names = {"c_string"}
                 };
             }
+            else if (builtin_type_reference.value == "create_c_string_from_suffix")
+            {
+                return iris::Function_pointer_type
+                {
+                    .type = iris::Function_type
+                    {
+                        .input_parameter_types = { create_c_string_type_reference(), create_integer_type_type_reference(64, false) },
+                        .output_parameter_types = { create_c_string_type_reference() },
+                        .is_variadic = false,
+                    },
+                    .input_parameter_names = {"text", "offset"},
+                    .output_parameter_names = {"c_string"}
+                };
+            }
             else if (builtin_type_reference.value == "create_string_view_from_pointer")
             {
                 return iris::Function_pointer_type

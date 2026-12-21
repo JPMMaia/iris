@@ -1136,7 +1136,7 @@ namespace iris::compiler
             std::string_view message;
         };
 
-        std::array<Expected_check_failure, 8> const view_and_range_failures
+        std::array<Expected_check_failure, 9> const view_and_range_failures
         {
             Expected_check_failure{ "test_a_soa_view_that_ends_past_its_receiver", "Out-of-bounds view in 'pipeline_asserts.test_a_soa_view_that_ends_past_its_receiver'!" },
             Expected_check_failure{ "test_a_constant_array_view_that_ends_past_its_end", "Out-of-bounds view in 'pipeline_asserts.test_a_constant_array_view_that_ends_past_its_end'!" },
@@ -1144,6 +1144,7 @@ namespace iris::compiler
             Expected_check_failure{ "test_a_slice_view_that_starts_after_it_ends", "Out-of-bounds view in 'pipeline_asserts.test_a_slice_view_that_starts_after_it_ends'!" },
             Expected_check_failure{ "test_an_index_past_the_end_of_a_string_view", "Out-of-bounds String_view access in 'pipeline_asserts.test_an_index_past_the_end_of_a_string_view'!" },
             Expected_check_failure{ "test_a_string_view_view_that_ends_past_its_receiver", "Out-of-bounds view in 'pipeline_asserts.test_a_string_view_view_that_ends_past_its_receiver'!" },
+            Expected_check_failure{ "test_a_c_string_suffix_past_its_terminator", "Out-of-bounds C string suffix in 'pipeline_asserts.test_a_c_string_suffix_past_its_terminator'!" },
             Expected_check_failure{ "test_an_index_past_the_end_of_a_soa_sub_view", "Out-of-bounds SOA array view access in 'pipeline_asserts.test_an_index_past_the_end_of_a_soa_sub_view'!" },
             Expected_check_failure{ "test_a_range_and_a_slice_of_different_lengths", "assert 'Pipeline inputs have equal length' failed!" },
         };

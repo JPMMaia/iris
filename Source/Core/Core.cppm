@@ -1203,9 +1203,10 @@ namespace iris
         iris::Expression const& expression
     );
 
-    // create_c_string_from_array(array) gives the address of the array's first character, so its
-    // value is an address and not a place to load from.
-    export bool is_create_c_string_from_array(
+    // create_c_string_from_array(array) gives the address of the array's first character, and
+    // create_c_string_from_suffix(text, offset) the address of a character of text, so their value
+    // is an address and not a place to load from.
+    export bool is_create_c_string_address(
         iris::Statement const& statement,
         iris::Expression const& expression
     );

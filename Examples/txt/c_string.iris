@@ -47,6 +47,23 @@ export function to_pointer(value: C_string) -> (result: *C_char)
     return value;
 }
 
+export function suffix(text: C_string, offset: Uint64) -> (result: C_string)
+{
+    return create_c_string_from_suffix(text, offset);
+}
+
+export function print_suffix(text: C_string, offset: Uint64) -> ()
+{
+    stdio.puts(create_c_string_from_suffix(text, offset));
+    var tail = create_c_string_from_suffix(text, offset);
+    stdio.puts(tail);
+}
+
+export function print_literal_suffix() -> ()
+{
+    stdio.puts(create_c_string_from_suffix("Ctrl+Z"c, 5u64));
+}
+
 export function optional_size() -> (size: Uint64)
 {
     return @size_of::<Optional::<C_string>>();

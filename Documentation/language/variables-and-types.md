@@ -102,6 +102,7 @@ A `C_string` is a read-only pointer to characters that end with a `0`, and it is
 |---|---|---|
 | a literal | `"text"c` | yes |
 | a `Constant_array::<C_char, N>` or `Array_slice::<C_char>` | `create_c_string_from_array(characters)`, which aborts when there is no `0` before the end | yes |
+| the tail of another `C_string` | `create_c_string_from_suffix(text, offset)`, which aborts when `offset` is greater than the length, and gives an empty string when it is equal | yes |
 | a `*C_char` | `create_c_string_from_pointer(value)`, which gives an `Optional::<C_string>` that is empty for `null` | no: use an `unsafe` block |
 
 `Optional::<C_string>` is the nullable form: it is the bare pointer, and `null` is the empty value. `zero_initialized` and `uninitialized` of a type that contains a `C_string` would make it null, so they need an `unsafe` block in a checked module. Comparing two `C_string` values with `==` would compare their addresses, and indexing one would need its length, so both are errors: convert it to a `String_view` with `create_string_view_from_c_string` first.

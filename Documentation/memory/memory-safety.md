@@ -43,7 +43,7 @@ unsafe
 
 ## Bounds (Spatial Safety)
 
-Indexing an `Array_slice`, `String_view`, `Constant_array`, `Fixed_capacity_array` or SoA view is checked against its length at run time, and so are `view(start, end)` ranges on slices, string views, SoA views and arrays. For a `Fixed_capacity_array` the length is the number of elements pushed, not the capacity. Out-of-bounds accesses abort with a message such as `Out-of-bounds array slice access in 'my_module.my_function'!` or `Out-of-bounds view in 'my_module.my_function'!`. `create_c_string_from_array` is checked the same way: it aborts with `C string has no null terminator in 'my_module.my_function'!`. Build with `--no-bounds-checks` to remove the checks.
+Indexing an `Array_slice`, `String_view`, `Constant_array`, `Fixed_capacity_array` or SoA view is checked against its length at run time, and so are `view(start, end)` ranges on slices, string views, SoA views and arrays. For a `Fixed_capacity_array` the length is the number of elements pushed, not the capacity. Out-of-bounds accesses abort with a message such as `Out-of-bounds array slice access in 'my_module.my_function'!` or `Out-of-bounds view in 'my_module.my_function'!`. `create_c_string_from_array` is checked the same way: it aborts with `C string has no null terminator in 'my_module.my_function'!`. So is `create_c_string_from_suffix`, with `Out-of-bounds C string suffix in 'my_module.my_function'!`. Build with `--no-bounds-checks` to remove the checks.
 
 A checked module rejects the operations that skip those checks:
 

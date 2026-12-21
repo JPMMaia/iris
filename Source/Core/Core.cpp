@@ -717,6 +717,7 @@ namespace iris
                name == "create_string_view_from_array" ||
                name == "create_c_string_from_array" ||
                name == "create_c_string_from_pointer" ||
+               name == "create_c_string_from_suffix" ||
                name == "create_optional" ||
                name == "create_stack_array_uninitialized" ||
                name == "offset_pointer" ||
@@ -759,7 +760,7 @@ namespace iris
         return false;
     }
 
-    bool is_create_c_string_from_array(
+    bool is_create_c_string_address(
         iris::Statement const& statement,
         iris::Expression const& expression
     )
@@ -772,7 +773,7 @@ namespace iris
             if (std::holds_alternative<iris::Variable_expression>(left_call_expression.data))
             {
                 iris::Variable_expression const& variable_expression = std::get<iris::Variable_expression>(left_call_expression.data);
-                return variable_expression.name == "create_c_string_from_array";
+                return variable_expression.name == "create_c_string_from_array" || variable_expression.name == "create_c_string_from_suffix";
             }
         }
 

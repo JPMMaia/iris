@@ -5048,6 +5048,44 @@ export function run(buffer: Constant_array::<C_char, 8>, mutable_buffer: Array_s
         test_validate_module(input, {}, expected_diagnostics);
     }
 
+    TEST_CASE("Validates create_c_string_from_suffix", "[Validation][C_string][Memory_safety]")
+    {
+        std::string_view const input = R"(@memory_safety("checked")
+module Test;
+
+export function run(name: C_string, pointer: *C_char, maybe: Optional::<C_string>, offset: Uint64, small_offset: Int32) -> (result: C_string)
+{
+    var a: C_string = create_c_string_from_suffix(name, offset);
+    var b: C_string = create_c_string_from_suffix("Ctrl+Z"c, 5u64);
+    var c = create_c_string_from_suffix(pointer, offset);
+    var d = create_c_string_from_suffix(maybe, offset);
+    var e = create_c_string_from_suffix(name, small_offset);
+    return create_c_string_from_suffix(b, 1u64);
+}
+)";
+
+        auto const create = [](iris::Source_range const range, std::string_view const message) -> iris::compiler::Diagnostic
+        {
+            return iris::compiler::Diagnostic
+            {
+                .range = range,
+                .source = Diagnostic_source::Compiler,
+                .severity = Diagnostic_severity::Error,
+                .message = std::pmr::string{message},
+                .related_information = {},
+            };
+        };
+
+        std::pmr::vector<iris::compiler::Diagnostic> expected_diagnostics =
+        {
+            create(create_source_range(8, 41, 8, 48), "Argument 0 type is 'C_string' but '*C_char' was provided. A *C_char is not known to be null-terminated. Use a \"...\"c literal, create_c_string_from_array(), or create_c_string_from_pointer() in an unsafe block."),
+            create(create_source_range(9, 41, 9, 46), "Argument 0 type is 'C_string' but 'Optional::<C_string>' was provided."),
+            create(create_source_range(10, 47, 10, 59), "Argument 1 type is 'Uint64' but 'Int32' was provided."),
+        };
+
+        test_validate_module(input, {}, expected_diagnostics);
+    }
+
     TEST_CASE("Validates that the C_string builtins that trust a terminator are memory-safety diagnostics", "[Validation][C_string][Memory_safety][Spatial_safety]")
     {
         std::string_view const input = R"(@memory_safety("warn")

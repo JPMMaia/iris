@@ -142,6 +142,13 @@ function test_a_string_view_view_that_ends_past_its_receiver() -> ()
 }
 
 @test
+function test_a_c_string_suffix_past_its_terminator() -> ()
+{
+    var tail = create_c_string_from_suffix("abc"c, 4u64);
+    check(create_string_view_from_c_string(tail).length == 0u64);
+}
+
+@test
 function test_a_constant_array_view_that_ends_past_its_end() -> ()
 {
     var values: Constant_array::<Int32, 3> = [1, 2, 3];

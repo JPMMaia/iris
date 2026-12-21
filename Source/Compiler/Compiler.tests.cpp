@@ -9637,6 +9637,27 @@ attributes #2 = { nocallback nofree nounwind willreturn memory(argmem: readwrite
     REQUIRE(to_pointer.has_value());
     CHECK(to_pointer->find("define ptr @C_string_to_pointer(ptr noundef") != std::string::npos);
 
+    // A suffix is an offset into the same characters, checked by a scan that stops at the offset.
+    std::optional<std::string> const suffix = get_function_definition(checked_llvm_ir, "C_string_suffix");
+    REQUIRE(suffix.has_value());
+    CHECK(suffix->find("string_length_in_range") != std::string::npos);
+    CHECK(suffix->find("bounds_check_fail") != std::string::npos);
+    CHECK(suffix->find("ret ptr %c_string_suffix") != std::string::npos);
+    CHECK(checked_llvm_ir.find("Out-of-bounds C string suffix in 'C_string.suffix'!") != std::string::npos);
+
+    // The suffix is an address that is passed and stored as is, not a place to load from.
+    std::optional<std::string> const print_suffix = get_function_definition(checked_llvm_ir, "C_string_print_suffix");
+    REQUIRE(print_suffix.has_value());
+    CHECK(print_suffix->find("call i32 @puts(ptr noundef %c_string_suffix") != std::string::npos);
+    CHECK(print_suffix->find("store ptr %c_string_suffix") != std::string::npos);
+    CHECK(print_suffix->find("load ptr, ptr %c_string_suffix") == std::string::npos);
+
+    // With a literal and a constant offset, the address is a constant.
+    std::optional<std::string> const print_literal_suffix = get_function_definition(checked_llvm_ir, "C_string_print_literal_suffix");
+    REQUIRE(print_literal_suffix.has_value());
+    CHECK(print_literal_suffix->find("call i32 @puts(ptr noundef getelementptr") != std::string::npos);
+    CHECK(print_literal_suffix->find("load ptr, ptr getelementptr") == std::string::npos);
+
     // Optional::<C_string> has the size of a pointer.
     std::optional<std::string> const optional_size = get_function_definition(checked_llvm_ir, "C_string_optional_size");
     REQUIRE(optional_size.has_value());
@@ -9650,6 +9671,12 @@ attributes #2 = { nocallback nofree nounwind willreturn memory(argmem: readwrite
     std::optional<std::string> const unchecked_from_slice = get_function_definition(unchecked_llvm_ir, "C_string_from_slice");
     REQUIRE(unchecked_from_slice.has_value());
     CHECK(unchecked_from_slice->find("string_length") == std::string::npos);
+
+    CHECK(count_occurrences(unchecked_llvm_ir, "Out-of-bounds C string suffix") == 0);
+    std::optional<std::string> const unchecked_suffix = get_function_definition(unchecked_llvm_ir, "C_string_suffix");
+    REQUIRE(unchecked_suffix.has_value());
+    CHECK(unchecked_suffix->find("string_length") == std::string::npos);
+    CHECK(unchecked_suffix->find("ret ptr %c_string_suffix") != std::string::npos);
   }
 
   TEST_CASE("Compile String Literals", "[LLVM_IR]")

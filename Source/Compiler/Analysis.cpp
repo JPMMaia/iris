@@ -3274,7 +3274,7 @@ namespace iris::compiler
                     .is_mutable = false,
                 };
             }
-            else if (builtin_type_reference.value == "create_c_string_from_array")
+            else if (builtin_type_reference.value == "create_c_string_from_array" || builtin_type_reference.value == "create_c_string_from_suffix")
             {
                 return Type_info
                 {

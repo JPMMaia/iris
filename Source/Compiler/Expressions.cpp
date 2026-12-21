@@ -5586,6 +5586,31 @@ namespace iris::compiler
                     .type = create_c_string_type_reference()
                 };
             }
+            else if (variable_expression.name == "create_c_string_from_suffix")
+            {
+                if (expression.arguments.size() != 2)
+                    throw Compile_error{ "create_c_string_from_suffix() expects two arguments!", parameters.source_position };
+
+                Value_and_type const text_value = create_loaded_expression_value(expression.arguments[0].expression_index, statement, parameters);
+                Value_and_type const offset_value = create_loaded_expression_value(expression.arguments[1].expression_index, statement, parameters);
+
+                // The offset can be at most the length, which gives the empty string. The scan stops at
+                // the offset, so it gives the offset itself unless the terminator comes before it.
+                if (parameters.enable_bounds_checks)
+                {
+                    llvm::Value* const scanned_length = create_string_length_instructions(text_value.value, offset_value.value, parameters);
+                    llvm::Value* const offset_end = parameters.llvm_builder.CreateAdd(scanned_length, parameters.llvm_builder.getInt64(1), "c_string_offset_end");
+                    std::string const error_message = std::format("Out-of-bounds C string suffix in '{}.{}'!", parameters.core_module.name, parameters.function_declaration.has_value() && *parameters.function_declaration ? (*parameters.function_declaration)->name : "?");
+                    create_bounds_check_instructions(offset_value.value, offset_end, error_message, parameters);
+                }
+
+                return Value_and_type
+                {
+                    .name = "",
+                    .value = parameters.llvm_builder.CreateGEP(parameters.llvm_builder.getInt8Ty(), text_value.value, { offset_value.value }, "c_string_suffix"),
+                    .type = create_c_string_type_reference()
+                };
+            }
             else if (variable_expression.name == "create_string_view_from_array")
             {
                 if (expression.arguments.size() != 1)
@@ -5683,7 +5708,7 @@ namespace iris::compiler
         iris::Expression const& expression
     )
     {
-        return iris::is_expression_address_of(expression) || iris::is_offset_pointer(statement, expression) || iris::is_create_c_string_from_array(statement, expression) || is_reinterpret_as_expression(statement, expression);
+        return iris::is_expression_address_of(expression) || iris::is_offset_pointer(statement, expression) || iris::is_create_c_string_address(statement, expression) || is_reinterpret_as_expression(statement, expression);
     }
 
     std::pmr::vector<bool> create_is_taking_address_of_expressions_array(
@@ -9734,7 +9759,7 @@ namespace iris::compiler
 
             if (llvm::AllocaInst::classof(value.value) || llvm::GetElementPtrInst::classof(value.value) || llvm::GlobalVariable::classof(value.value) || is_constant_element_address(value.value))
             {
-                if (iris::is_expression_address_of(expression) || iris::is_offset_pointer(statement, expression) || iris::is_create_c_string_from_array(statement, expression) || is_reinterpret_as_expression(statement, expression) || (is_global_array_variable(value.value) && !std::holds_alternative<Access_array_expression>(expression.data)))
+                if (iris::is_expression_address_of(expression) || iris::is_offset_pointer(statement, expression) || iris::is_create_c_string_address(statement, expression) || is_reinterpret_as_expression(statement, expression) || (is_global_array_variable(value.value) && !std::holds_alternative<Access_array_expression>(expression.data)))
                 {
                     return value;
                 }

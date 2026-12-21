@@ -123,6 +123,36 @@ function test_create_c_string_from_array_points_at_the_characters_before_the_ter
     check(value[1u64] == 'k');
 }
 
+function c_string_equals(value: C_string, expected: String_view) -> (result: Bool)
+{
+    return string.equals(create_string_view_from_c_string(value), expected);
+}
+
+@test
+function test_create_c_string_from_suffix_gives_the_characters_after_the_offset() -> ()
+{
+    var text = "Ctrl+Shift+Z"c;
+    check(c_string_equals(create_c_string_from_suffix(text, 0u64), "Ctrl+Shift+Z"));
+    check(c_string_equals(create_c_string_from_suffix(text, 5u64), "Shift+Z"));
+    check(c_string_equals(create_c_string_from_suffix("Ctrl+Z"c, 5u64), "Z"));
+}
+
+@test
+function test_create_c_string_from_suffix_at_the_length_is_empty() -> ()
+{
+    var text = "abc"c;
+    check(create_string_view_from_c_string(create_c_string_from_suffix(text, 3u64)).length == 0u64);
+    check(create_string_view_from_c_string(create_c_string_from_suffix(""c, 0u64)).length == 0u64);
+}
+
+@test
+function test_create_c_string_from_suffix_of_a_suffix() -> ()
+{
+    var tail = create_c_string_from_suffix("Ctrl+Shift+Z"c, 5u64);
+    check(c_string_equals(create_c_string_from_suffix(tail, 6u64), "Z"));
+    check(c_string_equals(create_c_string_from_suffix(create_c_string_from_suffix(tail, 1u64), 5u64), "Z"));
+}
+
 @test
 function test_create_from_pointer_trusts_the_length() -> ()
 {
