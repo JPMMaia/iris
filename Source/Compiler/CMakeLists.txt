@@ -180,6 +180,7 @@ if(BUILD_TESTING)
    target_sources(Iris_validation_tests PRIVATE
       "main.tests.cpp"
       "Validation.tests.cpp"
+      "Validation_code_generation.tests.cpp"
    )
    catch_discover_tests(Iris_validation_tests)
 

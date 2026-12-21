@@ -61,10 +61,12 @@ namespace iris::compiler
         return diagnostics;
     }
 
-    void test_validate_module(
+    // Defined in Validation_code_generation.tests.cpp.
+    void test_generate_code(std::string_view input_text);
+
+    std::pmr::vector<iris::compiler::Diagnostic> validate_module_text(
         std::string_view const input_text,
-        std::span<std::string_view const> const input_dependencies_text,
-        std::span<iris::compiler::Diagnostic const> const expected_diagnostics
+        std::span<std::string_view const> const input_dependencies_text
     )
     {
         Declaration_database declaration_database = create_declaration_database();
@@ -117,14 +119,23 @@ namespace iris::compiler
 
         add_declarations(declaration_database, core_module.value());
 
-        Analysis_result const result = process_module(
+        Analysis_result result = process_module(
             core_module.value(),
             declaration_database,
             options,
             {}
         );
 
-        std::span<iris::compiler::Diagnostic const> const actual_diagnostics = result.diagnostics;
+        return std::move(result.diagnostics);
+    }
+
+    void test_validate_module(
+        std::string_view const input_text,
+        std::span<std::string_view const> const input_dependencies_text,
+        std::span<iris::compiler::Diagnostic const> const expected_diagnostics
+    )
+    {
+        std::pmr::vector<iris::compiler::Diagnostic> const actual_diagnostics = validate_module_text(input_text, input_dependencies_text);
 
         if (actual_diagnostics.size() != expected_diagnostics.size())
         {
@@ -147,6 +158,13 @@ namespace iris::compiler
         }
     }
 
+    // Validation accepts the module, and so does code generation. Prefer this to
+    // test_validate_module for accepted code, so that `iris check` and `iris build` agree.
+    void test_validate_and_compile(std::string_view const input_text)
+    {
+        test_validate_module(input_text, {}, {});
+        test_generate_code(input_text);
+    }
 
     TEST_CASE("Validates that a import alias is a not a duplicate", "[Validation][Import]")
     {
@@ -4823,7 +4841,7 @@ export function run(name: C_string, names: Array_slice::<C_string>, array: Const
 }
 )";
 
-        test_validate_module(input, {}, {});
+        test_validate_and_compile(input);
     }
 
     TEST_CASE("Validates the conversions that a C_string rejects", "[Validation][C_string]")
@@ -4871,6 +4889,235 @@ export function run(name: C_string, characters: *C_char, names: Array_slice::<mu
         };
 
         test_validate_module(input, {}, expected_diagnostics);
+    }
+
+    TEST_CASE("Code generation accepts the C_string values that validation accepts", "[Validation][C_string][Null_safety]")
+    {
+        std::string_view const input = R"(module Test;
+
+using Name = C_string;
+
+struct Names
+{
+    required: Constant_array::<C_string, 2> = ["a"c, "b"c];
+    optional: Constant_array::<Optional::<C_string>, 2> = ["a"c, null];
+}
+
+function maybe_name(present: Bool) -> (name: Optional::<C_string>)
+{
+    return present ? "name"c : null;
+}
+
+function take_optional(name: Optional::<C_string>) -> () {}
+function take_optionals(names: Array_slice::<Optional::<C_string>>) -> () {}
+function take_names(names: Array_slice::<C_string>) -> () {}
+
+export function ternaries(c: Bool, name: C_string, characters: *C_char) -> ()
+{
+    var a: Optional::<C_string> = c ? "x"c : null;
+    var b: Optional::<C_string> = c ? null : "x"c;
+    var d: Optional::<C_string> = c ? "x"c : maybe_name(c);
+    var e: Optional::<C_string> = c ? maybe_name(c) : "x"c;
+    var f: *C_char = c ? name : characters;
+    var g = c ? "x"c : null;
+    take_optional(c ? "x"c : null);
+}
+
+export function lists(name: C_string, maybe: Optional::<C_string>) -> ()
+{
+    var a: Constant_array::<Optional::<C_string>, 3> = ["a"c, null, maybe];
+    var b: Constant_array::<Optional::<C_string>, 2> = [name, "b"c];
+    take_optionals(["a"c, "b"c]);
+    take_optionals([null, name, maybe]);
+    take_names(["a"c, name]);
+    var c: Names = {};
+    var d: Names = { optional: [maybe, "b"c] };
+}
+
+export function comparisons(name: Name, maybe: Optional::<C_string>) -> (result: Bool)
+{
+    var a = maybe == null;
+    var b = null != maybe;
+    return a || b;
+}
+
+export function builtins(buffer: Constant_array::<C_char, 8>, mutable_buffer: Array_slice::<mutable C_char>, characters: Array_slice::<C_char>, pointer: *C_char, offset: Uint64) -> (result: C_string)
+{
+    var a: C_string = create_c_string_from_array(buffer);
+    var b: C_string = create_c_string_from_array(mutable_buffer);
+    var c: C_string = create_c_string_from_array(characters);
+    unsafe
+    {
+        var d: Optional::<C_string> = create_c_string_from_pointer(pointer);
+        var e: String_view = create_string_view_from_c_string(pointer);
+    }
+    return create_c_string_from_suffix(a, offset);
+}
+)";
+
+        test_validate_and_compile(input);
+    }
+
+    // Skips validation, to check that test_generate_code fails when code generation rejects the module.
+    TEST_CASE("Reports a module that only code generation rejects", "[Validation][C_string][!shouldfail]")
+    {
+        std::string_view const input = R"(module Test;
+
+function run(text: C_string) -> ()
+{
+    var a = text == null;
+}
+)";
+
+        test_generate_code(input);
+    }
+
+    TEST_CASE("Code generation accepts the Optional pointers that validation accepts", "[Validation][Optional][Null_safety]")
+    {
+        std::string_view const input = R"(module Test;
+
+struct Node
+{
+    value: Int32 = 0;
+    next: Optional::<*mutable Node> = null;
+}
+
+function take_numbers(numbers: Array_slice::<Optional::<*Int32>>) -> () {}
+
+export function access(node: Optional::<*mutable Node>) -> (result: Int32)
+{
+    if node.has_value
+    {
+        node.value->value = 1;
+        return node.value->value;
+    }
+    return 0;
+}
+
+export function dereference(pointer: Optional::<*Int32>) -> (result: Int32)
+{
+    if pointer.has_value
+    {
+        return *pointer.value;
+    }
+    return 0;
+}
+
+export function index(values: Optional::<*Int32>) -> (result: Int32)
+{
+    if values.has_value
+    {
+        unsafe
+        {
+            return values.value[1u64];
+        }
+    }
+    return 0;
+}
+
+export function convert(condition: Bool, pointer: *Int32, writable: *mutable Int32, optional: Optional::<*Int32>) -> ()
+{
+    var a: Optional::<*Int32> = condition ? pointer : null;
+    var b: Optional::<*mutable Int32> = condition ? null : writable;
+    var c: Optional::<*Int32> = condition ? optional : writable;
+    var d: Constant_array::<Optional::<*Int32>, 3> = [pointer, null, optional];
+    var e: Constant_array::<Optional::<*Int32>, 2> = [pointer, pointer];
+    take_numbers([pointer, null]);
+    take_numbers([pointer, writable]);
+}
+)";
+
+        test_validate_and_compile(input);
+    }
+
+    TEST_CASE("Names the buffer to convert when its characters are passed as a C_string", "[Validation][C_string]")
+    {
+        std::string_view const input = R"(module Test;
+
+using Buffer = Constant_array::<C_char, 4>;
+
+struct State
+{
+    buffer: Buffer = [];
+    slice: Array_slice::<C_char> = {};
+}
+
+function take(value: C_string) -> () {}
+function take_optional(value: Optional::<C_string>) -> () {}
+function take_list(values: Array_slice::<C_string>) -> () {}
+function get_slice() -> (slice: Array_slice::<C_char>) { return {}; }
+
+function run(slice: Array_slice::<C_char>, state: State, pointer: *mutable State, characters: *C_char, buffers: Constant_array::<Buffer, 2>) -> ()
+{
+    mutable buffer: Buffer = zero_initialized {};
+    take(&buffer[0]);
+    take(&(buffer)[0u64]);
+    take((&slice[0]));
+    take(slice.data);
+    take(&state.buffer[0]);
+    take(pointer->slice.data);
+    take(&pointer->buffer[0]);
+    take_optional(&buffer[0]);
+    take_list(["a"c, &buffer[0]]);
+    var a: C_string = &buffer[0];
+    mutable b: C_string = "b"c;
+    b = &buffer[0];
+    take(&buffer[1]);
+    take(characters);
+    unsafe { take(&characters[0]); }
+    take(&buffers[1][0]);
+    take(get_slice().data);
+}
+
+struct Named
+{
+    name: C_string = ""c;
+}
+
+function make(buffer: Buffer) -> (named: Named)
+{
+    return { name: &buffer[0] };
+}
+
+function get(buffer: Buffer) -> (name: C_string)
+{
+    return &buffer[0];
+}
+)";
+
+        std::string_view const general_hint = "A *C_char is not known to be null-terminated. Use a \"...\"c literal, create_c_string_from_array(), or create_c_string_from_pointer() in an unsafe block.";
+
+        std::pmr::vector<std::string_view> const expected_hints =
+        {
+            "'*mutable C_char' was provided. Use create_c_string_from_array(buffer).",
+            "'*mutable C_char' was provided. Use create_c_string_from_array(buffer).",
+            "'*C_char' was provided. Use create_c_string_from_array(slice).",
+            "'*C_char' was provided. Use create_c_string_from_array(slice).",
+            "'*C_char' was provided. Use create_c_string_from_array(state.buffer).",
+            "'*C_char' was provided. Use create_c_string_from_array(pointer->slice).",
+            "'*mutable C_char' was provided. Use create_c_string_from_array(pointer->buffer).",
+            "'*mutable C_char' was provided. Use create_c_string_from_array(buffer).",
+            "Array element 1 type is 'C_string' but '*mutable C_char' was provided. Use create_c_string_from_array(buffer).",
+            "does not match expected type 'C_string'. Use create_c_string_from_array(buffer).",
+            "Expected type is 'C_string' but got '*mutable C_char'. Use create_c_string_from_array(buffer).",
+            general_hint,
+            general_hint,
+            general_hint,
+            general_hint,
+            general_hint,
+            "to member 'Named.name' of type 'C_string'. Use create_c_string_from_array(buffer).",
+            "expects a return value of type 'C_string', but '*C_char' was provided. Use create_c_string_from_array(buffer).",
+        };
+
+        std::pmr::vector<iris::compiler::Diagnostic> const diagnostics = validate_module_text(input, {});
+        CAPTURE(diagnostics);
+        REQUIRE(diagnostics.size() == expected_hints.size());
+
+        for (std::size_t index = 0; index < diagnostics.size(); ++index)
+        {
+            CAPTURE(diagnostics[index]);
+            CHECK(diagnostics[index].message.ends_with(expected_hints[index]));
+        }
     }
 
     TEST_CASE("Validates that C_string values cannot be compared or indexed", "[Validation][C_string]")
@@ -5011,8 +5258,8 @@ export function run() -> ()
     {
         test_validate_module(create_c_string_zero_initialized_input("checked", false), {}, create_c_string_zero_initialized_diagnostics(Diagnostic_severity::Error));
         test_validate_module(create_c_string_zero_initialized_input("warn", false), {}, create_c_string_zero_initialized_diagnostics(Diagnostic_severity::Warning));
-        test_validate_module(create_c_string_zero_initialized_input("unchecked", false), {}, {});
-        test_validate_module(create_c_string_zero_initialized_input("checked", true), {}, {});
+        test_validate_and_compile(create_c_string_zero_initialized_input("unchecked", false));
+        test_validate_and_compile(create_c_string_zero_initialized_input("checked", true));
     }
 
     TEST_CASE("Validates the C_string builtins", "[Validation][C_string]")
@@ -5079,7 +5326,7 @@ export function run(name: C_string, pointer: *C_char, maybe: Optional::<C_string
         std::pmr::vector<iris::compiler::Diagnostic> expected_diagnostics =
         {
             create(create_source_range(8, 41, 8, 48), "Argument 0 type is 'C_string' but '*C_char' was provided. A *C_char is not known to be null-terminated. Use a \"...\"c literal, create_c_string_from_array(), or create_c_string_from_pointer() in an unsafe block."),
-            create(create_source_range(9, 41, 9, 46), "Argument 0 type is 'C_string' but 'Optional::<C_string>' was provided."),
+            create(create_source_range(9, 41, 9, 46), "Argument 0 type is 'C_string' but 'Optional::<C_string>' was provided. The string may be missing. Test '.has_value' and use '.value'."),
             create(create_source_range(10, 47, 10, 59), "Argument 1 type is 'Uint64' but 'Int32' was provided."),
         };
 
@@ -5142,7 +5389,7 @@ export function run() -> ()
 }
 )";
 
-        test_validate_module(input, {}, {});
+        test_validate_and_compile(input);
     }
 
     TEST_CASE("Validates String_view members, indexing, views and builtins", "[Validation][String_view]")
@@ -6335,7 +6582,7 @@ function f(p: *Int32) -> ()
 }
 )";
 
-        test_validate_module(input, {}, {});
+        test_validate_and_compile(input);
     }
 
     TEST_CASE("Rejects taking the address of an element or field of a temporary value", "[Validation][Unary_expression]")
@@ -7996,7 +8243,7 @@ function run() -> ()
 }
 )";
 
-        test_validate_module(input, {}, {});
+        test_validate_and_compile(input);
     }
 
     TEST_CASE("Array literals take their element type from where they are", "[Validation][Constant_array_expression]")
@@ -8049,7 +8296,7 @@ function run() -> ()
 }
 )";
 
-        test_validate_module(input, {}, {});
+        test_validate_and_compile(input);
     }
 
     TEST_CASE("Validates the elements and size of array literals that take their type from where they are", "[Validation][Constant_array_expression]")
@@ -8203,9 +8450,73 @@ function run() -> ()
             create_expected(18, 17, 21, "Int32", "Bool"),
             create_expected(18, 26, 32, "Int32", "Float32"),
             create_expected(19, 17, 26, "Int32", "Void"),
-            create_expected(20, 46, 47, "P", "Int32"),
-            create_expected(21, 19, 20, "P", "Int32"),
-            create_expected(22, 41, 42, "P", "Int32"),
+            create_error(create_source_range(20, 46, 20, 47), "Array element 1 type is 'P' but 'Int32' was provided.", Diagnostic_code::Type_mismatch),
+            create_error(create_source_range(21, 19, 21, 20), "Array element 1 type is 'P' but 'Int32' was provided.", Diagnostic_code::Type_mismatch),
+            create_error(create_source_range(22, 41, 22, 42), "Array element 1 type is 'P' but 'Int32' was provided.", Diagnostic_code::Type_mismatch),
+        };
+
+        test_validate_module(input, {}, expected_diagnostics);
+    }
+
+    TEST_CASE("Reports the element of an array literal that does not fit", "[Validation][C_string][Constant_array_expression]")
+    {
+        std::string_view const input = R"(module Test;
+
+struct H
+{
+    e: Constant_array::<C_string, 2> = [".usd"c, null];
+}
+
+var g: Constant_array::<C_string, 2> = ["a"c, null];
+
+function takes_names(names: Array_slice::<C_string>) -> () {}
+function takes_numbers(numbers: Array_slice::<Int32>) -> () {}
+function takes_pointers(pointers: Array_slice::<*Int32>) -> () {}
+
+function run(raw: *C_char, maybe: Optional::<C_string>, pointer: *Int32) -> ()
+{
+    takes_names(["a"c, raw]);
+    takes_names(["a"c, maybe]);
+    takes_names(["a"c, null]);
+    var h: H = { e: [".usd"c, null] };
+    takes_names([raw, "a"c, null]);
+    takes_names([raw]);
+    takes_numbers([true, 1, 2.0f32]);
+    takes_numbers([true, false]);
+    takes_pointers([pointer, null]);
+}
+
+function make(maybe: Optional::<C_string>) -> (names: Constant_array::<C_string, 2>)
+{
+    return ["a"c, maybe];
+}
+)";
+
+        std::string_view const pointer_hint = " A *C_char is not known to be null-terminated. Use a \"...\"c literal, create_c_string_from_array(), or create_c_string_from_pointer() in an unsafe block.";
+        std::string_view const null_hint = " C_string cannot be null. Use Optional::<C_string>.";
+        std::string_view const optional_hint = " The string may be missing. Test '.has_value' and use '.value'.";
+
+        auto const create_expected = [](std::uint32_t const line, std::uint32_t const start, std::uint32_t const end, std::size_t const index, std::string_view const expected, std::string_view const provided, std::string_view const hint)
+        {
+            return create_error(create_source_range(line, start, line, end), std::format("Array element {} type is '{}' but '{}' was provided.{}", index, expected, provided, hint), Diagnostic_code::Type_mismatch);
+        };
+
+        std::pmr::vector<iris::compiler::Diagnostic> const expected_diagnostics =
+        {
+            create_expected(5, 50, 54, 1, "C_string", "Null_pointer_type", null_hint),
+            create_expected(8, 47, 51, 1, "C_string", "Null_pointer_type", null_hint),
+            create_expected(16, 24, 27, 1, "C_string", "*C_char", pointer_hint),
+            create_expected(17, 24, 29, 1, "C_string", "Optional::<C_string>", optional_hint),
+            create_expected(18, 24, 28, 1, "C_string", "Null_pointer_type", null_hint),
+            create_expected(19, 31, 35, 1, "C_string", "Null_pointer_type", null_hint),
+            create_expected(20, 18, 21, 0, "C_string", "*C_char", pointer_hint),
+            create_expected(20, 29, 33, 2, "C_string", "Null_pointer_type", null_hint),
+            create_expected(21, 18, 21, 0, "C_string", "*C_char", pointer_hint),
+            create_expected(22, 20, 24, 0, "Int32", "Bool", ""),
+            create_expected(22, 29, 35, 2, "Int32", "Float32", ""),
+            create_error(create_source_range(23, 19, 23, 32), "Argument 0 type is 'Array_slice::<Int32>' but 'Constant_array::<Bool, 2>' was provided."),
+            create_expected(24, 30, 34, 1, "*Int32", "Null_pointer_type", ""),
+            create_expected(29, 19, 24, 1, "C_string", "Optional::<C_string>", optional_hint),
         };
 
         test_validate_module(input, {}, expected_diagnostics);
@@ -8228,7 +8539,7 @@ function run(p: *Int32, q: *mutable Int32, s: C_string, c: *C_char, n: Number) -
 }
 )";
 
-        test_validate_module(input, {}, {});
+        test_validate_and_compile(input);
     }
 
     TEST_CASE("Allows a Soa_array where it keeps its own storage", "[Validation][Soa_array]")
@@ -14244,7 +14555,7 @@ export function run(pointer: *Int32) -> ()
 
     TEST_CASE("Null safety rules are off in an unchecked module", "[Validation][Memory_safety][Null_safety]")
     {
-        test_validate_module(create_null_safety_input("unchecked"), {}, {});
+        test_validate_and_compile(create_null_safety_input("unchecked"));
     }
 
     TEST_CASE("Null safety rules are off in an unsafe block", "[Validation][Memory_safety][Null_safety]")
@@ -14267,7 +14578,7 @@ export function run(pointer: *Int32) -> ()
 }
 )";
 
-        test_validate_module(input, {}, {});
+        test_validate_and_compile(input);
     }
 
     TEST_CASE("Optional pointers, function pointers and counted types may be null", "[Validation][Memory_safety][Null_safety]")
@@ -14295,7 +14606,7 @@ export function run(optional: Optional::<*Int32>, holder: *mutable Holder) -> (r
 }
 )";
 
-        test_validate_module(input, {}, {});
+        test_validate_and_compile(input);
     }
 
     TEST_CASE("Defaults that fill an array with null pointers are reported", "[Validation][Memory_safety][Null_safety]")
@@ -14363,7 +14674,7 @@ export function run(pointer: Optional::<*mutable Int32>, text: Optional::<C_stri
 }
 )";
 
-        test_validate_module(input, {}, {});
+        test_validate_and_compile(input);
     }
 
     TEST_CASE("Optional pointers do not convert to pointers", "[Validation][Optional][Null_safety]")

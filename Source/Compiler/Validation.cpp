@@ -269,21 +269,145 @@ namespace iris::compiler
         if (!is_optional && is_null_pointer_type(source_type.value()))
             return "C_string cannot be null. Use Optional::<C_string>.";
 
+        if (!is_optional && iris::is_optional_type_reference(source_type.value()))
+        {
+            std::optional<iris::Type_reference> const source_value_type = get_optional_value_type(source_type.value());
+            if (source_value_type.has_value() && is_underlying_c_string(declaration_database, source_value_type.value()))
+                return "The string may be missing. Test '.has_value' and use '.value'.";
+        }
+
         if (is_pointer(source_type.value()))
             return "A *C_char is not known to be null-terminated. Use a \"...\"c literal, create_c_string_from_array(), or create_c_string_from_pointer() in an unsafe block.";
 
         return {};
     }
 
+    static std::size_t skip_parentheses(
+        iris::Statement const& statement,
+        std::size_t expression_index
+    )
+    {
+        while (std::holds_alternative<iris::Parenthesis_expression>(statement.expressions[expression_index].data))
+            expression_index = std::get<iris::Parenthesis_expression>(statement.expressions[expression_index].data).expression.expression_index;
+
+        return expression_index;
+    }
+
+    // A variable, or members read from one, such as `state.buffer` or `state->buffer`.
+    static bool is_variable_or_member_chain(
+        iris::Statement const& statement,
+        std::size_t expression_index
+    )
+    {
+        while (true)
+        {
+            expression_index = skip_parentheses(statement, expression_index);
+            iris::Expression const& expression = statement.expressions[expression_index];
+
+            if (std::holds_alternative<iris::Variable_expression>(expression.data))
+                return true;
+            else if (std::holds_alternative<iris::Access_expression>(expression.data))
+                expression_index = std::get<iris::Access_expression>(expression.data).expression.expression_index;
+            else if (std::holds_alternative<iris::Dereference_and_access_expression>(expression.data))
+                expression_index = std::get<iris::Dereference_and_access_expression>(expression.data).expression.expression_index;
+            else
+                return false;
+        }
+    }
+
+    // The array or slice of C_char that `&buffer[0]` and `buffer.data` point to the start of, which
+    // create_c_string_from_array accepts. Empty for any other expression.
+    static std::pmr::string find_c_string_buffer_name(
+        iris::Module const& core_module,
+        Declaration_database const& declaration_database,
+        iris::Statement const& statement,
+        std::span<std::optional<Type_info> const> const expression_types,
+        std::size_t const source_index,
+        std::pmr::polymorphic_allocator<> const& temporaries_allocator
+    )
+    {
+        iris::Expression const& source = statement.expressions[skip_parentheses(statement, source_index)];
+        std::optional<std::size_t> buffer_index;
+
+        if (std::holds_alternative<iris::Unary_expression>(source.data))
+        {
+            iris::Unary_expression const& unary_expression = std::get<iris::Unary_expression>(source.data);
+            if (unary_expression.operation != iris::Unary_operation::Address_of)
+                return {};
+
+            iris::Expression const& element = statement.expressions[skip_parentheses(statement, unary_expression.expression.expression_index)];
+            if (!std::holds_alternative<iris::Access_array_expression>(element.data))
+                return {};
+
+            iris::Access_array_expression const& access_expression = std::get<iris::Access_array_expression>(element.data);
+            iris::Expression const& index = statement.expressions[skip_parentheses(statement, access_expression.index.expression_index)];
+            if (!std::holds_alternative<iris::Constant_expression>(index.data) || std::get<iris::Constant_expression>(index.data).data != "0")
+                return {};
+
+            buffer_index = access_expression.expression.expression_index;
+        }
+        else if (std::holds_alternative<iris::Access_expression>(source.data))
+        {
+            iris::Access_expression const& access_expression = std::get<iris::Access_expression>(source.data);
+            if (access_expression.member_name != "data")
+                return {};
+
+            buffer_index = access_expression.expression.expression_index;
+        }
+
+        if (!buffer_index.has_value() || !is_variable_or_member_chain(statement, buffer_index.value()))
+            return {};
+
+        buffer_index = skip_parentheses(statement, buffer_index.value());
+        if (buffer_index.value() >= expression_types.size() || !expression_types[buffer_index.value()].has_value())
+            return {};
+
+        std::optional<iris::Type_reference> const buffer_type = get_underlying_type(declaration_database, expression_types[buffer_index.value()]->type);
+        if (!buffer_type.has_value())
+            return {};
+
+        bool const is_array_or_slice =
+            std::holds_alternative<iris::Constant_array_type>(buffer_type->data) ||
+            std::holds_alternative<iris::Array_slice_type>(buffer_type->data);
+        if (!is_array_or_slice)
+            return {};
+
+        std::optional<iris::Type_reference> const element_type = get_array_literal_element_type(declaration_database, buffer_type);
+        std::optional<iris::Type_reference> const underlying_element_type = element_type.has_value() ? get_underlying_type(declaration_database, element_type.value()) : std::nullopt;
+        if (underlying_element_type != iris::create_fundamental_type_type_reference(iris::Fundamental_type::C_char))
+            return {};
+
+        return iris::format_expression(core_module, statement, statement.expressions[buffer_index.value()], 0, false, temporaries_allocator, temporaries_allocator);
+    }
+
+    static std::pmr::string find_c_string_buffer_name(
+        Validate_expression_parameters const& parameters,
+        std::size_t const source_index
+    )
+    {
+        return find_c_string_buffer_name(
+            parameters.core_module,
+            parameters.declaration_database,
+            parameters.statement,
+            parameters.expression_types,
+            source_index,
+            parameters.temporaries_allocator
+        );
+    }
+
+    // `buffer_name` is the buffer that the source points to, when find_c_string_buffer_name finds one.
     static std::string add_c_string_conversion_hint(
         std::string message,
         Declaration_database const& declaration_database,
         std::optional<iris::Type_reference> const& destination,
-        std::optional<iris::Type_reference> const& source
+        std::optional<iris::Type_reference> const& source,
+        std::string_view const buffer_name = {}
     )
     {
         std::string_view const hint = get_c_string_conversion_hint(declaration_database, destination, source);
-        if (!hint.empty())
+        if (!hint.empty() && !buffer_name.empty())
+            message += std::format(" Use create_c_string_from_array({}).", buffer_name);
+        else if (!hint.empty())
         {
             message += ' ';
             message += hint;
@@ -442,6 +566,40 @@ namespace iris::compiler
     static std::pmr::vector<iris::compiler::Diagnostic> validate_null_safety(
         Validate_expression_parameters const& parameters
     );
+
+    static std::pmr::vector<iris::compiler::Diagnostic> validate_array_literal_element_types(
+        iris::Module const& core_module,
+        iris::Function_declaration const* const function_declaration,
+        Scope const& scope,
+        Declaration_database const& declaration_database,
+        std::optional<iris::Type_reference> const& element_type,
+        iris::Constant_array_expression const& expression,
+        std::pmr::polymorphic_allocator<> const& temporaries_allocator
+    );
+
+    // Finds the elements that don't fit when the initial value of a global or the default of a
+    // struct member is an array literal. Empty when the whole value is the one to report.
+    static std::pmr::vector<iris::compiler::Diagnostic> validate_array_literal_element_types_of_declared_value(
+        iris::Module const& core_module,
+        Declaration_database const& declaration_database,
+        std::optional<iris::Type_reference> const& declared_type,
+        iris::Statement const& value,
+        std::pmr::polymorphic_allocator<> const& temporaries_allocator
+    )
+    {
+        if (value.expressions.empty() || !std::holds_alternative<iris::Constant_array_expression>(value.expressions[0].data))
+            return std::pmr::vector<iris::compiler::Diagnostic>{temporaries_allocator};
+
+        return validate_array_literal_element_types(
+            core_module,
+            nullptr,
+            {},
+            declaration_database,
+            get_array_literal_element_type(declaration_database, declared_type),
+            std::get<iris::Constant_array_expression>(value.expressions[0].data),
+            temporaries_allocator
+        );
+    }
 
     // The null safety rules for the initial value of a global or the default of a struct member,
     // which are not validated as part of a function body.
@@ -1945,6 +2103,10 @@ namespace iris::compiler
 
             if (!are_compatible_types(declaration_database, declaration.type, type_reference) && !is_c_string_conversion(declaration_database, declaration.type, type_reference) && !is_optional_pointer_conversion(declaration_database, declaration.type, type_reference))
             {
+                std::pmr::vector<iris::compiler::Diagnostic> element_diagnostics = validate_array_literal_element_types_of_declared_value(core_module, declaration_database, declaration.type, declaration.initial_value, temporaries_allocator);
+                if (!element_diagnostics.empty())
+                    return element_diagnostics;
+
                 std::pmr::string const provided_type_name = iris::format_type_reference(core_module.dependencies, type_reference, temporaries_allocator, temporaries_allocator);
                 std::pmr::string const expected_type_name = iris::format_type_reference(core_module.dependencies, declaration.type, temporaries_allocator, temporaries_allocator);
 
@@ -2037,6 +2199,13 @@ namespace iris::compiler
 
             if (!are_compatible_types(declaration_database, default_value_type, member_type) && !is_c_string_conversion(declaration_database, member_type, default_value_type) && !is_optional_pointer_conversion(declaration_database, member_type, default_value_type))
             {
+                std::pmr::vector<iris::compiler::Diagnostic> element_diagnostics = validate_array_literal_element_types_of_declared_value(core_module, declaration_database, member_type, member_default_value, temporaries_allocator);
+                if (!element_diagnostics.empty())
+                {
+                    diagnostics.insert(diagnostics.end(), std::make_move_iterator(element_diagnostics.begin()), std::make_move_iterator(element_diagnostics.end()));
+                    continue;
+                }
+
                 std::pmr::string const provided_type_name = iris::format_type_reference(core_module.dependencies, default_value_type, temporaries_allocator, temporaries_allocator);
                 std::pmr::string const expected_type_name = iris::format_type_reference(core_module.dependencies, member_type, temporaries_allocator, temporaries_allocator);
 
@@ -3946,6 +4115,101 @@ namespace iris::compiler
     }
 
     // The elements of `[...]` are statements of their own, so nothing else reaches the expressions in them.
+    // Reports each element of an array literal that does not convert to the type that the array
+    // expects. When no element fits and there is nothing to add about them, the array as a whole is
+    // the one to report, which is left to the caller.
+    static std::pmr::vector<iris::compiler::Diagnostic> validate_array_literal_element_types(
+        iris::Module const& core_module,
+        iris::Function_declaration const* const function_declaration,
+        Scope const& scope,
+        Declaration_database const& declaration_database,
+        std::optional<iris::Type_reference> const& element_type,
+        iris::Constant_array_expression const& expression,
+        std::pmr::polymorphic_allocator<> const& temporaries_allocator
+    )
+    {
+        std::pmr::vector<iris::compiler::Diagnostic> diagnostics{temporaries_allocator};
+        if (!element_type.has_value())
+            return diagnostics;
+
+        std::pmr::vector<std::optional<iris::Type_reference>> types{temporaries_allocator};
+        types.reserve(expression.array_data.size());
+        for (iris::Statement const& element : expression.array_data)
+            types.push_back(get_expression_type(core_module.name, function_declaration, scope, element, element_type, declaration_database));
+
+        // A list with only nulls is reported by the null safety rules. When null is next to other
+        // values the list is one of Optional pointers, so null is an element that doesn't fit.
+        bool const is_every_element_null = std::all_of(
+            types.begin(),
+            types.end(),
+            [&](std::optional<iris::Type_reference> const& type) -> bool { return converts_null_to_pointer(declaration_database, element_type, type); }
+        );
+
+        bool has_element_that_fits = false;
+        bool has_hint = false;
+
+        for (std::size_t index = 0; index < expression.array_data.size(); ++index)
+        {
+            std::optional<iris::Type_reference> const& type = types[index];
+
+            bool const is_null_next_to_values =
+                !is_every_element_null &&
+                type.has_value() && is_null_pointer_type(type.value()) &&
+                converts_null_to_pointer(declaration_database, element_type, type);
+
+            if (!is_null_next_to_values && can_assign_type(declaration_database, element_type, type))
+            {
+                has_element_that_fits = true;
+                continue;
+            }
+
+            iris::Statement const& element = expression.array_data[index];
+            std::pmr::string buffer_name{temporaries_allocator};
+
+            if (!get_c_string_conversion_hint(declaration_database, element_type, type).empty())
+            {
+                has_hint = true;
+
+                std::pmr::vector<std::optional<Type_info>> const expression_types = calculate_expression_type_infos_of_statement(
+                    core_module.name,
+                    function_declaration,
+                    scope,
+                    element,
+                    element_type,
+                    declaration_database,
+                    temporaries_allocator
+                );
+                buffer_name = find_c_string_buffer_name(core_module, declaration_database, element, expression_types, 0, temporaries_allocator);
+            }
+
+            diagnostics.push_back(
+                create_error_diagnostic_with_code(
+                    core_module.source_file_path,
+                    get_statement_source_range(element),
+                    add_c_string_conversion_hint(
+                        std::format(
+                            "Array element {} type is '{}' but '{}' was provided.",
+                            index,
+                            iris::format_type_reference(core_module.dependencies, element_type, temporaries_allocator, temporaries_allocator),
+                            iris::format_type_reference(core_module.dependencies, type, temporaries_allocator, temporaries_allocator)
+                        ),
+                        declaration_database,
+                        element_type,
+                        type,
+                        buffer_name
+                    ),
+                    Diagnostic_code::Type_mismatch,
+                    create_diagnostic_mismatch_type_data(type, element_type)
+                )
+            );
+        }
+
+        if (!has_element_that_fits && !has_hint)
+            diagnostics.clear();
+
+        return diagnostics;
+    }
+
     static std::pmr::vector<iris::compiler::Diagnostic> validate_constant_array_expression(
         Validate_expression_parameters const& parameters,
         iris::Constant_array_expression const& expression
@@ -3961,7 +4225,8 @@ namespace iris::compiler
             parameters.expected_statement_type,
             parameters.declaration_database
         );
-        if (!array_type.has_value())
+        bool const is_type_expected = array_type.has_value();
+        if (!is_type_expected)
             array_type = get_expression_type_from_type_info(parameters.expression_types, parameters.expression_index);
 
         std::optional<iris::Type_reference> const element_type = get_array_literal_element_type(parameters.declaration_database, array_type);
@@ -3985,6 +4250,19 @@ namespace iris::compiler
         if (!diagnostics.empty() || expression.array_data.empty())
             return diagnostics;
 
+        if (is_type_expected && element_type.has_value())
+        {
+            return validate_array_literal_element_types(
+                parameters.core_module,
+                parameters.function_declaration,
+                parameters.scope,
+                parameters.declaration_database,
+                element_type,
+                expression,
+                parameters.temporaries_allocator
+            );
+        }
+
         auto const type_of_element = [&](iris::Statement const& element) -> std::optional<iris::Type_reference>
         {
             return get_expression_type(
@@ -3997,12 +4275,11 @@ namespace iris::compiler
             );
         };
 
-        // When the first element doesn't fit, the type of the whole array is the one to report.
         std::optional<iris::Type_reference> const first_type = type_of_element(expression.array_data[0]);
         if (!first_type.has_value() || (element_type.has_value() && !can_assign_type(parameters.declaration_database, element_type, first_type)))
             return diagnostics;
 
-        // Code generation converts each element to the expected type, and then looks for a common type.
+        // Nothing expects a type, so the elements must have one in common, as in code generation.
         iris::Type_reference common_type = first_type.value();
         for (std::size_t index = 1; index < expression.array_data.size(); ++index)
         {
@@ -4899,7 +5176,8 @@ namespace iris::compiler
                         ),
                         parameters.declaration_database,
                         left_hand_side_type_optional,
-                        right_hand_side_type_optional
+                        right_hand_side_type_optional,
+                        find_c_string_buffer_name(parameters, expression.right_hand_side.expression_index)
                     )
                 )
             };
@@ -6415,7 +6693,8 @@ namespace iris::compiler
                                 ),
                                 parameters.declaration_database,
                                 parameter_type,
-                                argument_type_optional
+                                argument_type_optional,
+                                find_c_string_buffer_name(parameters, expression_index)
                             )
                         )
                     }
@@ -8515,7 +8794,8 @@ namespace iris::compiler
                             ),
                             parameters.declaration_database,
                             member_type,
-                            assigned_value_type
+                            assigned_value_type,
+                            find_c_string_buffer_name(parameters, pair.value.expression_index)
                         ),
                         Diagnostic_code::Type_mismatch,
                         create_diagnostic_mismatch_type_data(assigned_value_type, member_type)
@@ -8955,7 +9235,8 @@ namespace iris::compiler
                             ),
                             parameters.declaration_database,
                             expected_type,
-                            underlying_provided_type
+                            underlying_provided_type,
+                            find_c_string_buffer_name(parameters, expression.expression->expression_index)
                         ),
                         Diagnostic_code::Type_mismatch,
                         create_diagnostic_mismatch_type_data(provided_type, expected_type)
@@ -9659,7 +9940,8 @@ namespace iris::compiler
                             ),
                             parameters.declaration_database,
                             type,
-                            right_hand_side_type
+                            right_hand_side_type,
+                            find_c_string_buffer_name(parameters, expression.right_hand_side.expression_index)
                         ),
                         Diagnostic_code::Type_mismatch,
                         create_diagnostic_mismatch_type_data(right_hand_side_type, type)
