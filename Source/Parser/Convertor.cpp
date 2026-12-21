@@ -1365,6 +1365,45 @@ namespace iris::parser
         return last_node_value == "...";
     }
 
+    static iris::Function_dependency node_to_function_dependency(
+        Parse_tree const& tree,
+        Parse_node const& node,
+        std::pmr::polymorphic_allocator<> const& output_allocator,
+        std::pmr::polymorphic_allocator<> const& temporaries_allocator
+    )
+    {
+        iris::Function_dependency output
+        {
+            .output_parameter_name = std::pmr::string{output_allocator},
+            .inputs = std::pmr::vector<iris::Function_dependency_input>{output_allocator},
+        };
+
+        std::optional<Parse_node> const output_node = get_child_node(tree, node, "Function_dependency_output");
+        if (output_node.has_value())
+            output.output_parameter_name = create_string(get_node_value(tree, output_node.value()), output_allocator);
+
+        std::pmr::vector<Parse_node> const input_nodes = get_child_nodes(tree, node, "Function_dependency_input", temporaries_allocator);
+        output.inputs.reserve(input_nodes.size());
+        for (Parse_node const& input_node : input_nodes)
+        {
+            std::optional<Parse_node> const name_node = get_child_node(tree, input_node, "Identifier");
+            if (!name_node.has_value())
+                continue;
+
+            output.inputs.push_back(
+                {
+                    .parameter_name = create_string(get_node_value(tree, name_node.value()), output_allocator),
+                    .is_indirection = get_node_value(tree, input_node).starts_with('*'),
+                }
+            );
+        }
+
+        output.is_independent = input_nodes.empty();
+        output.source_range = get_node_source_range(node);
+
+        return output;
+    }
+
     iris::Function_declaration node_to_function_declaration(
         Module_info const& module_info,
         Parse_tree const& tree,
@@ -1446,6 +1485,12 @@ namespace iris::parser
             Parse_node const& condition_node = postconditions_node[index];
             output.postconditions[index] = node_to_function_condition(module_info, tree, condition_node, output_allocator, temporaries_allocator);
         }
+
+        std::pmr::vector<Parse_node> const dependency_nodes = get_child_nodes(tree, node, "Function_dependency", temporaries_allocator);
+        output.dependencies = std::pmr::vector<iris::Function_dependency>{output_allocator};
+        output.dependencies.reserve(dependency_nodes.size());
+        for (Parse_node const& dependency_node : dependency_nodes)
+            output.dependencies.push_back(node_to_function_dependency(tree, dependency_node, output_allocator, temporaries_allocator));
         
         return output;
     }

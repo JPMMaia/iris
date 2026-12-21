@@ -286,6 +286,24 @@ namespace iris::binary_serializer
         CHECK(output->memory_safety == std::optional<std::pmr::string>{"unchecked"});
     }
 
+    TEST_CASE("Test binary serialization of lifetime dependencies")
+    {
+        iris::Module input = create_core_module();
+        iris::Function_declaration& declaration = input.export_declarations.function_declarations[0];
+        declaration.dependencies.push_back({ .output_parameter_name = "first", .inputs = { { .parameter_name = "a" }, { .parameter_name = "b", .is_indirection = true } }, .source_range = iris::create_source_range(1, 1, 1, 28) });
+        declaration.dependencies.push_back({ .output_parameter_name = "second", .is_independent = true });
+        declaration.lifetime_checking = iris::Lifetime_checking::Trusted;
+
+        std::optional<std::pmr::vector<std::byte>> const data = serialize_module(input, {}, {});
+        REQUIRE(data.has_value());
+
+        std::optional<iris::Module> const output = deserialize_module(data.value());
+        REQUIRE(output.has_value());
+
+        CHECK(input == output.value());
+        CHECK(output->export_declarations.function_declarations[0].dependencies.size() == 2);
+    }
+
     TEST_CASE("Test binary serialization of instanced declarations")
     {
         std::pmr::polymorphic_allocator<> output_allocator;

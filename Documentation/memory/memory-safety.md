@@ -88,6 +88,56 @@ var other = pointer->values[index];  // checked against pointer->count
 
 Slices and string views in exported C headers mark their `data` member with `IRIS_COUNTED_BY(size)`. It expands to nothing unless you define `IRIS_ENABLE_COUNTED_BY` and compile with clang's `-fexperimental-late-parse-attributes` (the count member comes after the pointer). Then clang's `-fsanitize=array-bounds` and `__builtin_dynamic_object_size` know each slice's length.
 
+Parameters that the result may point into are marked with `IRIS_LIFETIMEBOUND`. It expands to nothing unless you define `IRIS_ENABLE_LIFETIMEBOUND` and compile with clang, where it is `__attribute__((lifetimebound))`. Then clang warns when C or C++ code keeps the result of a call longer than its argument.
+
+## Lifetimes
+
+A pointer to a local variable is only valid until the block that declares the variable ends. The compiler follows pointers through variables, structs, slices, lambdas, pipelines and calls, and a checked module rejects the ones that outlive what they point to:
+
+| Operation | Use instead |
+|---|---|
+| returning a pointer, a slice or a string that points to a local variable or a by-value parameter | return the value, or write to memory that the caller provides |
+| storing a pointer to a variable of an inner block in a variable of an outer block | declare the variable in the outer block |
+| storing a pointer to a local variable in a global variable, or through a pointer parameter | store the value, or allocate the memory |
+| storing a pointer parameter in a global variable | store the value, or do it in an unsafe block and say who keeps it alive |
+
+```iris
+function get_slice() -> (result: Array_slice::<Int32>)
+{
+    var values: Constant_array::<Int32, 2> = [1, 2];
+    return values;    // error: Returning a pointer to local variable 'values', ...
+}
+```
+
+Passing `&value` down to a function is always allowed.
+
+### What a Result Points Into
+
+A call is checked with the declaration of the function alone. When a function returns something that holds a pointer:
+
+- With one input that holds a pointer, the result is assumed to point into it.
+- With more than one, the function needs a [`where` clause](../language/functions.md#lifetime-clauses) that says which inputs it can point into.
+
+```iris
+function min(a: *Int32, b: *Int32) -> (result: *Int32)
+    where result depends_on a, b
+{
+    return *a < *b ? a : b;
+}
+```
+
+A function that returns memory from an allocator needs a clause even when the allocator is its only input: `where value depends_on *allocator`. The implied dependency is on the `Allocator` value itself, which is often a local variable of the caller.
+
+The body is checked against the clause, and so is every caller: the result of `min(&x, &y)` cannot outlive `x` or `y`.
+
+### What Is Not Checked
+
+- C functions: their results are trusted.
+- Memory that is freed or moved while a pointer to it exists, such as the elements of an array that grows.
+- A function that stores one of its parameters through another. `out->data = value` is allowed, and the caller does not learn about it.
+
+Nothing is reported inside an `unsafe` block, but a pointer that was stored in one is still followed after it.
+
 ## Null Pointers
 
 A `*T`, a `*mutable T` and a `C_string` are never null. A pointer that may be null is an [`Optional::<*T>`](../language/optional-type.md), which is the same bytes. A checked module rejects the operations that would break that:

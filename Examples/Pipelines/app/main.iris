@@ -201,6 +201,7 @@ function test_nested_pipelines() -> ()
 }
 
 function count_calls(values: Array_slice::<Int32>, calls: *mutable Int32) -> (result: Array_slice::<Int32>)
+    where result depends_on values
 {
     *calls = *calls + 1;
     return values;
@@ -333,6 +334,7 @@ function test_a_sink_on_the_right_of_and_is_short_circuited() -> ()
 }
 
 function record(order: *mutable Int32, id: Int32, values: Array_slice::<Int32>) -> (result: Array_slice::<Int32>)
+    where result depends_on values
 {
     *order = *order * 10 + id;
     return values;

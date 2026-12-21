@@ -224,6 +224,7 @@ namespace iris::c
         REQUIRE(actual.output_parameter_names.size() == 1);
         CHECK(!actual.output_parameter_names[0].empty());
         CHECK(actual.linkage == Linkage::External);
+        CHECK(actual.lifetime_checking == Lifetime_checking::Trusted);
     }
 
     TEST_CASE("Import stdio.h C header imports stream macros as parsed global variable macros")

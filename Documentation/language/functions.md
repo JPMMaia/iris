@@ -139,3 +139,35 @@ export function run(x: Int32) -> (result: Int32)
 ```
 
 The quoted string is the message emitted on violation; the block is the boolean expression to evaluate.
+
+## Lifetime Clauses
+
+A `where` clause says which inputs the result can point into. It comes after the contracts:
+
+```iris
+function find(values: Array_slice::<Int32>, name: String_view) -> (result: *Int32)
+    precondition "values is not empty" { values.length > 0u64 }
+    where result depends_on values
+{
+    return &values[0];
+}
+```
+
+| Clause | Meaning |
+|---|---|
+| `where result depends_on a, b` | the result points into `a` or `b`, so it cannot outlive either |
+| `where result depends_on *a` | the result points where the pointers stored in `*a` point, so it can outlive `*a` itself |
+| `where result is_independent` | the result points into no input, for example into a global table |
+
+`result` is the name of the output parameter. The clause is required when the result holds a pointer and more than one input does. Function pointers do not count. With a single such input the result is assumed to depend on it, and a clause is only needed to say `is_independent`.
+
+Use `*a` when `a` points to a value that only leads to the memory, such as an allocator:
+
+```iris
+function read_bytes(path: C_string, allocator: *Allocator) -> (bytes: Array_slice::<mutable Uint8>)
+    where bytes depends_on *allocator;
+```
+
+The caller can then return `bytes` even if its `Allocator` is a local variable, but not if the arena that the allocator points to is one. `depends_on allocator` would reject both.
+
+`where`, `depends_on` and `is_independent` are only keywords in a clause, so they can still be used as names. See [Memory Safety](../memory/memory-safety.md#lifetimes) for what is checked.

@@ -1369,6 +1369,13 @@
             "type": "SYMBOL",
             "name": "Function_postcondition"
           }
+        },
+        {
+          "type": "REPEAT",
+          "content": {
+            "type": "SYMBOL",
+            "name": "Function_dependency"
+          }
         }
       ]
     },
@@ -1559,6 +1566,82 @@
     "Function_postcondition_name": {
       "type": "SYMBOL",
       "name": "String"
+    },
+    "Function_dependency": {
+      "type": "SEQ",
+      "members": [
+        {
+          "type": "STRING",
+          "value": "where"
+        },
+        {
+          "type": "SYMBOL",
+          "name": "Function_dependency_output"
+        },
+        {
+          "type": "CHOICE",
+          "members": [
+            {
+              "type": "SEQ",
+              "members": [
+                {
+                  "type": "STRING",
+                  "value": "depends_on"
+                },
+                {
+                  "type": "SYMBOL",
+                  "name": "Function_dependency_input"
+                },
+                {
+                  "type": "REPEAT",
+                  "content": {
+                    "type": "SEQ",
+                    "members": [
+                      {
+                        "type": "STRING",
+                        "value": ","
+                      },
+                      {
+                        "type": "SYMBOL",
+                        "name": "Function_dependency_input"
+                      }
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "type": "STRING",
+              "value": "is_independent"
+            }
+          ]
+        }
+      ]
+    },
+    "Function_dependency_output": {
+      "type": "SYMBOL",
+      "name": "Identifier"
+    },
+    "Function_dependency_input": {
+      "type": "SEQ",
+      "members": [
+        {
+          "type": "CHOICE",
+          "members": [
+            {
+              "type": "STRING",
+              "value": "*"
+            },
+            {
+              "type": "BLANK"
+            }
+          ]
+        },
+        {
+          "type": "SYMBOL",
+          "name": "Identifier"
+        }
+      ]
     },
     "Function_definition": {
       "type": "SYMBOL",
@@ -3232,6 +3315,13 @@
           "content": {
             "type": "SYMBOL",
             "name": "Function_postcondition"
+          }
+        },
+        {
+          "type": "REPEAT",
+          "content": {
+            "type": "SYMBOL",
+            "name": "Function_dependency"
           }
         },
         {

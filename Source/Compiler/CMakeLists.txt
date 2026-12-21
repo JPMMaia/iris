@@ -42,6 +42,7 @@ target_sources(Iris_compiler
          "Expressions.cppm"
          "Instructions.cppm"
          "Lambda_database.cppm"
+         "Lifetime_analysis.cppm"
          "Linker.cppm"
          "Parallel.cppm"
          "Profiler.cppm"
@@ -72,6 +73,7 @@ target_sources(Iris_compiler
       "Expressions.cpp"
       "Instructions.cpp"
       "Lambda_database.cpp"
+      "Lifetime_analysis.cpp"
       "Parallel.cpp"
       "Test_framework.cpp"
       "Types.cpp"
@@ -179,6 +181,7 @@ if(BUILD_TESTING)
    target_compile_definitions(Iris_validation_tests PRIVATE ${iris_test_compile_definitions})
    target_sources(Iris_validation_tests PRIVATE
       "main.tests.cpp"
+      "Lifetime_analysis.tests.cpp"
       "Validation.tests.cpp"
       "Validation_code_generation.tests.cpp"
    )

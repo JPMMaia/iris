@@ -4942,6 +4942,7 @@ export function comparisons(name: Name, maybe: Optional::<C_string>) -> (result:
 }
 
 export function builtins(buffer: Constant_array::<C_char, 8>, mutable_buffer: Array_slice::<mutable C_char>, characters: Array_slice::<C_char>, pointer: *C_char, offset: Uint64) -> (result: C_string)
+    where result depends_on characters
 {
     var a: C_string = create_c_string_from_array(buffer);
     var b: C_string = create_c_string_from_array(mutable_buffer);
@@ -4951,7 +4952,7 @@ export function builtins(buffer: Constant_array::<C_char, 8>, mutable_buffer: Ar
         var d: Optional::<C_string> = create_c_string_from_pointer(pointer);
         var e: String_view = create_string_view_from_c_string(pointer);
     }
-    return create_c_string_from_suffix(a, offset);
+    return create_c_string_from_suffix(c, offset);
 }
 )";
 
@@ -5301,6 +5302,7 @@ export function run(buffer: Constant_array::<C_char, 8>, mutable_buffer: Array_s
 module Test;
 
 export function run(name: C_string, pointer: *C_char, maybe: Optional::<C_string>, offset: Uint64, small_offset: Int32) -> (result: C_string)
+    where result is_independent
 {
     var a: C_string = create_c_string_from_suffix(name, offset);
     var b: C_string = create_c_string_from_suffix("Ctrl+Z"c, 5u64);
@@ -5325,9 +5327,9 @@ export function run(name: C_string, pointer: *C_char, maybe: Optional::<C_string
 
         std::pmr::vector<iris::compiler::Diagnostic> expected_diagnostics =
         {
-            create(create_source_range(8, 41, 8, 48), "Argument 0 type is 'C_string' but '*C_char' was provided. A *C_char is not known to be null-terminated. Use a \"...\"c literal, create_c_string_from_array(), or create_c_string_from_pointer() in an unsafe block."),
-            create(create_source_range(9, 41, 9, 46), "Argument 0 type is 'C_string' but 'Optional::<C_string>' was provided. The string may be missing. Test '.has_value' and use '.value'."),
-            create(create_source_range(10, 47, 10, 59), "Argument 1 type is 'Uint64' but 'Int32' was provided."),
+            create(create_source_range(9, 41, 9, 48), "Argument 0 type is 'C_string' but '*C_char' was provided. A *C_char is not known to be null-terminated. Use a \"...\"c literal, create_c_string_from_array(), or create_c_string_from_pointer() in an unsafe block."),
+            create(create_source_range(10, 41, 10, 46), "Argument 0 type is 'C_string' but 'Optional::<C_string>' was provided. The string may be missing. Test '.has_value' and use '.value'."),
+            create(create_source_range(11, 47, 11, 59), "Argument 1 type is 'Uint64' but 'Int32' was provided."),
         };
 
         test_validate_module(input, {}, expected_diagnostics);
@@ -5532,10 +5534,11 @@ function run() -> ()
     {
         std::string_view const input = R"(module Test;
 
+mutable g_value: C_char = 0 as C_char;
+
 function get_value() -> (result: *C_char)
 {
-    mutable value: C_char = 0 as C_char;
-    var pointer: *mutable C_char = &value;
+    var pointer: *mutable C_char = &g_value;
     return pointer;
 }
 )";

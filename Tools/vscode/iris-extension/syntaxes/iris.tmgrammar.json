@@ -51,6 +51,18 @@
                     "match": "^\\s*\\b(enumerate)\\b(?=\\s*=>)"
                 },
                 {
+                    "comment": "Lifetime clauses. These words are only keywords in a clause, so a function named depends_on stays an identifier.",
+                    "match": "\\b(where)\\s+(\\w+)\\s+(depends_on|is_independent)\\b",
+                    "captures": {
+                        "1": {
+                            "name": "keyword.control.iris"
+                        },
+                        "3": {
+                            "name": "keyword.control.iris"
+                        }
+                    }
+                },
+                {
                     "name": "keyword.operator.iris",
                     "match": "\\b(has|as)\\b"
                 }

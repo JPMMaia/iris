@@ -25,6 +25,7 @@ export function field_alias_then_underlying(flag: Bool, holder: *Holder) -> (res
 }
 
 export function pointer_alias_then_underlying(flag: Bool, first: *mutable Address, second: *Uint64) -> (result: *Uint64)
+    where result depends_on first, second
 {
     return flag ? first : second;
 }

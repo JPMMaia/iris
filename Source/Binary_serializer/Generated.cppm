@@ -556,6 +556,38 @@ namespace iris::binary_serializer
     }
 
     template <>
+    void serialize(Serializer& serializer, Function_dependency_input const& value)
+    {
+        serialize(serializer, value.parameter_name);
+        serialize(serializer, value.is_indirection);
+    }
+
+    template <>
+    void deserialize(Deserializer& deserializer, Function_dependency_input& value)
+    {
+        deserialize(deserializer, value.parameter_name);
+        deserialize(deserializer, value.is_indirection);
+    }
+
+    template <>
+    void serialize(Serializer& serializer, Function_dependency const& value)
+    {
+        serialize(serializer, value.output_parameter_name);
+        serialize(serializer, value.inputs);
+        serialize(serializer, value.is_independent);
+        serialize(serializer, value.source_range);
+    }
+
+    template <>
+    void deserialize(Deserializer& deserializer, Function_dependency& value)
+    {
+        deserialize(deserializer, value.output_parameter_name);
+        deserialize(deserializer, value.inputs);
+        deserialize(deserializer, value.is_independent);
+        deserialize(deserializer, value.source_range);
+    }
+
+    template <>
     void serialize(Serializer& serializer, Function_declaration const& value)
     {
         serialize(serializer, value.name);
@@ -571,6 +603,8 @@ namespace iris::binary_serializer
         serialize(serializer, value.source_location);
         serialize(serializer, value.input_parameter_source_positions);
         serialize(serializer, value.output_parameter_source_positions);
+        serialize(serializer, value.dependencies);
+        serialize(serializer, value.lifetime_checking);
     }
 
     template <>
@@ -589,6 +623,8 @@ namespace iris::binary_serializer
         deserialize(deserializer, value.source_location);
         deserialize(deserializer, value.input_parameter_source_positions);
         deserialize(deserializer, value.output_parameter_source_positions);
+        deserialize(deserializer, value.dependencies);
+        deserialize(deserializer, value.lifetime_checking);
     }
 
     template <>

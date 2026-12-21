@@ -15,6 +15,7 @@ target_sources(Iris_core
          "Expressions.cppm"
          "Formatter.cppm"
          "Hash.cppm"
+         "Lifetimes.cppm"
          "String_hash.cppm"
          "Struct_layout.cppm"
          "Types.cppm"
@@ -25,6 +26,7 @@ target_sources(Iris_core
       "Expressions.cpp"
       "Formatter.cpp"
       "Hash.cpp"
+      "Lifetimes.cpp"
       "Types.cpp"
       "Execution_engine/Execution_engine.cpp"
 )

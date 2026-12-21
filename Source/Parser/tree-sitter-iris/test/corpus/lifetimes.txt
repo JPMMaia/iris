@@ -1,0 +1,629 @@
+=========================
+Lifetime dependency on one input
+=========================
+
+module Lifetimes;
+
+function first(a: *Int32, b: *Int32) -> (result: *Int32)
+    where result depends_on a;
+
+---
+
+(Module
+  (Module_declaration
+    (Module_name
+      (Identifier_with_dots
+        (Identifier))))
+  (Declaration
+    (Function
+      (Function_declaration
+        (Function_name
+          (Identifier))
+        (Function_input_parameters
+          (Function_parameter
+            (Function_parameter_name
+              (Identifier))
+            (Function_parameter_type
+              (Type
+                (Pointer_type
+                  (Type
+                    (Type_name
+                      (Identifier)))))))
+          (Function_parameter
+            (Function_parameter_name
+              (Identifier))
+            (Function_parameter_type
+              (Type
+                (Pointer_type
+                  (Type
+                    (Type_name
+                      (Identifier))))))))
+        (Function_output_parameters
+          (Function_parameter
+            (Function_parameter_name
+              (Identifier))
+            (Function_parameter_type
+              (Type
+                (Pointer_type
+                  (Type
+                    (Type_name
+                      (Identifier))))))))
+        (Function_dependency
+          (Function_dependency_output
+            (Identifier))
+          (Function_dependency_input
+            (Identifier)))))))
+
+=========================
+Lifetime dependency on several inputs
+=========================
+
+module Lifetimes;
+
+export function min(a: *Int32, b: *Int32) -> (result: *Int32)
+    where result depends_on a, b
+{
+    return a;
+}
+
+---
+
+(Module
+  (Module_declaration
+    (Module_name
+      (Identifier_with_dots
+        (Identifier))))
+  (Declaration
+    (Function
+      (Function_declaration
+        (Function_name
+          (Identifier))
+        (Function_input_parameters
+          (Function_parameter
+            (Function_parameter_name
+              (Identifier))
+            (Function_parameter_type
+              (Type
+                (Pointer_type
+                  (Type
+                    (Type_name
+                      (Identifier)))))))
+          (Function_parameter
+            (Function_parameter_name
+              (Identifier))
+            (Function_parameter_type
+              (Type
+                (Pointer_type
+                  (Type
+                    (Type_name
+                      (Identifier))))))))
+        (Function_output_parameters
+          (Function_parameter
+            (Function_parameter_name
+              (Identifier))
+            (Function_parameter_type
+              (Type
+                (Pointer_type
+                  (Type
+                    (Type_name
+                      (Identifier))))))))
+        (Function_dependency
+          (Function_dependency_output
+            (Identifier))
+          (Function_dependency_input
+            (Identifier))
+          (Function_dependency_input
+            (Identifier))))
+      (Function_definition
+        (Block
+          (Statement
+            (Expression_return
+              (Generic_expression_or_instantiate
+                (Generic_expression
+                  (Expression_variable
+                    (Variable_name
+                      (Identifier))))))))))))
+
+=========================
+Lifetime independent result
+=========================
+
+module Lifetimes;
+
+function find(a: *Int32, b: *Int32) -> (result: *Int32)
+    where result is_independent
+{
+    return b;
+}
+
+---
+
+(Module
+  (Module_declaration
+    (Module_name
+      (Identifier_with_dots
+        (Identifier))))
+  (Declaration
+    (Function
+      (Function_declaration
+        (Function_name
+          (Identifier))
+        (Function_input_parameters
+          (Function_parameter
+            (Function_parameter_name
+              (Identifier))
+            (Function_parameter_type
+              (Type
+                (Pointer_type
+                  (Type
+                    (Type_name
+                      (Identifier)))))))
+          (Function_parameter
+            (Function_parameter_name
+              (Identifier))
+            (Function_parameter_type
+              (Type
+                (Pointer_type
+                  (Type
+                    (Type_name
+                      (Identifier))))))))
+        (Function_output_parameters
+          (Function_parameter
+            (Function_parameter_name
+              (Identifier))
+            (Function_parameter_type
+              (Type
+                (Pointer_type
+                  (Type
+                    (Type_name
+                      (Identifier))))))))
+        (Function_dependency
+          (Function_dependency_output
+            (Identifier))))
+      (Function_definition
+        (Block
+          (Statement
+            (Expression_return
+              (Generic_expression_or_instantiate
+                (Generic_expression
+                  (Expression_variable
+                    (Variable_name
+                      (Identifier))))))))))))
+
+=========================
+Lifetime dependency after contracts
+=========================
+
+module Lifetimes;
+
+function first(a: *Int32, b: *Int32) -> (result: *Int32)
+    precondition "a" { true }
+    postcondition "b" { true }
+    where result depends_on a;
+
+---
+
+(Module
+  (Module_declaration
+    (Module_name
+      (Identifier_with_dots
+        (Identifier))))
+  (Declaration
+    (Function
+      (Function_declaration
+        (Function_name
+          (Identifier))
+        (Function_input_parameters
+          (Function_parameter
+            (Function_parameter_name
+              (Identifier))
+            (Function_parameter_type
+              (Type
+                (Pointer_type
+                  (Type
+                    (Type_name
+                      (Identifier)))))))
+          (Function_parameter
+            (Function_parameter_name
+              (Identifier))
+            (Function_parameter_type
+              (Type
+                (Pointer_type
+                  (Type
+                    (Type_name
+                      (Identifier))))))))
+        (Function_output_parameters
+          (Function_parameter
+            (Function_parameter_name
+              (Identifier))
+            (Function_parameter_type
+              (Type
+                (Pointer_type
+                  (Type
+                    (Type_name
+                      (Identifier))))))))
+        (Function_precondition
+          (Function_precondition_name
+            (String))
+          (Generic_expression
+            (Expression_constant
+              (Boolean))))
+        (Function_postcondition
+          (Function_postcondition_name
+            (String))
+          (Generic_expression
+            (Expression_constant
+              (Boolean))))
+        (Function_dependency
+          (Function_dependency_output
+            (Identifier))
+          (Function_dependency_input
+            (Identifier)))))))
+
+=========================
+Several lifetime dependencies
+=========================
+
+module Lifetimes;
+
+function both(a: *Int32, b: *Int32) -> (x: *Int32, y: *Int32)
+    where x depends_on a
+    where y is_independent;
+
+---
+
+(Module
+  (Module_declaration
+    (Module_name
+      (Identifier_with_dots
+        (Identifier))))
+  (Declaration
+    (Function
+      (Function_declaration
+        (Function_name
+          (Identifier))
+        (Function_input_parameters
+          (Function_parameter
+            (Function_parameter_name
+              (Identifier))
+            (Function_parameter_type
+              (Type
+                (Pointer_type
+                  (Type
+                    (Type_name
+                      (Identifier)))))))
+          (Function_parameter
+            (Function_parameter_name
+              (Identifier))
+            (Function_parameter_type
+              (Type
+                (Pointer_type
+                  (Type
+                    (Type_name
+                      (Identifier))))))))
+        (Function_output_parameters
+          (Function_parameter
+            (Function_parameter_name
+              (Identifier))
+            (Function_parameter_type
+              (Type
+                (Pointer_type
+                  (Type
+                    (Type_name
+                      (Identifier)))))))
+          (Function_parameter
+            (Function_parameter_name
+              (Identifier))
+            (Function_parameter_type
+              (Type
+                (Pointer_type
+                  (Type
+                    (Type_name
+                      (Identifier))))))))
+        (Function_dependency
+          (Function_dependency_output
+            (Identifier))
+          (Function_dependency_input
+            (Identifier)))
+        (Function_dependency
+          (Function_dependency_output
+            (Identifier)))))))
+
+=========================
+Lifetime dependency in a function constructor
+=========================
+
+module Lifetimes;
+
+function_constructor first(T: Type)
+{
+    return function (a: *T, b: *T) -> (result: *T)
+        where result depends_on a
+    {
+        return a;
+    };
+}
+
+---
+
+(Module
+  (Module_declaration
+    (Module_name
+      (Identifier_with_dots
+        (Identifier))))
+  (Declaration
+    (Function_constructor
+      (Function_constructor_name
+        (Identifier))
+      (Function_constructor_parameters
+        (Function_parameter
+          (Function_parameter_name
+            (Identifier))
+          (Function_parameter_type
+            (Type
+              (Type_name
+                (Identifier))))))
+      (Block
+        (Statement
+          (Expression_return
+            (Generic_expression_or_instantiate
+              (Generic_expression
+                (Expression_function
+                  (Function_input_parameters
+                    (Function_parameter
+                      (Function_parameter_name
+                        (Identifier))
+                      (Function_parameter_type
+                        (Type
+                          (Pointer_type
+                            (Type
+                              (Type_name
+                                (Identifier)))))))
+                    (Function_parameter
+                      (Function_parameter_name
+                        (Identifier))
+                      (Function_parameter_type
+                        (Type
+                          (Pointer_type
+                            (Type
+                              (Type_name
+                                (Identifier))))))))
+                  (Function_output_parameters
+                    (Function_parameter
+                      (Function_parameter_name
+                        (Identifier))
+                      (Function_parameter_type
+                        (Type
+                          (Pointer_type
+                            (Type
+                              (Type_name
+                                (Identifier))))))))
+                  (Function_dependency
+                    (Function_dependency_output
+                      (Identifier))
+                    (Function_dependency_input
+                      (Identifier)))
+                  (Block
+                    (Statement
+                      (Expression_return
+                        (Generic_expression_or_instantiate
+                          (Generic_expression
+                            (Expression_variable
+                              (Variable_name
+                                (Identifier)))))))))))))))))
+
+=========================
+Lifetime words as identifiers
+=========================
+
+module Lifetimes;
+
+function depends_on(where: Int32, is_independent: Int32) -> (result: Int32)
+{
+    var depends_on = where + is_independent;
+    where = depends_on;
+    return depends_on(where, is_independent);
+}
+
+---
+
+(Module
+  (Module_declaration
+    (Module_name
+      (Identifier_with_dots
+        (Identifier))))
+  (Declaration
+    (Function
+      (Function_declaration
+        (Function_name
+          (Identifier))
+        (Function_input_parameters
+          (Function_parameter
+            (Function_parameter_name
+              (Identifier))
+            (Function_parameter_type
+              (Type
+                (Type_name
+                  (Identifier)))))
+          (Function_parameter
+            (Function_parameter_name
+              (Identifier))
+            (Function_parameter_type
+              (Type
+                (Type_name
+                  (Identifier))))))
+        (Function_output_parameters
+          (Function_parameter
+            (Function_parameter_name
+              (Identifier))
+            (Function_parameter_type
+              (Type
+                (Type_name
+                  (Identifier)))))))
+      (Function_definition
+        (Block
+          (Statement
+            (Expression_variable_declaration
+              (Expression_variable_mutability)
+              (Variable_name
+                (Identifier))
+              (Generic_expression
+                (Expression_binary
+                  (Generic_expression
+                    (Expression_variable
+                      (Variable_name
+                        (Identifier))))
+                  (Generic_expression
+                    (Expression_variable
+                      (Variable_name
+                        (Identifier))))))))
+          (Statement
+            (Expression_assignment
+              (Generic_expression
+                (Expression_variable
+                  (Variable_name
+                    (Identifier))))
+              (Expression_assignment_symbol)
+              (Generic_expression_or_instantiate
+                (Generic_expression
+                  (Expression_variable
+                    (Variable_name
+                      (Identifier)))))))
+          (Statement
+            (Expression_return
+              (Generic_expression_or_instantiate
+                (Generic_expression
+                  (Expression_call
+                    (Generic_expression
+                      (Expression_variable
+                        (Variable_name
+                          (Identifier))))
+                    (Expression_call_arguments
+                      (Generic_expression_or_instantiate
+                        (Generic_expression
+                          (Expression_variable
+                            (Variable_name
+                              (Identifier)))))
+                      (Generic_expression_or_instantiate
+                        (Generic_expression
+                          (Expression_variable
+                            (Variable_name
+                              (Identifier))))))))))))))))
+
+=========================
+Lifetime words as identifiers in a dependency
+=========================
+
+module Lifetimes;
+
+function where(where: *Int32, depends_on: *Int32) -> (is_independent: *Int32)
+    where is_independent depends_on where, depends_on;
+
+---
+
+(Module
+  (Module_declaration
+    (Module_name
+      (Identifier_with_dots
+        (Identifier))))
+  (Declaration
+    (Function
+      (Function_declaration
+        (Function_name
+          (Identifier))
+        (Function_input_parameters
+          (Function_parameter
+            (Function_parameter_name
+              (Identifier))
+            (Function_parameter_type
+              (Type
+                (Pointer_type
+                  (Type
+                    (Type_name
+                      (Identifier)))))))
+          (Function_parameter
+            (Function_parameter_name
+              (Identifier))
+            (Function_parameter_type
+              (Type
+                (Pointer_type
+                  (Type
+                    (Type_name
+                      (Identifier))))))))
+        (Function_output_parameters
+          (Function_parameter
+            (Function_parameter_name
+              (Identifier))
+            (Function_parameter_type
+              (Type
+                (Pointer_type
+                  (Type
+                    (Type_name
+                      (Identifier))))))))
+        (Function_dependency
+          (Function_dependency_output
+            (Identifier))
+          (Function_dependency_input
+            (Identifier))
+          (Function_dependency_input
+            (Identifier)))))))
+
+==================
+Dependency on what an input holds
+==================
+
+module Test;
+
+function get(a: **Int32, b: *Int32) -> (result: *Int32)
+    where result depends_on *a, b;
+
+---
+
+(Module
+  (Module_declaration
+    (Module_name
+      (Identifier_with_dots
+        (Identifier))))
+  (Declaration
+    (Function
+      (Function_declaration
+        (Function_name
+          (Identifier))
+        (Function_input_parameters
+          (Function_parameter
+            (Function_parameter_name
+              (Identifier))
+            (Function_parameter_type
+              (Type
+                (Pointer_type
+                  (Type
+                    (Pointer_type
+                      (Type
+                        (Type_name
+                          (Identifier)))))))))
+          (Function_parameter
+            (Function_parameter_name
+              (Identifier))
+            (Function_parameter_type
+              (Type
+                (Pointer_type
+                  (Type
+                    (Type_name
+                      (Identifier))))))))
+        (Function_output_parameters
+          (Function_parameter
+            (Function_parameter_name
+              (Identifier))
+            (Function_parameter_type
+              (Type
+                (Pointer_type
+                  (Type
+                    (Type_name
+                      (Identifier))))))))
+        (Function_dependency
+          (Function_dependency_output
+            (Identifier))
+          (Function_dependency_input
+            (Identifier))
+          (Function_dependency_input
+            (Identifier)))))))

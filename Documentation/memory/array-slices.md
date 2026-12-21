@@ -146,7 +146,7 @@ var v0: My_struct = {};   // slice.data = null, slice.length = 0
 
 ## Key Properties
 
-- Slices do not manage lifetime — you are responsible for keeping the backing data alive.
+- Slices do not own their data. The compiler rejects a slice that outlives a local array (see [Lifetimes](memory-safety.md#lifetimes)), but keeping heap memory alive is up to you.
 - The `data` pointer inside a `*mutable` slice allows in-place modification.
 - Slice length is always `Uint64`.
 - Indexing a slice is bounds-checked; `data` and `length` cannot be assigned.

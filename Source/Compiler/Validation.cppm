@@ -473,13 +473,19 @@ namespace iris::compiler
         std::uint32_t const count
     );
 
-    struct Implicit_argument
+    export struct Implicit_argument
     {
         Expression_index expression;
         bool take_address_of;
     };
 
-    std::optional<Implicit_argument> get_implicit_first_call_argument(
+    // The names of the variables in `scope` that the lambda reads.
+    export std::pmr::vector<std::pmr::string> get_lambda_captures(
+        iris::Lambda_expression const& lambda_expression,
+        Scope const& scope
+    );
+
+    export std::optional<Implicit_argument> get_implicit_first_call_argument(
         iris::Statement const& statement,
         iris::Call_expression const& expression,
         Scope const& scope,

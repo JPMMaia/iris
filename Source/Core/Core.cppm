@@ -433,6 +433,34 @@ namespace iris
         Private
     };
 
+    // What an output of a function may point into: 'where result depends_on a, b', or
+    // 'where result is_independent' when it is tied to no input (then there are no input names).
+    export struct Function_dependency_input
+    {
+        std::pmr::string parameter_name;
+        bool is_indirection = false;
+
+        friend bool operator==(Function_dependency_input const&, Function_dependency_input const&) = default;
+    };
+
+    export struct Function_dependency
+    {
+        std::pmr::string output_parameter_name;
+        std::pmr::vector<Function_dependency_input> inputs;
+        bool is_independent = false;
+        std::optional<Source_range> source_range;
+
+        friend bool operator==(Function_dependency const&, Function_dependency const&) = default;
+    };
+
+    // Whether callers can rely on a function's lifetime dependencies. Functions imported from C
+    // declare none, so their results are trusted instead.
+    export enum class Lifetime_checking
+    {
+        Checked,
+        Trusted
+    };
+
     export struct Function_declaration
     {
         std::pmr::string name;
@@ -448,6 +476,8 @@ namespace iris
         std::optional<Source_range_location> source_location;
         std::optional<std::pmr::vector<Source_position>> input_parameter_source_positions;
         std::optional<std::pmr::vector<Source_position>> output_parameter_source_positions;
+        std::pmr::vector<Function_dependency> dependencies;
+        Lifetime_checking lifetime_checking = Lifetime_checking::Checked;
 
         friend bool operator==(Function_declaration const&, Function_declaration const&) = default;
     };

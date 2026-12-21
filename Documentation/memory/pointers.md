@@ -30,6 +30,9 @@ var instance: My_struct = {};
 var p1 = &instance.v1;         // address of struct field
 ```
 
+A pointer cannot outlive the variable it points to: returning `&a` for a local `a` is an error. See
+[Lifetimes](memory-safety.md#lifetimes).
+
 ## Dereference (`*`)
 
 Read the value a pointer points to:

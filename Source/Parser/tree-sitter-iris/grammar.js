@@ -104,7 +104,7 @@ module.exports = grammar({
     Lambda_output_parameters: $ => seq("(", optional(seq($.Lambda_parameter, repeat(seq(",", $.Lambda_parameter)))), ")"),
     Lambda_parameter: $ => seq($.Identifier, optional(seq(":", $.Type))),
     Function: $ => seq($.Function_declaration, choice($.Function_definition, ";")),
-    Function_declaration: $ => seq("function", $.Function_name, $.Function_input_parameters, "->", $.Function_output_parameters, repeat($.Function_precondition), repeat($.Function_postcondition)),
+    Function_declaration: $ => seq("function", $.Function_name, $.Function_input_parameters, "->", $.Function_output_parameters, repeat($.Function_precondition), repeat($.Function_postcondition), repeat($.Function_dependency)),
     Function_name: $ => $.Identifier,
     Function_input_parameters: $ => seq("(", optional(seq($.Function_parameter, repeat(seq(",", $.Function_parameter)))), ")"),
     Function_output_parameters: $ => seq("(", optional(seq($.Function_parameter, repeat(seq(",", $.Function_parameter)))), ")"),
@@ -118,6 +118,12 @@ module.exports = grammar({
     Function_precondition_name: $ => $.String,
     Function_postcondition: $ => seq("postcondition", $.Function_postcondition_name, "{", $.Generic_expression, "}"),
     Function_postcondition_name: $ => $.String,
+    Function_dependency: $ => seq("where", $.Function_dependency_output, choice(
+      seq("depends_on", $.Function_dependency_input, repeat(seq(",", $.Function_dependency_input))),
+      "is_independent"
+    )),
+    Function_dependency_output: $ => $.Identifier,
+    Function_dependency_input: $ => seq(optional("*"), $.Identifier),
     Function_definition: $ => $.Block,
     Type_constructor: $ => seq("type_constructor", $.Type_constructor_name, $.Type_constructor_parameters, $.Block),
     Type_constructor_name: $ => $.Identifier,
@@ -253,7 +259,7 @@ module.exports = grammar({
     )),
     Lambda_literal_input_parameters: $ => seq("(", optional(seq($.Lambda_literal_parameter, repeat(seq(",", $.Lambda_literal_parameter)))), ")"),
     Lambda_literal_parameter: $ => seq($.Identifier, optional(seq(":", $.Type))),
-    Expression_function: $ => seq("function", $.Function_input_parameters, "->", $.Function_output_parameters, repeat($.Function_precondition), repeat($.Function_postcondition), $.Block),
+    Expression_function: $ => seq("function", $.Function_input_parameters, "->", $.Function_output_parameters, repeat($.Function_precondition), repeat($.Function_postcondition), repeat($.Function_dependency), $.Block),
     Expression_instance_call: $ => prec.left(13, seq($.Generic_expression, seq("::<", optional(seq($.Expression_instance_call_parameter, repeat(seq(",", $.Expression_instance_call_parameter)))), ">"))),
     Expression_instance_call_parameter: $ => choice(
       $.Expression_constant,

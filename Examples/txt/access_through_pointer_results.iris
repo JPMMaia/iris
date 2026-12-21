@@ -29,11 +29,13 @@ export function read_through_results(holder: *mutable Holder) -> (sum: Uint32)
 }
 
 function first_slot(slots: *mutable *Byte, handles: **Byte) -> (slot: *mutable *Byte)
+    where slot depends_on slots
 {
     return slots;
 }
 
 export function read_pointers_through_results(slots: *mutable *Byte, handles: **Byte) -> (first: *Byte)
+    where first depends_on slots
 {
     var through_call = *first_slot(slots, handles);
     var through_parenthesis = (*first_slot(slots, handles));

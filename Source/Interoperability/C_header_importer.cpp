@@ -1339,6 +1339,7 @@ namespace iris::c
             .source_location = cursor_location.source_location,
             .input_parameter_source_positions = std::move(input_parameter_source_positions),
             .output_parameter_source_positions = std::move(output_parameter_source_positions),
+            .lifetime_checking = iris::Lifetime_checking::Trusted,
         };
     }
 

@@ -5,6 +5,7 @@ import std;
 import iris.core;
 import iris.core.declarations;
 import iris.core.formatter;
+import iris.core.lifetimes;
 import iris.core.types;
 
 namespace iris::c
@@ -1171,10 +1172,18 @@ namespace iris::c
         stream << " ";
         write_c_declaration_name(stream, core_module_name, declaration.name, declaration.unique_name);
 
+        Pointer_type_cache pointer_types{declaration_database};
+        std::pmr::vector<std::size_t> const result_dependencies = get_result_dependencies(declaration, pointer_types);
+
         stream << '(';
         for (std::size_t index = 0; index < declaration.input_parameter_names.size(); ++index)
         {
             write_c_type_name(stream, declaration_database, declaration.type.input_parameter_types[index], declaration.input_parameter_names[index]);
+
+            // IRIS_LIFETIMEBOUND comes from iris_builtin.h and is empty unless IRIS_ENABLE_LIFETIMEBOUND is defined.
+            if (std::ranges::contains(result_dependencies, index))
+                stream << " IRIS_LIFETIMEBOUND";
+
             if (index + 1 < declaration.input_parameter_names.size())
                 stream << ", ";
         }

@@ -197,7 +197,40 @@ export function find_name(names: *C_string) -> (result: Optional::<C_string>);
 /** IRIS_META v=1 module=my.namespace name=get_name kind=function */
 C_string my_namespace_get_name(C_string prefix, Optional_C_string suffix);
 /** IRIS_META v=1 module=my.namespace name=find_name kind=function */
-Optional_C_string my_namespace_find_name(C_string const* IRIS_NONNULL names);
+Optional_C_string my_namespace_find_name(C_string const* IRIS_NONNULL names IRIS_LIFETIMEBOUND);
+)RAW";
+
+        test_c_exporter(input, {}, {}, expected);
+    }
+
+    TEST_CASE("Export the lifetime dependencies of functions", "[C_header_exporter][Lifetimes]")
+    {
+        std::string_view const input = R"RAW(module my.namespace;
+
+export function pick(a: *Int32, count: Int32, b: *Int32) -> (result: *Int32)
+    where result depends_on a;
+export function get_first(values: Array_slice::<Int32>, index: Uint64) -> (result: *Int32);
+export function find(name: String_view) -> (result: *Int32)
+    where result is_independent;
+export function read(value: *Int32) -> (result: Int32);
+export function dereference(value: **Int32) -> (result: *Int32)
+    where result depends_on *value;
+export function missing_clause(a: *Int32, b: *Int32) -> (result: *Int32);
+)RAW";
+
+        std::string_view const expected = R"RAW(
+/** IRIS_META v=1 module=my.namespace name=pick kind=function */
+int32_t const* IRIS_NONNULL my_namespace_pick(int32_t const* IRIS_NONNULL a IRIS_LIFETIMEBOUND, int32_t count, int32_t const* IRIS_NONNULL b);
+/** IRIS_META v=1 module=my.namespace name=get_first kind=function */
+int32_t const* IRIS_NONNULL my_namespace_get_first(struct Array_slice_Int32 values IRIS_LIFETIMEBOUND, uint64_t index);
+/** IRIS_META v=1 module=my.namespace name=find kind=function */
+int32_t const* IRIS_NONNULL my_namespace_find(String_view name);
+/** IRIS_META v=1 module=my.namespace name=read kind=function */
+int32_t my_namespace_read(int32_t const* IRIS_NONNULL value);
+/** IRIS_META v=1 module=my.namespace name=dereference kind=function */
+int32_t const* IRIS_NONNULL my_namespace_dereference(int32_t const* IRIS_NONNULL const* IRIS_NONNULL value);
+/** IRIS_META v=1 module=my.namespace name=missing_clause kind=function */
+int32_t const* IRIS_NONNULL my_namespace_missing_clause(int32_t const* IRIS_NONNULL a, int32_t const* IRIS_NONNULL b);
 )RAW";
 
         test_c_exporter(input, {}, {}, expected);

@@ -20,7 +20,7 @@ This document orders the work. Each phase gets its own detailed plan in `Plans/`
 | Invalidation (pointer into storage that moved) | Medium | Not covered |
 | Null dereference | Medium | Covered since phase 4: `*T` is never null in a checked module, and C pointers are imported as `Optional::<*T>`. Function pointers are still nullable |
 | Uninitialized reads | Small to medium | **Mostly covered.** Variable declarations need an initializer. Opt-outs exist: `uninitialized` instantiation and `create_stack_array_uninitialized` |
-| Dangling stack pointers | Small | Not covered (lifetime phase) |
+| Dangling stack pointers | Small | Covered since phase 3, except pointers stored through a parameter of a called function, and C functions |
 | Type confusion (union reads, casts) | Small | Not covered |
 | Data races | Varies | Out of scope for this roadmap |
 
@@ -96,8 +96,7 @@ The foundation every later phase uses.
   a project still migrating sets `"memory_safety": "warn"` in its `iris_artifact.json` until it's
   done.
 
-**`unsafe { ... }` blocks.** Defined in `Plans/lifetimes.md` (step 1 grammar, step 2
-`Block_expression::is_unsafe`), but shipped here. Inside one, the module behaves as `unchecked`.
+**`unsafe { ... }` blocks.** Shipped here (`Block_expression::is_unsafe`). Inside one, the module behaves as `unchecked`.
 
 - **Implementation:**
   - `Module::memory_safety` holds the attribute's raw text, and validation rejects invalid values.
@@ -176,7 +175,10 @@ Then the rules, in `checked` modules:
 
 **Payoff:** high. **Effort:** medium, mostly migrating the ~2,300 rts-game sites.
 
-## Phase 3: Stack lifetimes
+## Phase 3: Stack lifetimes - Done
+
+**Done in the compiler, the standard library and the Examples.** rts-game is not migrated yet: 890 of
+its functions need a clause.
 
 `Plans/lifetimes.md`: `where result depends_on a, b`, `where result is_independent`, and the
 `Lifetime_analysis` pass.
@@ -188,7 +190,7 @@ but its **origin tracking** is the foundation for phases 5 and 6. Without it the
 
 **Payoff:** medium (high counting what it enables). **Effort:** medium-large.
 
-## Phase 4: Non-null pointers
+## Phase 4: Non-null pointers - Done
 
 **Done in the compiler, the standard library and the Examples.** See `Plans/non_null_pointers.md` for
 what was built. rts-game is not migrated yet. Function pointers stay nullable.
@@ -282,7 +284,7 @@ per platform).
 | 1 | 0. Safety levels and `unsafe` blocks | — | Enables everything | Small |
 | 2 | 1. Runtime check switches | — | Control over cost | Small |
 | 3 | 2. Spatial safety (string view, slices, then rules) | 0 | High | Medium |
-| 4 | 3. Stack lifetimes | 0 | Medium (foundation) | Medium-large |
+| 4 | 3. Stack lifetimes (done, except migrating rts-game) | 0 | Medium (foundation) | Medium-large |
 | 5 | 4. Non-null pointers (done, except migrating rts-game) | 0, 1 | Medium-high | Medium |
 | 6 | 5. Uninitialized + invalidation | 0, 3 | Low + medium | Small + medium |
 | 7 | 6A. Generational handles | 1, 3, 5 | High | Medium |

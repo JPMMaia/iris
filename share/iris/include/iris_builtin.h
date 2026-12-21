@@ -26,6 +26,17 @@
 #  define IRIS_NULLABLE
 #endif
 
+// Define IRIS_ENABLE_LIFETIMEBOUND to tell clang which parameters the result of a function may point
+// into, so -Wdangling and -Wreturn-stack-address can use it.
+#if defined(IRIS_ENABLE_LIFETIMEBOUND) && defined(__has_attribute)
+#  if __has_attribute(lifetimebound)
+#    define IRIS_LIFETIMEBOUND __attribute__((lifetimebound))
+#  endif
+#endif
+#ifndef IRIS_LIFETIMEBOUND
+#  define IRIS_LIFETIMEBOUND
+#endif
+
 struct Array_slice_Int8{ int8_t* data IRIS_COUNTED_BY(size); uint64_t size; };
 struct Array_slice_Int16{ int16_t* data IRIS_COUNTED_BY(size); uint64_t size; };
 struct Array_slice_Int32{ int32_t* data IRIS_COUNTED_BY(size); uint64_t size; };

@@ -2283,6 +2283,31 @@ namespace iris
         add_text(buffer, " }");
     }
 
+    static void add_format_function_dependency(
+        String_buffer& buffer,
+        Function_dependency const& dependency
+    )
+    {
+        add_text(buffer, "where ");
+        add_text(buffer, dependency.output_parameter_name);
+
+        if (dependency.is_independent)
+        {
+            add_text(buffer, " is_independent");
+            return;
+        }
+
+        add_text(buffer, " depends_on ");
+        for (std::size_t index = 0; index < dependency.inputs.size(); ++index)
+        {
+            if (index > 0)
+                add_text(buffer, ", ");
+            if (dependency.inputs[index].is_indirection)
+                add_text(buffer, "*");
+            add_text(buffer, dependency.inputs[index].parameter_name);
+        }
+    }
+
     void add_format_function_declaration(
         String_buffer& buffer,
         Function_declaration const& function_declaration,
@@ -2329,6 +2354,13 @@ namespace iris
             add_new_line(buffer);
             add_indentation(buffer, outside_indentation + 4);
             add_format_function_condition(buffer, condition, false, options);
+        }
+
+        for (Function_dependency const& dependency : function_declaration.dependencies)
+        {
+            add_new_line(buffer);
+            add_indentation(buffer, outside_indentation + 4);
+            add_format_function_dependency(buffer, dependency);
         }
     }
 

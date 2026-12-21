@@ -92,6 +92,25 @@ namespace iris::json::operators
             return output_stream;
         }
 
+        export std::istream& operator>>(std::istream& input_stream, Lifetime_checking& value)
+        {
+            JSON data{};
+            input_stream >> data;
+
+            from_json(data, value);
+
+            return input_stream;
+        }
+
+        export std::ostream& operator<<(std::ostream& output_stream, Lifetime_checking const value)
+        {
+            JSON const data = to_json(value);
+
+            output_stream << data.dump(4) << '\n';
+
+            return output_stream;
+        }
+
         export std::istream& operator>>(std::istream& input_stream, Binary_operation& value)
         {
             JSON data{};
@@ -844,6 +863,44 @@ namespace iris::json::operators
         }
 
         export std::ostream& operator<<(std::ostream& output_stream, Function_condition const& value)
+        {
+            JSON const data = to_json(value);
+
+            output_stream << data.dump(4) << '\n';
+
+            return output_stream;
+        }
+
+        export std::istream& operator>>(std::istream& input_stream, Function_dependency_input& value)
+        {
+            JSON data{};
+            input_stream >> data;
+
+            from_json(data, value);
+
+            return input_stream;
+        }
+
+        export std::ostream& operator<<(std::ostream& output_stream, Function_dependency_input const& value)
+        {
+            JSON const data = to_json(value);
+
+            output_stream << data.dump(4) << '\n';
+
+            return output_stream;
+        }
+
+        export std::istream& operator>>(std::istream& input_stream, Function_dependency& value)
+        {
+            JSON data{};
+            input_stream >> data;
+
+            from_json(data, value);
+
+            return input_stream;
+        }
+
+        export std::ostream& operator<<(std::ostream& output_stream, Function_dependency const& value)
         {
             JSON const data = to_json(value);
 

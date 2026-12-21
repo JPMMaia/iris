@@ -4,6 +4,7 @@ import std;
 
 import iris.compiler.analysis;
 import iris.compiler.diagnostic;
+import iris.compiler.lifetime_analysis;
 import iris.core;
 import iris.core.declarations;
 import iris.core.formatter;
@@ -2474,6 +2475,17 @@ namespace iris::compiler
                 diagnostics.insert(diagnostics.end(), post_condition_diagnostics.begin(), post_condition_diagnostics.end());
         }
 
+        {
+            std::pmr::vector<iris::compiler::Diagnostic> dependency_diagnostics = validate_function_dependencies(
+                core_module,
+                declaration,
+                is_function_constructor_instance,
+                declaration_database,
+                temporaries_allocator
+            );
+            diagnostics.insert(diagnostics.end(), std::make_move_iterator(dependency_diagnostics.begin()), std::make_move_iterator(dependency_diagnostics.end()));
+        }
+
         if (definition != nullptr)
         {
             Scope scope
@@ -2508,6 +2520,24 @@ namespace iris::compiler
             );
             if (!function_missing_return_diagnostics.empty())
                 diagnostics.insert(diagnostics.end(), function_missing_return_diagnostics.begin(), function_missing_return_diagnostics.end());
+
+            // The lifetime analysis relies on the types of a body without errors.
+            bool const contains_errors = std::any_of(
+                diagnostics.begin(),
+                diagnostics.end(),
+                [](iris::compiler::Diagnostic const& diagnostic) -> bool { return diagnostic.severity == iris::compiler::Diagnostic_severity::Error; }
+            );
+            if (!contains_errors)
+            {
+                std::pmr::vector<iris::compiler::Diagnostic> lifetime_diagnostics = check_function_lifetimes(
+                    core_module,
+                    declaration,
+                    *definition,
+                    declaration_database,
+                    temporaries_allocator
+                );
+                diagnostics.insert(diagnostics.end(), std::make_move_iterator(lifetime_diagnostics.begin()), std::make_move_iterator(lifetime_diagnostics.end()));
+            }
         }
 
         return diagnostics;
@@ -2780,7 +2810,7 @@ namespace iris::compiler
         return false;
     }
 
-    static std::pmr::vector<std::pmr::string> get_lambda_captures(
+    std::pmr::vector<std::pmr::string> get_lambda_captures(
         iris::Lambda_expression const& lambda_expression,
         Scope const& scope
     )

@@ -1,6 +1,7 @@
 module Address_of_dereferenced_place;
 
 export function set_second(values: *mutable Constant_array::<Int32, 4>, value: *mutable Int32) -> (same: *mutable Int32)
+    where same depends_on value
 {
     var element = &(*values)[1];
     *element = 5;

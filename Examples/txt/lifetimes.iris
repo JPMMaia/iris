@@ -1,0 +1,43 @@
+module Lifetimes;
+
+function_constructor pick_first(T: Type)
+{
+    return function (a: *T, b: *T) -> (result: *T)
+        where result depends_on a
+    {
+        return a;
+    };
+}
+
+export function find(a: *Int32, b: *Int32) -> (result: *Int32)
+    where result is_independent;
+
+export function min(a: *Int32, b: *Int32) -> (result: *Int32)
+    where result depends_on a, b
+{
+    if *a < *b
+    {
+        return a;
+    }
+
+    return b;
+}
+
+struct Holder
+{
+    value: Optional::<*Int32> = null;
+}
+
+export function get_value(holder: *Holder, fallback: *Int32) -> (result: Optional::<*Int32>)
+    where result depends_on *holder, fallback
+{
+    return holder->value.has_value ? holder->value : fallback;
+}
+
+export function first(a: *Int32, b: *Int32) -> (result: *Int32)
+    precondition "a is positive" { *a > 0 }
+    postcondition "result is positive" { *result > 0 }
+    where result depends_on a
+{
+    return a;
+}

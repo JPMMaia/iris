@@ -135,6 +135,26 @@ namespace iris::json
     }
 
     EXPORT template <>
+    JSON to_json(Lifetime_checking const& value)
+    {
+        switch (value)
+        {
+            case Lifetime_checking::Checked: return "Checked";
+            case Lifetime_checking::Trusted: return "Trusted";
+        default: return "Checked";
+        }
+    }
+
+    EXPORT template <>
+    void from_json(JSON const& data, Lifetime_checking& output)
+    {
+        std::string const& value = data.get<std::string>();
+        if (value == "Checked") { output = Lifetime_checking::Checked; return; }
+        if (value == "Trusted") { output = Lifetime_checking::Trusted; return; }
+        output = Lifetime_checking::Checked;
+    }
+
+    EXPORT template <>
     JSON to_json(Binary_operation const& value)
     {
         switch (value)
@@ -907,6 +927,42 @@ namespace iris::json
     }
 
     EXPORT template <>
+    JSON to_json(Function_dependency_input const& value)
+    {
+        JSON data;
+        data["parameter_name"] = to_json(value.parameter_name);
+        data["is_indirection"] = to_json(value.is_indirection);
+        return data;
+    }
+
+    EXPORT template <>
+    void from_json(JSON const& data, Function_dependency_input& value)
+    {
+        from_json(data.at("parameter_name"), value.parameter_name);
+        from_json(data.at("is_indirection"), value.is_indirection);
+    }
+
+    EXPORT template <>
+    JSON to_json(Function_dependency const& value)
+    {
+        JSON data;
+        data["output_parameter_name"] = to_json(value.output_parameter_name);
+        data["inputs"] = to_json(value.inputs);
+        data["is_independent"] = to_json(value.is_independent);
+        if (value.source_range.has_value()) data["source_range"] = to_json(value.source_range);
+        return data;
+    }
+
+    EXPORT template <>
+    void from_json(JSON const& data, Function_dependency& value)
+    {
+        from_json(data.at("output_parameter_name"), value.output_parameter_name);
+        if (data.contains("inputs")) from_json(data.at("inputs"), value.inputs);
+        from_json(data.at("is_independent"), value.is_independent);
+        if (data.contains("source_range")) from_json(data.at("source_range"), value.source_range);
+    }
+
+    EXPORT template <>
     JSON to_json(Function_declaration const& value)
     {
         JSON data;
@@ -923,6 +979,8 @@ namespace iris::json
         if (value.source_location.has_value()) data["source_location"] = to_json(value.source_location);
         if (value.input_parameter_source_positions.has_value()) data["input_parameter_source_positions"] = to_json(value.input_parameter_source_positions);
         if (value.output_parameter_source_positions.has_value()) data["output_parameter_source_positions"] = to_json(value.output_parameter_source_positions);
+        data["dependencies"] = to_json(value.dependencies);
+        data["lifetime_checking"] = to_json(value.lifetime_checking);
         return data;
     }
 
@@ -942,6 +1000,8 @@ namespace iris::json
         if (data.contains("source_location")) from_json(data.at("source_location"), value.source_location);
         if (data.contains("input_parameter_source_positions")) from_json(data.at("input_parameter_source_positions"), value.input_parameter_source_positions);
         if (data.contains("output_parameter_source_positions")) from_json(data.at("output_parameter_source_positions"), value.output_parameter_source_positions);
+        if (data.contains("dependencies")) from_json(data.at("dependencies"), value.dependencies);
+        from_json(data.at("lifetime_checking"), value.lifetime_checking);
     }
 
     EXPORT template <>

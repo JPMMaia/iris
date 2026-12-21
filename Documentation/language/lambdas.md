@@ -129,6 +129,9 @@ export function make_adder() -> (result: Mapper)
 }                                      // enclosing function and cannot be returned from it.
 ```
 
+The same holds for a lambda that was stored in a variable first, or in a variable or global that outlives
+the block it was written in. See [Lifetimes](../memory/memory-safety.md#lifetimes).
+
 A lambda that captures nothing carries a null environment and is free to travel anywhere:
 
 ```iris
