@@ -36,6 +36,7 @@ import iris.compiler.repository;
 import iris.compiler.target;
 import iris.compiler.test_framework;
 import iris.compiler.types;
+import iris.compiler.validation;
 import iris.c_header_converter;
 import iris.c_header_exporter;
 import iris.json_serializer;
@@ -116,6 +117,58 @@ namespace iris::compiler
     static std::uint64_t finish_cache_key(Cache_key_builder const& builder)
     {
         return iris::hash_string(builder.canonical);
+    }
+
+    static std::int64_t get_time_ticks(std::filesystem::file_time_type const time)
+    {
+        return static_cast<std::int64_t>(time.time_since_epoch().count());
+    }
+
+    // Returns false when the file cannot be read, and then the key must not be used.
+    static bool add_key_file_token(Cache_key_builder& builder, std::filesystem::path const& file_path)
+    {
+        std::error_code error_code;
+
+        std::uintmax_t const size = std::filesystem::file_size(file_path, error_code);
+        if (error_code)
+            return false;
+
+        std::filesystem::file_time_type const time = std::filesystem::last_write_time(file_path, error_code);
+        if (error_code)
+            return false;
+
+        add_key_path_token(builder, file_path);
+        add_key_token(builder, static_cast<std::uint64_t>(size));
+        add_key_token(builder, static_cast<std::uint64_t>(get_time_ticks(time)));
+        return true;
+    }
+
+    // Reads an object that the builder wrote. Returns an empty object if it is missing, damaged or of
+    // another version, so that the caller does its work again.
+    static nlohmann::json read_versioned_json(std::filesystem::path const& file_path)
+    {
+        std::error_code error_code;
+        if (!std::filesystem::exists(file_path, error_code) || error_code)
+            return nlohmann::json::object();
+
+        std::optional<std::pmr::string> const contents = iris::common::get_file_contents(file_path);
+        if (!contents.has_value())
+            return nlohmann::json::object();
+
+        nlohmann::json json = nlohmann::json::parse(contents.value(), nullptr, false);
+        if (json.is_discarded() || !json.is_object() || !json.contains("version") || json["version"] != 1)
+            return nlohmann::json::object();
+
+        return json;
+    }
+
+    static void write_versioned_json(std::filesystem::path const& file_path, nlohmann::json json)
+    {
+        json["version"] = 1;
+
+        std::string const json_string = json.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
+        std::ofstream output_stream{file_path, std::ios::binary | std::ios::trunc};
+        output_stream.write(json_string.data(), json_string.size());
     }
 
     static void add_compiler_binary_identity(Cache_key_builder& key_builder)
@@ -588,6 +641,217 @@ namespace iris::compiler
         return std::filesystem::last_write_time(output_file_path) > get_newest_input_time(input_times, module_name);
     }
 
+    // Identifies, per module, everything that its validation depends on: the module, the modules that it
+    // imports directly or indirectly, their memory safety levels, and which of their forward declared
+    // types are defined. The last one looks at every module, because a pointer to a type that no module
+    // defines is a handle for the lifetime checks.
+    struct Validation_fingerprints
+    {
+        std::filesystem::path hl_build_directory;
+        Declaration_database const& declaration_database;
+        // The names under which each struct and union is declared, by unique name.
+        std::pmr::unordered_map<std::string_view, std::set<std::string_view>> names_by_unique_name;
+        std::pmr::unordered_map<std::string_view, std::optional<std::uint64_t>> cache;
+    };
+
+    static Validation_fingerprints create_validation_fingerprints(
+        std::filesystem::path const& hl_build_directory,
+        Declaration_database const& declaration_database
+    )
+    {
+        Validation_fingerprints fingerprints
+        {
+            .hl_build_directory = hl_build_directory,
+            .declaration_database = declaration_database,
+        };
+
+        auto const add_names = [&](auto const& type_declarations) -> void
+        {
+            for (auto const& type_declaration : type_declarations)
+            {
+                if (type_declaration.unique_name.has_value())
+                    fingerprints.names_by_unique_name[*type_declaration.unique_name].insert(type_declaration.name);
+            }
+        };
+
+        for (auto const& [module_name, core_module] : declaration_database.modules)
+        {
+            for (Module_declarations const* const declarations : { &core_module->export_declarations, &core_module->internal_declarations })
+            {
+                add_names(declarations->struct_declarations);
+                add_names(declarations->union_declarations);
+            }
+        }
+
+        return fingerprints;
+    }
+
+    // Returns no value when the module cannot be identified, and then its validation is never skipped.
+    // The value is inserted into the cache before recursing, so that a dependency cycle ends.
+    static std::optional<std::uint64_t> get_validation_fingerprint(
+        Validation_fingerprints& fingerprints,
+        std::string_view const module_name
+    )
+    {
+        iris::Module const* const core_module = find_module(fingerprints.declaration_database, module_name);
+        if (core_module == nullptr)
+            return std::nullopt;
+
+        auto const [cached, inserted] = fingerprints.cache.try_emplace(core_module->name, std::nullopt);
+        if (!inserted)
+            return cached->second;
+
+        Cache_key_builder key_builder;
+        add_key_token(key_builder, std::string_view{"iris_validation/v1"});
+        add_key_token(key_builder, std::string_view{core_module->name});
+        add_key_token(key_builder, core_module->source_file_path.has_value() ? core_module->source_file_path->generic_string() : std::string{});
+
+        if (!add_key_file_token(key_builder, fingerprints.hl_build_directory / std::format("{}.irisb", core_module->name)))
+            return std::nullopt;
+
+        std::filesystem::file_time_type const newest_include_time = get_newest_header_include_time(fingerprints.hl_build_directory, core_module->name);
+        if (newest_include_time == get_always_out_of_date_time())
+            return std::nullopt;
+        add_key_token(key_builder, static_cast<std::uint64_t>(get_time_ticks(newest_include_time)));
+
+        auto const level = fingerprints.declaration_database.default_memory_safety_levels.find(core_module->name);
+        bool const has_level = level != fingerprints.declaration_database.default_memory_safety_levels.end();
+        add_key_token(key_builder, has_level ? static_cast<std::uint64_t>(level->second) + 1 : std::uint64_t{0});
+
+        for (Module_declarations const* const declarations : { &core_module->export_declarations, &core_module->internal_declarations })
+        {
+            for (Forward_declaration const& declaration : declarations->forward_declarations)
+            {
+                auto const names = fingerprints.names_by_unique_name.find(declaration.unique_name.has_value() ? *declaration.unique_name : declaration.name);
+                if (names == fingerprints.names_by_unique_name.end())
+                    continue;
+
+                add_key_token(key_builder, std::string_view{declaration.name});
+                for (std::string_view const name : names->second)
+                    add_key_token(key_builder, name);
+            }
+        }
+
+        for (Import_module_with_alias const& alias_import : core_module->dependencies.alias_imports)
+        {
+            std::optional<std::uint64_t> const import_fingerprint = get_validation_fingerprint(fingerprints, alias_import.module_name);
+            if (!import_fingerprint.has_value())
+                return std::nullopt;
+
+            add_key_token(key_builder, std::string_view{alias_import.alias});
+            add_key_token(key_builder, import_fingerprint.value());
+        }
+
+        std::uint64_t const fingerprint = finish_cache_key(key_builder);
+        fingerprints.cache.insert_or_assign(core_module->name, fingerprint);
+        return fingerprint;
+    }
+
+    // The outcome of a validation that found no errors.
+    struct Validation_record
+    {
+        std::uint64_t fingerprint = 0;
+        std::pmr::vector<iris::compiler::Diagnostic> warnings;
+    };
+
+    // Modules import more modules in test mode, so each mode has its own file. Otherwise switching
+    // between them would validate everything again.
+    static std::filesystem::path get_validation_records_file_path(
+        Builder const& builder
+    )
+    {
+        return get_hl_build_directory(builder.build_directory_path) / (builder.is_test_mode ? "validation.test.json" : "validation.json");
+    }
+
+    static nlohmann::json diagnostic_to_json(iris::compiler::Diagnostic const& diagnostic)
+    {
+        nlohmann::json json;
+        if (diagnostic.file_path.has_value())
+            json["file"] = diagnostic.file_path->generic_string();
+        json["range"] = { diagnostic.range.start.line, diagnostic.range.start.column, diagnostic.range.end.line, diagnostic.range.end.column };
+        json["source"] = static_cast<int>(diagnostic.source);
+        json["severity"] = static_cast<int>(diagnostic.severity);
+        if (diagnostic.code.has_value())
+            json["code"] = static_cast<int>(diagnostic.code.value());
+        json["message"] = std::string{diagnostic.message};
+        json["data"] = std::string{diagnostic.data};
+        return json;
+    }
+
+    static iris::compiler::Diagnostic json_to_diagnostic(nlohmann::json const& json)
+    {
+        iris::compiler::Diagnostic diagnostic;
+        if (json.contains("file"))
+            diagnostic.file_path = std::filesystem::path{json.at("file").get<std::string>()};
+        nlohmann::json const& range = json.at("range");
+        diagnostic.range = create_source_range(
+            range.at(0).get<std::uint32_t>(),
+            range.at(1).get<std::uint32_t>(),
+            range.at(2).get<std::uint32_t>(),
+            range.at(3).get<std::uint32_t>()
+        );
+        diagnostic.source = static_cast<iris::compiler::Diagnostic_source>(json.at("source").get<int>());
+        diagnostic.severity = static_cast<iris::compiler::Diagnostic_severity>(json.at("severity").get<int>());
+        if (json.contains("code"))
+            diagnostic.code = static_cast<iris::compiler::Diagnostic_code>(json.at("code").get<int>());
+        diagnostic.message = json.at("message").get<std::string>();
+        diagnostic.data = json.at("data").get<std::string>();
+        return diagnostic;
+    }
+
+    static std::map<std::string, Validation_record> read_validation_records(
+        std::filesystem::path const& file_path,
+        std::uint64_t const parse_identity
+    )
+    {
+        nlohmann::json const json = read_versioned_json(file_path);
+
+        try
+        {
+            if (!json.contains("parse_identity") || json.at("parse_identity").get<std::uint64_t>() != parse_identity)
+                return {};
+
+            std::map<std::string, Validation_record> records;
+
+            for (auto const& [module_name, module_json] : json.at("modules").items())
+            {
+                Validation_record& record = records[module_name];
+                record.fingerprint = module_json.at("fingerprint").get<std::uint64_t>();
+                for (nlohmann::json const& warning : module_json.at("warnings"))
+                    record.warnings.push_back(json_to_diagnostic(warning));
+            }
+
+            return records;
+        }
+        catch (nlohmann::json::exception const&)
+        {
+            // Every module is validated again.
+            return {};
+        }
+    }
+
+    static void write_validation_records(
+        std::filesystem::path const& file_path,
+        std::uint64_t const parse_identity,
+        std::map<std::string, Validation_record> const& records
+    )
+    {
+        nlohmann::json modules = nlohmann::json::object();
+        for (auto const& [module_name, record] : records)
+        {
+            nlohmann::json warnings = nlohmann::json::array();
+            for (iris::compiler::Diagnostic const& warning : record.warnings)
+                warnings.push_back(diagnostic_to_json(warning));
+
+            modules[module_name] = { {"fingerprint", record.fingerprint}, {"warnings", std::move(warnings)} };
+        }
+
+        nlohmann::json json;
+        json["parse_identity"] = parse_identity;
+        json["modules"] = std::move(modules);
+        write_versioned_json(file_path, std::move(json));
+    }
+
     static std::pmr::vector<iris::Module const*> filter_empty(
         std::span<iris::Module const> const header_modules,
         std::pmr::polymorphic_allocator<> const& output_allocator
@@ -720,12 +984,13 @@ namespace iris::compiler
             core_modules.reserve(core_modules.size() + artifact_file_paths.size());
         std::span<iris::Module const> const non_test_modules = core_modules;
 
+        Test_artifact_modules test_artifacts;
         if (builder.is_test_mode)
         {
             iris::compiler::Compilation_options test_compilation_options = builder.compilation_options;
             test_compilation_options.is_test_mode = true;
 
-            std::pmr::vector<iris::Module> const test_artifact_modules = create_test_artifact_modules(
+            test_artifacts = create_test_artifact_modules(
                 builder,
                 artifact_file_paths,
                 artifacts,
@@ -733,8 +998,8 @@ namespace iris::compiler
                 test_compilation_options,
                 temporaries_allocator
             );
-            assert(core_modules.size() + test_artifact_modules.size() <= core_modules.capacity());
-            core_modules.insert(core_modules.end(), test_artifact_modules.begin(), test_artifact_modules.end());
+            assert(core_modules.size() + test_artifacts.modules.size() <= core_modules.capacity());
+            core_modules.insert(core_modules.end(), test_artifacts.modules.begin(), test_artifacts.modules.end());
         }
 
         Modules_and_declaration_database modules_and_declaration_database = import_and_export_c_headers(
@@ -747,7 +1012,7 @@ namespace iris::compiler
         );
         std::pmr::vector<iris::Module const*> const header_modules = filter_empty(modules_and_declaration_database.header_modules, output_allocator);
 
-        validate_modules_and_exit_if_needed(core_modules, modules_and_declaration_database.declaration_database, temporaries_allocator);
+        validate_modules_and_exit_if_needed(builder, core_modules, modules_and_declaration_database.declaration_database, temporaries_allocator);
 
         Compilation_options const& compilation_options = builder.compilation_options;
 
@@ -758,34 +1023,14 @@ namespace iris::compiler
         if (!compile_cpp_and_write_to_bitcode_files(builder, artifacts, llvm_data, compilation_options, temporaries_allocator))
             iris::common::print_message_and_exit(std::format("Failed to compile c++."));
 
-        iris::compiler::Preprocessed_modules preprocessed = iris::compiler::preprocess_modules(
+        preprocess_and_compile_modules(
+            builder,
             llvm_data,
             header_modules,
             non_test_modules,
             compilation_options,
-            output_allocator,
+            false,
             temporaries_allocator
-        );
-
-        std::span<iris::Module const* const> const all_sorted_modules = preprocessed.sorted_modules;
-
-        std::pmr::unordered_map<std::pmr::string, std::filesystem::path> const module_name_to_file_path_map = create_module_name_to_file_path_map(
-            builder,
-            header_modules,
-            preprocessed.transformed_core_modules,
-            output_allocator,
-            temporaries_allocator
-        );
-
-        compile_and_write_to_bitcode_files(
-            builder,
-            preprocessed.transformed_core_modules,
-            module_name_to_file_path_map,
-            all_sorted_modules,
-            preprocessed.declaration_database,
-            preprocessed.lambda_database,
-            compilation_options,
-            false
         );
 
         if (builder.is_test_mode)
@@ -793,26 +1038,17 @@ namespace iris::compiler
             iris::compiler::Compilation_options test_compilation_options = compilation_options;
             test_compilation_options.is_test_mode = true;
 
-            // Preprocess all modules with test mode enabled.
-            iris::compiler::Preprocessed_modules preprocessed_test = iris::compiler::preprocess_modules(
+            preprocess_and_compile_modules(
+                builder,
                 llvm_data,
                 header_modules,
                 core_modules,
                 test_compilation_options,
-                output_allocator,
+                true,
                 temporaries_allocator
             );
 
-            compile_and_write_to_bitcode_files(
-                builder,
-                preprocessed_test.transformed_core_modules,
-                module_name_to_file_path_map,
-                preprocessed_test.sorted_modules,
-                preprocessed_test.declaration_database,
-                preprocessed_test.lambda_database,
-                test_compilation_options,
-                true
-            );
+            write_test_information_records(test_artifacts);
         }
 
         std::pmr::vector<iris::compiler::Artifact const*> const artifacts_to_link = get_artifact_pointers(artifacts, temporaries_allocator);
@@ -827,11 +1063,10 @@ namespace iris::compiler
 
         if (builder.is_test_mode)
         {
-            std::pmr::vector<iris::compiler::Artifact const*> const artifacts_to_test = filter_test_artifacts(artifact_file_paths, artifacts, core_modules, temporaries_allocator);
             link_artifacts(
                 builder,
                 artifacts,
-                artifacts_to_test,
+                test_artifacts.artifacts_with_tests,
                 compilation_options.debug,
                 true,
                 temporaries_allocator
@@ -904,9 +1139,8 @@ namespace iris::compiler
             temporaries_allocator
         );
 
-        // The declaration database holds pointers into core_modules, so modules must be
-        // validated in place and never moved.
-        std::span<iris::Module> modules_to_validate = core_modules;
+        // The declaration database holds pointers into core_modules, so modules must never be moved.
+        std::span<iris::Module const> modules_to_validate = core_modules;
         if (module_name.has_value())
         {
             auto const location = std::find_if(
@@ -917,10 +1151,11 @@ namespace iris::compiler
             if (location == core_modules.end())
                 iris::common::print_message_and_exit(std::format("Module '{}' not found.", module_name.value()));
 
-            modules_to_validate = std::span<iris::Module>{&*location, 1};
+            modules_to_validate = std::span<iris::Module const>{&*location, 1};
         }
 
         validate_modules_and_exit_if_needed(
+            builder,
             modules_to_validate,
             modules_and_declaration_database.declaration_database,
             temporaries_allocator
@@ -1765,30 +2000,91 @@ namespace iris::compiler
     }
 
     void validate_modules_and_exit_if_needed(
-        std::span<iris::Module> const core_modules,
-        Declaration_database& declaration_database,
+        Builder& builder,
+        std::span<iris::Module const> const core_modules,
+        Declaration_database const& declaration_database,
         std::pmr::polymorphic_allocator<> const& temporaries_allocator
     )
     {
+        start_timer(get_profiler(builder), "validate_modules");
+
+        std::filesystem::path const records_file_path = get_validation_records_file_path(builder);
+        std::uint64_t const parse_identity = builder.build_identity.parse_identity;
+
+        std::map<std::string, Validation_record> records = read_validation_records(records_file_path, parse_identity);
+        Validation_fingerprints fingerprints = create_validation_fingerprints(get_hl_build_directory(builder.build_directory_path), declaration_database);
+
+        struct Module_to_validate
+        {
+            iris::Module const* core_module = nullptr;
+            std::optional<std::uint64_t> fingerprint;
+            std::pmr::vector<iris::compiler::Diagnostic> diagnostics;
+        };
+
+        std::pmr::vector<Module_to_validate> modules_to_validate{temporaries_allocator};
         std::pmr::vector<iris::compiler::Diagnostic> all_diagnostics{temporaries_allocator};
 
-        for (Module& core_module : core_modules)
+        for (iris::Module const& core_module : core_modules)
         {
-            Compilation_scope const module_scope{"validating module", core_module.name};
+            std::optional<std::uint64_t> const fingerprint = get_validation_fingerprint(fingerprints, core_module.name);
 
-            Analysis_result result = process_module(core_module, declaration_database, {.validate=true}, temporaries_allocator);
+            auto const record = records.find(std::string{core_module.name});
+            if (fingerprint.has_value() && record != records.end() && record->second.fingerprint == fingerprint.value())
+            {
+                all_diagnostics.insert(all_diagnostics.end(), record->second.warnings.begin(), record->second.warnings.end());
+                continue;
+            }
 
-            all_diagnostics.insert(
-                all_diagnostics.end(),
-                std::make_move_iterator(result.diagnostics.begin()),
-                std::make_move_iterator(result.diagnostics.end())
-            );
+            modules_to_validate.push_back(Module_to_validate{ .core_module = &core_module, .fingerprint = fingerprint });
         }
+
+        // Validation only reads the modules and the declaration database, and each task writes its own element.
+        parallel_for_each(
+            get_parallel_options(builder),
+            std::span<Module_to_validate>{ modules_to_validate },
+            [&](Module_to_validate& module_to_validate, Task_context&) -> void
+            {
+                Compilation_scope const module_scope{"validating module", module_to_validate.core_module->name};
+
+                // temporaries_allocator may not be safe to share between threads.
+                std::pmr::polymorphic_allocator<> const task_allocator;
+
+                module_to_validate.diagnostics = validate_module_and_instances(
+                    *module_to_validate.core_module,
+                    declaration_database,
+                    task_allocator
+                );
+            }
+        );
+
+        for (Module_to_validate const& module_to_validate : modules_to_validate)
+        {
+            std::pmr::vector<iris::compiler::Diagnostic> const& diagnostics = module_to_validate.diagnostics;
+            all_diagnostics.insert(all_diagnostics.end(), diagnostics.begin(), diagnostics.end());
+
+            bool const contains_errors = std::any_of(
+                diagnostics.begin(),
+                diagnostics.end(),
+                [](iris::compiler::Diagnostic const& diagnostic) -> bool { return diagnostic.severity == Diagnostic_severity::Error; }
+            );
+
+            // A module with errors is validated every time.
+            std::string const module_name{module_to_validate.core_module->name};
+            if (contains_errors || !module_to_validate.fingerprint.has_value())
+                records.erase(module_name);
+            else
+                records.insert_or_assign(module_name, Validation_record{ .fingerprint = module_to_validate.fingerprint.value(), .warnings = diagnostics });
+        }
+
+        if (!modules_to_validate.empty())
+            write_validation_records(records_file_path, parse_identity, records);
 
         sort_diagnostics(all_diagnostics);
 
         // Modules that instantiate the same function constructor report the same errors in its body.
         remove_duplicate_diagnostics(all_diagnostics);
+
+        end_timer(get_profiler(builder), "validate_modules");
 
         print_diagnostics_and_exit_if_needed(all_diagnostics, temporaries_allocator);
     }
@@ -2256,7 +2552,75 @@ namespace iris::compiler
         return core_modules;
     }
 
-    std::pmr::vector<iris::Module> create_test_artifact_modules(
+    static std::filesystem::path get_test_executable_path(
+        Builder const& builder,
+        Artifact const& artifact
+    )
+    {
+        return builder.build_directory_path / "bin" / (artifact.name + ".iris.test");
+    }
+
+    static std::filesystem::path get_link_record_file_path(
+        Builder const& builder,
+        std::filesystem::path const& output_file_path
+    )
+    {
+        return get_hl_build_directory(builder.build_directory_path) / std::format("{}.link.json", output_file_path.filename().generic_string());
+    }
+
+    // Identifies which modules the generated test module lists. Their contents are tracked by time.
+    static std::uint64_t create_test_information_key(
+        std::span<std::filesystem::path const> const source_file_paths,
+        std::span<std::pmr::string const> const module_names
+    )
+    {
+        Cache_key_builder key_builder;
+        add_key_token(key_builder, std::string_view{"iris_test_information/v1"});
+
+        for (std::size_t index = 0; index < source_file_paths.size(); ++index)
+        {
+            add_key_path_token(key_builder, source_file_paths[index]);
+            add_key_token(key_builder, std::string_view{module_names[index]});
+        }
+
+        return finish_cache_key(key_builder);
+    }
+
+    void write_test_information_records(
+        Test_artifact_modules const& test_artifacts
+    )
+    {
+        for (auto const& [file_path, key] : test_artifacts.records_to_write)
+            write_versioned_json(file_path, { {"key", key} });
+    }
+
+    // An artifact without tests must not leave a test executable behind, because 'iris test' runs every
+    // test executable that it finds.
+    static void remove_test_outputs(
+        Builder const& builder,
+        Artifact const& artifact,
+        std::filesystem::path const& output_assembly_file,
+        std::filesystem::path const& record_file_path
+    )
+    {
+        std::filesystem::path const executable_file_path = get_link_output_file_path(get_test_executable_path(builder, artifact), Link_type::Executable);
+
+        std::filesystem::path debug_file_path = executable_file_path;
+        debug_file_path.replace_extension(".pdb");
+
+        std::filesystem::path llvm_ir_file_path = output_assembly_file;
+        llvm_ir_file_path.replace_extension(".ll");
+
+        for (std::filesystem::path const& file_path : { executable_file_path, debug_file_path, output_assembly_file, llvm_ir_file_path, record_file_path, get_link_record_file_path(builder, executable_file_path) })
+        {
+            std::error_code error_code;
+            std::filesystem::remove(file_path, error_code);
+            if (error_code)
+                iris::common::print_message_and_exit(std::format("Could not remove \"{}\", which belongs to tests that no longer exist: {}", file_path.generic_string(), error_code.message()));
+        }
+    }
+
+    Test_artifact_modules create_test_artifact_modules(
         Builder& builder,
         std::span<std::filesystem::path const> const artifact_file_paths,
         std::span<Artifact const> const artifacts,
@@ -2270,7 +2634,7 @@ namespace iris::compiler
         bool const use_objects = builder.compilation_options.output_debug_code_view;
         std::string_view const extension = use_objects ? "obj" : "bc";
 
-        std::pmr::vector<iris::Module> test_modules{temporaries_allocator};
+        Test_artifact_modules output;
 
         Module_input_times input_times = create_module_input_times(
             get_hl_build_directory(builder.build_directory_path),
@@ -2293,40 +2657,49 @@ namespace iris::compiler
                 temporaries_allocator
             );
 
-            std::pmr::string const test_module_name = iris::compiler::get_test_module_name(artifact.name);
-            std::filesystem::path const output_assembly_file = get_bitcode_build_directory(builder.build_directory_path) / std::format("{}.{}", test_module_name, extension);
-            // The test module aggregates every module of the artifact, so it is up to date only if
-            // its output is newer than the inputs of all of them, dependencies of other artifacts
-            // included.
-            if (std::filesystem::exists(output_assembly_file))
-            {
-                bool is_up_to_date = true;
-
-                for (std::filesystem::path const& source_file : iris_source_files)
-                {
-                    std::optional<std::pmr::string> const source_module_name = iris::parser::read_module_name(source_file);
-
-                    if (!source_module_name.has_value() || !is_output_up_to_date(input_times, source_module_name.value(), output_assembly_file))
-                    {
-                        is_up_to_date = false;
-                        break;
-                    }
-                }
-
-                if (is_up_to_date)
-                    continue;
-            }
-
-            std::pmr::vector<iris::Module const*> artifact_core_modules;
-            artifact_core_modules.reserve(iris_source_files.size());
+            std::pmr::vector<std::pmr::string> module_names{temporaries_allocator};
+            module_names.reserve(iris_source_files.size());
 
             for (std::filesystem::path const& source_file_path : iris_source_files)
             {
-                std::optional<std::pmr::string> const module_name = iris::parser::read_module_name(source_file_path);
+                std::optional<std::pmr::string> module_name = iris::parser::read_module_name(source_file_path);
                 if (!module_name.has_value())
                     iris::common::print_message_and_exit(std::format("Could not read module name of source file {}.", source_file_path.generic_string()));
 
-                auto const location = std::find_if(core_modules.begin(), core_modules.end(), [&](iris::Module const& core_module) -> bool { return core_module.name == module_name.value(); });
+                module_names.push_back(std::move(module_name.value()));
+            }
+
+            // The module is compiled in test mode, which adds '.test' to the names of its outputs.
+            std::pmr::string const test_module_name = iris::compiler::get_test_module_name(artifact.name);
+            std::filesystem::path const build_directory_path = get_bitcode_build_directory(builder.build_directory_path);
+            std::filesystem::path const output_assembly_file = build_directory_path / std::format("{}.test.{}", test_module_name, extension);
+            std::filesystem::path const record_file_path = build_directory_path / std::format("{}.test.json", test_module_name);
+            std::uint64_t const key = create_test_information_key(iris_source_files, module_names);
+
+            // The test module aggregates every module of the artifact, so it is up to date only if
+            // its output is newer than the inputs of all of them, dependencies of other artifacts
+            // included. The key covers modules that were added or removed.
+            nlohmann::json const record = read_versioned_json(record_file_path);
+            bool const is_up_to_date =
+                record.contains("key") &&
+                record["key"] == key &&
+                std::all_of(
+                    module_names.begin(),
+                    module_names.end(),
+                    [&](std::pmr::string const& module_name) -> bool { return is_output_up_to_date(input_times, module_name, output_assembly_file); }
+                );
+            if (is_up_to_date)
+            {
+                output.artifacts_with_tests.push_back(&artifact);
+                continue;
+            }
+
+            std::pmr::vector<iris::Module const*> artifact_core_modules;
+            artifact_core_modules.reserve(module_names.size());
+
+            for (std::pmr::string const& module_name : module_names)
+            {
+                auto const location = std::find_if(core_modules.begin(), core_modules.end(), [&](iris::Module const& core_module) -> bool { return core_module.name == module_name; });
                 if (location != core_modules.end())
                     artifact_core_modules.push_back(&(*location));
             }
@@ -2337,13 +2710,20 @@ namespace iris::compiler
                 temporaries_allocator
             );
 
-            if (test_module.has_value())
-                test_modules.push_back(std::move(test_module.value()));
+            if (!test_module.has_value())
+            {
+                remove_test_outputs(builder, artifact, output_assembly_file, record_file_path);
+                continue;
+            }
+
+            output.modules.push_back(std::move(test_module.value()));
+            output.artifacts_with_tests.push_back(&artifact);
+            output.records_to_write.push_back(std::make_pair(record_file_path, key));
         }
 
         end_timer(get_profiler(builder), "create_test_artifact_modules");
 
-        return test_modules;
+        return output;
     }
 
     std::pmr::unordered_map<std::pmr::string, std::filesystem::path> create_module_name_to_file_path_map(
@@ -2551,6 +2931,76 @@ namespace iris::compiler
         end_timer(get_profiler(builder), "compile_and_write_to_bitcode_files");
     }
 
+    // Preprocessing transforms every module, so it is skipped when no module needs to be compiled.
+    void preprocess_and_compile_modules(
+        Builder& builder,
+        LLVM_data& llvm_data,
+        std::span<iris::Module const* const> const header_modules,
+        std::span<iris::Module const> const core_modules,
+        Compilation_options const& compilation_options,
+        bool const is_test_mode,
+        std::pmr::polymorphic_allocator<> const& temporaries_allocator
+    )
+    {
+        {
+            std::pmr::vector<iris::Module const*> all_modules{temporaries_allocator};
+            all_modules.reserve(header_modules.size() + core_modules.size());
+            all_modules.insert(all_modules.end(), header_modules.begin(), header_modules.end());
+            for (iris::Module const& core_module : core_modules)
+                all_modules.push_back(&core_module);
+
+            Module_input_times input_times = create_module_input_times(
+                get_hl_build_directory(builder.build_directory_path),
+                all_modules,
+                builder.build_identity.codegen_floor,
+                temporaries_allocator
+            );
+
+            bool const is_any_out_of_date = std::any_of(
+                core_modules.begin(),
+                core_modules.end(),
+                [&](iris::Module const& core_module) -> bool
+                {
+                    return get_module_to_compile_if_out_of_date(builder, core_module, input_times, compilation_options, is_test_mode).has_value();
+                }
+            );
+            if (!is_any_out_of_date)
+                return;
+        }
+
+        start_timer(get_profiler(builder), "preprocess_modules");
+
+        iris::compiler::Preprocessed_modules const preprocessed = iris::compiler::preprocess_modules(
+            llvm_data,
+            header_modules,
+            core_modules,
+            compilation_options,
+            {},
+            temporaries_allocator
+        );
+
+        std::pmr::unordered_map<std::pmr::string, std::filesystem::path> const module_name_to_file_path_map = create_module_name_to_file_path_map(
+            builder,
+            header_modules,
+            preprocessed.transformed_core_modules,
+            {},
+            temporaries_allocator
+        );
+
+        end_timer(get_profiler(builder), "preprocess_modules");
+
+        compile_and_write_to_bitcode_files(
+            builder,
+            preprocessed.transformed_core_modules,
+            module_name_to_file_path_map,
+            preprocessed.sorted_modules,
+            preprocessed.declaration_database,
+            preprocessed.lambda_database,
+            compilation_options,
+            is_test_mode
+        );
+    }
+
     std::pmr::vector<iris::compiler::Artifact const*> get_artifact_pointers(
         std::span<iris::compiler::Artifact const> const artifacts,
         std::pmr::polymorphic_allocator<> const& output_allocator
@@ -2561,33 +3011,6 @@ namespace iris::compiler
 
         for (iris::compiler::Artifact const& artifact : artifacts)
             output.push_back(&artifact);
-
-        return output;
-    }
-
-    std::pmr::vector<iris::compiler::Artifact const*> filter_test_artifacts(
-        std::span<std::filesystem::path const> const artifact_file_paths,
-        std::span<iris::compiler::Artifact const> const artifacts,
-        std::span<iris::Module const> const core_modules,
-        std::pmr::polymorphic_allocator<> const& output_allocator
-    )
-    {
-        std::pmr::vector<iris::compiler::Artifact const*> output{output_allocator};
-        output.reserve(artifacts.size());
-
-        for (std::filesystem::path const& artifact_file_path : artifact_file_paths)
-        {
-            auto const artifact_location = std::find_if(artifacts.begin(), artifacts.end(), [&](Artifact const& artifact) -> bool { return artifact.file_path == artifact_file_path; });
-            if (artifact_location == artifacts.end())
-                continue;
-
-            std::pmr::string const test_module_name = iris::compiler::get_test_module_name(artifact_location->name);
-            auto const test_location = std::find_if(core_modules.begin(), core_modules.end(), [&](iris::Module const& core_module) -> bool { return core_module.name == test_module_name; });
-            if (test_location == core_modules.end())
-                continue;
-
-            output.push_back(&(*artifact_location));
-        }
 
         return output;
     }
@@ -2763,6 +3186,130 @@ namespace iris::compiler
         };
     }
 
+    // Identifies everything that decides what the linker writes. Returns no value when an input cannot
+    // be read, and then the output is always linked.
+    static std::optional<std::uint64_t> create_link_key(
+        Builder const& builder,
+        std::span<std::filesystem::path const> const object_file_paths,
+        std::span<std::pmr::string const> const libraries,
+        std::filesystem::path const& output_file_path,
+        Linker_options const& options
+    )
+    {
+        Cache_key_builder key_builder;
+        add_key_token(key_builder, std::string_view{"iris_link/v1"});
+        add_key_token(key_builder, builder.build_identity.parse_identity);
+        add_key_token(key_builder, std::string_view{builder.target.operating_system});
+        add_key_token(key_builder, builder.compilation_options.target_triple.value_or("<default>"));
+        add_key_path_token(key_builder, output_file_path);
+        add_key_token(key_builder, static_cast<std::uint64_t>(options.link_type));
+        add_key_token(key_builder, options.debug);
+        add_key_token(key_builder, options.entry_point.value_or("<default>"));
+
+        add_key_token(key_builder, static_cast<std::uint64_t>(options.exported_symbols.size()));
+        for (std::pmr::string const& exported_symbol : options.exported_symbols)
+            add_key_token(key_builder, std::string_view{exported_symbol});
+
+        for (std::filesystem::path const& object_file_path : object_file_paths)
+        {
+            if (!add_key_file_token(key_builder, object_file_path))
+                return std::nullopt;
+        }
+
+        for (std::filesystem::path const& input_file_path : get_additional_link_input_files(libraries, options))
+        {
+            // The linker looks for these in places that only it knows. They are system libraries.
+            if (!input_file_path.is_absolute() && !std::filesystem::exists(input_file_path))
+                add_key_token(key_builder, input_file_path.generic_string());
+            else if (!add_key_file_token(key_builder, input_file_path))
+                return std::nullopt;
+        }
+
+        return finish_cache_key(key_builder);
+    }
+
+    static bool is_link_up_to_date(
+        std::filesystem::path const& record_file_path,
+        std::uint64_t const key
+    )
+    {
+        nlohmann::json const record = read_versioned_json(record_file_path);
+        if (!record.contains("key") || record["key"] != key || !record.contains("outputs") || !record["outputs"].is_object() || record["outputs"].empty())
+            return false;
+
+        for (auto const& [output_file_path, output_time] : record["outputs"].items())
+        {
+            std::error_code error_code;
+            std::filesystem::file_time_type const time = std::filesystem::last_write_time(output_file_path, error_code);
+            if (error_code || output_time != get_time_ticks(time))
+                return false;
+        }
+
+        return true;
+    }
+
+    static void write_link_record(
+        std::filesystem::path const& record_file_path,
+        std::uint64_t const key,
+        std::filesystem::path const& output_file_path,
+        Linker_options const& options
+    )
+    {
+        std::pmr::vector<std::filesystem::path> output_file_paths{ output_file_path };
+
+        // The linker also writes debug information, and an import library if anything is exported.
+        if (options.link_type != Link_type::Static_library)
+        {
+            for (std::string_view const extension : { std::string_view{".pdb"}, std::string_view{".lib"} })
+                output_file_paths.push_back(std::filesystem::path{output_file_path}.replace_extension(extension));
+        }
+
+        nlohmann::json outputs = nlohmann::json::object();
+        for (std::filesystem::path const& file_path : output_file_paths)
+        {
+            std::error_code error_code;
+            std::filesystem::file_time_type const time = std::filesystem::last_write_time(file_path, error_code);
+            if (!error_code)
+                outputs[file_path.generic_string()] = get_time_ticks(time);
+            else if (file_path == output_file_path)
+                return;
+        }
+
+        write_versioned_json(record_file_path, { {"key", key}, {"outputs", std::move(outputs)} });
+    }
+
+    static bool link_if_out_of_date(
+        Builder const& builder,
+        std::span<std::filesystem::path const> const object_file_paths,
+        std::span<std::pmr::string const> const libraries,
+        std::filesystem::path const& output,
+        Linker_options const& options
+    )
+    {
+        std::filesystem::path const output_file_path = get_link_output_file_path(output, options.link_type);
+        std::filesystem::path const record_file_path = get_link_record_file_path(builder, output_file_path);
+
+        // Created before linking, so that an input that changes in the meantime causes another link.
+        std::optional<std::uint64_t> const key = create_link_key(builder, object_file_paths, libraries, output_file_path, options);
+        if (key.has_value() && is_link_up_to_date(record_file_path, key.value()))
+            return true;
+
+        // If linking fails or is interrupted, the output must not count as up to date.
+        std::error_code error_code;
+        std::filesystem::remove(record_file_path, error_code);
+
+        create_directory_if_it_does_not_exist(output.parent_path());
+
+        bool const result = options.link_type == Link_type::Static_library ?
+            iris::compiler::create_static_library(object_file_paths, libraries, output, options) :
+            iris::compiler::link(object_file_paths, libraries, output, options);
+
+        if (result && key.has_value())
+            write_link_record(record_file_path, key.value(), output_file_path, options);
+
+        return result;
+    }
+
     void link_artifacts(
         Builder& builder,
         std::span<Artifact const> const artifacts,
@@ -2807,10 +3354,10 @@ namespace iris::compiler
                     .link_type = iris::compiler::Link_type::Executable
                 };
 
-                std::filesystem::path const output = builder.build_directory_path / "bin" / (artifact.name + ".iris.test");
-                create_directory_if_it_does_not_exist(output.parent_path());
+                std::filesystem::path const output = get_test_executable_path(builder, artifact);
 
-                bool const result = iris::compiler::link(
+                bool const result = link_if_out_of_date(
+                    builder,
                     bitcode_files,
                     artifact_libraries.libraries,
                     output,
@@ -2829,9 +3376,9 @@ namespace iris::compiler
                 };
 
                 std::filesystem::path const output = builder.build_directory_path / "lib" / artifact.name;
-                create_directory_if_it_does_not_exist(output.parent_path());
 
-                bool const result = iris::compiler::create_static_library(
+                bool const result = link_if_out_of_date(
+                    builder,
                     bitcode_files,
                     artifact_libraries.libraries,
                     output,
@@ -2855,9 +3402,9 @@ namespace iris::compiler
                 };
 
                 std::filesystem::path const output = builder.build_directory_path / "bin" / artifact.name;
-                create_directory_if_it_does_not_exist(output.parent_path());
 
-                bool const result = iris::compiler::link(
+                bool const result = link_if_out_of_date(
+                    builder,
                     bitcode_files,
                     artifact_libraries.libraries,
                     output,
@@ -2878,9 +3425,9 @@ namespace iris::compiler
                 };
 
                 std::filesystem::path const output = builder.build_directory_path / "bin" / artifact.name;
-                create_directory_if_it_does_not_exist(output.parent_path());
 
-                bool const result = iris::compiler::link(
+                bool const result = link_if_out_of_date(
+                    builder,
                     bitcode_files,
                     artifact_libraries.libraries,
                     output,

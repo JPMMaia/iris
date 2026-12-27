@@ -19,6 +19,19 @@ namespace iris::compiler
         std::span<std::pmr::string const> exported_symbols = {};
     };
 
+    // The file that 'link' or 'create_static_library' writes when given 'output', which has no extension.
+    export std::filesystem::path get_link_output_file_path(
+        std::filesystem::path const& output,
+        Link_type link_type
+    );
+
+    // The files that the linker reads besides the object files. A library that is found neither by its
+    // path nor in the default directories is returned as it was given.
+    export std::pmr::vector<std::filesystem::path> get_additional_link_input_files(
+        std::span<std::pmr::string const> libraries,
+        Linker_options const& options
+    );
+
     export bool link(
         std::span<std::filesystem::path const> object_file_paths,
         std::span<std::pmr::string const> libraries,

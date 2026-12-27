@@ -43,6 +43,14 @@ namespace iris::compiler
         std::pmr::polymorphic_allocator<> const& temporaries_allocator
     );
 
+    // Validates the module and, when it has no errors, the function constructors that it instantiates.
+    // It only reads its arguments, so several modules can be validated at the same time.
+    export std::pmr::vector<iris::compiler::Diagnostic> validate_module_and_instances(
+        iris::Module const& core_module,
+        Declaration_database const& declaration_database,
+        std::pmr::polymorphic_allocator<> const& temporaries_allocator
+    );
+
     std::pmr::vector<iris::compiler::Diagnostic> validate_imports(
         iris::Module const& core_module,
         Declaration_database const& declaration_database,

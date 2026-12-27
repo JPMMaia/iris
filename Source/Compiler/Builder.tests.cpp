@@ -8,17 +8,27 @@ import iris.compiler.compile_commands_generator;
 import iris.compiler.target;
 
 #include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <format>
 #include <cstdint>
 #include <fstream>
+#include <iostream>
 #include <iterator>
+#include <map>
 #include <span>
+#include <sstream>
 #include <string>
 #include <string_view>
 #include <thread>
 #include <vector>
+
+#ifdef _WIN32
+#include <io.h>
+#else
+#include <unistd.h>
+#endif
 
 #include <nlohmann/json.hpp>
 
@@ -2398,6 +2408,701 @@ namespace iris::compiler
 
         build_nested_header_project(project);
         CHECK(std::filesystem::exists(artifacts_directory / "my_library.module_a.bc"));
+    }
+
+    // A copy of 'Link_with_library', in which 'my_app' uses 'my_library'. The tests below edit it and
+    // build it again in the same build directory.
+    struct Rebuild_project
+    {
+        std::filesystem::path source_directory_path;
+        std::filesystem::path build_directory_path;
+        std::filesystem::path app_source_path;
+        std::filesystem::path library_source_path;
+    };
+
+    static std::string_view const g_rebuild_library_source =
+        "module my_library;\n"
+        "\n"
+        "export struct My_data\n"
+        "{\n"
+        "    value: Int32 = 1;\n"
+        "}\n"
+        "\n"
+        "export function hello_from_library() -> (result: Int32)\n"
+        "{\n"
+        "    return 1;\n"
+        "}\n";
+
+    static std::string_view const g_rebuild_app_source =
+        "module my_app;\n"
+        "\n"
+        "import my_library as my_library;\n"
+        "\n"
+        "@unique_name(\"main\")\n"
+        "export function main() -> (result: Int32)\n"
+        "{\n"
+        "    var data: my_library.My_data = {};\n"
+        "    return data.value - my_library.hello_from_library();\n"
+        "}\n";
+
+    static Rebuild_project create_rebuild_project(
+        std::string_view const directory_name
+    )
+    {
+        std::filesystem::path const root_directory_path = std::filesystem::temp_directory_path() / directory_name;
+        std::filesystem::path const source_directory_path = root_directory_path / "source";
+
+        std::filesystem::remove_all(root_directory_path);
+        std::filesystem::create_directories(root_directory_path);
+        std::filesystem::copy(g_examples_directory / "Link_with_library", source_directory_path, std::filesystem::copy_options::recursive);
+
+        Rebuild_project project
+        {
+            .source_directory_path = source_directory_path,
+            .build_directory_path = root_directory_path / "build",
+            .app_source_path = source_directory_path / "my_app" / "my_app.iris",
+            .library_source_path = source_directory_path / "my_library" / "my_library.iris",
+        };
+
+        write_source_file(project.library_source_path, g_rebuild_library_source);
+        write_source_file(project.app_source_path, g_rebuild_app_source);
+
+        return project;
+    }
+
+    struct Rebuild_options
+    {
+        bool is_test_mode = false;
+        bool validate_only = false;
+        bool debug = true;
+        std::uint32_t job_count = 1;
+    };
+
+    struct Rebuild_result
+    {
+        bool is_success = false;
+        std::string output;
+    };
+
+    static int duplicate_file_descriptor(int const descriptor)
+    {
+#ifdef _WIN32
+        return _dup(descriptor);
+#else
+        return dup(descriptor);
+#endif
+    }
+
+    static void replace_file_descriptor(int const source, int const destination)
+    {
+#ifdef _WIN32
+        _dup2(source, destination);
+#else
+        dup2(source, destination);
+#endif
+    }
+
+    static void close_file_descriptor(int const descriptor)
+    {
+#ifdef _WIN32
+        _close(descriptor);
+#else
+        close(descriptor);
+#endif
+    }
+
+    static int get_file_descriptor(std::FILE* const file)
+    {
+#ifdef _WIN32
+        return _fileno(file);
+#else
+        return fileno(file);
+#endif
+    }
+
+    // Builds and returns everything that was printed.
+    static Rebuild_result rebuild(
+        Rebuild_project const& project,
+        Rebuild_options const& options = {}
+    )
+    {
+        std::filesystem::path const output_file_path = project.build_directory_path.parent_path() / "output.txt";
+
+        std::fflush(stdout);
+        std::fflush(stderr);
+        int const original_output = duplicate_file_descriptor(get_file_descriptor(stdout));
+        int const original_error = duplicate_file_descriptor(get_file_descriptor(stderr));
+        std::FILE* const output_file = std::fopen(output_file_path.string().c_str(), "wb");
+        REQUIRE(output_file != nullptr);
+        replace_file_descriptor(get_file_descriptor(output_file), get_file_descriptor(stdout));
+        replace_file_descriptor(get_file_descriptor(output_file), get_file_descriptor(stderr));
+
+        Rebuild_result result;
+        std::string error_message;
+
+        try
+        {
+            iris::common::Exit_as_build_error_scope const exit_scope;
+
+            iris::compiler::Compilation_options compilation_options{};
+            compilation_options.debug = options.debug;
+
+            Builder builder = create_builder(
+                iris::compiler::get_default_target(),
+                project.build_directory_path,
+                iris::common::get_default_header_search_directories(),
+                std::pmr::vector<std::filesystem::path>{ g_standard_repository_file_path, project.source_directory_path / "iris_repository.json" },
+                compilation_options,
+                iris::compiler::Builder_options{ .is_test_mode = options.is_test_mode, .job_count = options.job_count },
+                {}
+            );
+
+            std::pmr::vector<std::filesystem::path> const artifact_file_paths{ project.source_directory_path / "my_app" / "iris_artifact.json" };
+
+            if (options.validate_only)
+                validate_only(builder, artifact_file_paths, std::nullopt);
+            else
+                build_artifacts(builder, artifact_file_paths);
+
+            result.is_success = true;
+        }
+        catch (iris::common::Build_error const& error)
+        {
+            error_message = error.what();
+        }
+
+        std::cout.flush();
+        std::fflush(stdout);
+        std::fflush(stderr);
+        replace_file_descriptor(original_output, get_file_descriptor(stdout));
+        replace_file_descriptor(original_error, get_file_descriptor(stderr));
+        close_file_descriptor(original_output);
+        close_file_descriptor(original_error);
+        std::fclose(output_file);
+
+        result.output = read_whole_file(output_file_path) + error_message;
+        UNSCOPED_INFO(result.output);
+        return result;
+    }
+
+    static std::map<std::string, std::filesystem::file_time_type> get_file_times(
+        std::filesystem::path const& directory_path
+    )
+    {
+        std::map<std::string, std::filesystem::file_time_type> times;
+        if (!std::filesystem::exists(directory_path))
+            return times;
+
+        for (std::filesystem::directory_entry const& entry : std::filesystem::recursive_directory_iterator{ directory_path })
+        {
+            if (entry.is_regular_file())
+                times.emplace(entry.path().lexically_relative(directory_path).generic_string(), entry.last_write_time());
+        }
+        return times;
+    }
+
+    // Makes sure that the next edit or output cannot share a file time with the last build.
+    static void wait_for_next_file_time()
+    {
+        std::this_thread::sleep_for(std::chrono::milliseconds{ 1100 });
+    }
+
+    static int run_program(std::filesystem::path const& file_path)
+    {
+        REQUIRE(std::filesystem::exists(file_path));
+        return std::system(std::format("\"{}\"", file_path.string()).c_str());
+    }
+
+    TEST_CASE("A build without changes does not link again", "[Builder]")
+    {
+        Rebuild_project const project = create_rebuild_project("builder_link_no_changes");
+        Rebuild_options const options{ .is_test_mode = GENERATE(false, true) };
+
+        if (options.is_test_mode)
+            write_source_file(project.library_source_path, std::string{g_rebuild_library_source} + "\n@test\nfunction test_value() -> ()\n{\n    check(hello_from_library() == 1);\n}\n");
+
+        REQUIRE(rebuild(project, options).is_success);
+
+        auto const binaries = get_file_times(project.build_directory_path / "bin");
+        auto const libraries = get_file_times(project.build_directory_path / "lib");
+        REQUIRE_FALSE(binaries.empty());
+        REQUIRE_FALSE(libraries.empty());
+
+        wait_for_next_file_time();
+        REQUIRE(rebuild(project, options).is_success);
+
+        CHECK(get_file_times(project.build_directory_path / "bin") == binaries);
+        CHECK(get_file_times(project.build_directory_path / "lib") == libraries);
+    }
+
+    TEST_CASE("Changing a library links it and the executables that use it again", "[Builder]")
+    {
+        iris::compiler::Target const target = iris::compiler::get_default_target();
+        Rebuild_project const project = create_rebuild_project("builder_link_library_change");
+        std::filesystem::path const executable_path = project.build_directory_path / "bin" / get_binary_name("my_app", target);
+        std::filesystem::path const library_path = project.build_directory_path / "lib" / get_static_library_name("my_library", target);
+
+        REQUIRE(rebuild(project).is_success);
+        CHECK(run_program(executable_path) == 0);
+
+        std::filesystem::file_time_type const executable_time = std::filesystem::last_write_time(executable_path);
+        std::filesystem::file_time_type const library_time = std::filesystem::last_write_time(library_path);
+
+        wait_for_next_file_time();
+
+        std::string source{g_rebuild_library_source};
+        source.replace(source.find("return 1;"), 9, "return 4;");
+        write_source_file(project.library_source_path, source);
+        REQUIRE(rebuild(project).is_success);
+
+        CHECK(std::filesystem::last_write_time(library_path) > library_time);
+        CHECK(std::filesystem::last_write_time(executable_path) > executable_time);
+        CHECK(run_program(executable_path) != 0);
+    }
+
+    TEST_CASE("Removing a source file links the outputs that contained it again", "[Builder]")
+    {
+        iris::compiler::Target const target = iris::compiler::get_default_target();
+        Rebuild_project const project = create_rebuild_project("builder_link_removed_source");
+        std::filesystem::path const extra_source_path = project.source_directory_path / "my_library" / "extra.iris";
+        std::filesystem::path const library_path = project.build_directory_path / "lib" / get_static_library_name("my_library", target);
+
+        write_source_file(extra_source_path, "module my_library.extra;\n\nexport function get_extra() -> (result: Int32)\n{\n    return 1;\n}\n");
+        REQUIRE(rebuild(project).is_success);
+        std::uintmax_t const library_size = std::filesystem::file_size(library_path);
+
+        wait_for_next_file_time();
+        std::filesystem::remove(extra_source_path);
+        REQUIRE(rebuild(project).is_success);
+
+        CHECK(std::filesystem::file_size(library_path) < library_size);
+    }
+
+    TEST_CASE("Changing only linker options links again", "[Builder]")
+    {
+        iris::compiler::Target const target = iris::compiler::get_default_target();
+        Rebuild_project const project = create_rebuild_project("builder_link_options");
+        std::filesystem::path const executable_path = project.build_directory_path / "bin" / get_binary_name("my_app", target);
+        std::filesystem::path const artifact_file_path = project.source_directory_path / "my_app" / "iris_artifact.json";
+
+        std::string app_source{g_rebuild_app_source};
+        app_source += "\n@unique_name(\"other_main\")\nexport function other_main() -> (result: Int32)\n{\n    return 7;\n}\n";
+        write_source_file(project.app_source_path, app_source);
+
+        nlohmann::json artifact = nlohmann::json::parse(read_whole_file(artifact_file_path));
+        artifact["executable"]["entry_point"] = "main";
+        write_source_file(artifact_file_path, artifact.dump(4));
+
+        REQUIRE(rebuild(project).is_success);
+        std::filesystem::file_time_type const executable_time = std::filesystem::last_write_time(executable_path);
+
+        wait_for_next_file_time();
+        artifact["executable"]["entry_point"] = "other_main";
+        write_source_file(artifact_file_path, artifact.dump(4));
+        REQUIRE(rebuild(project).is_success);
+
+        CHECK(std::filesystem::last_write_time(executable_path) > executable_time);
+    }
+
+    TEST_CASE("A deleted output is linked again", "[Builder]")
+    {
+        iris::compiler::Target const target = iris::compiler::get_default_target();
+        Rebuild_project const project = create_rebuild_project("builder_link_deleted_output");
+        std::filesystem::path const executable_path = project.build_directory_path / "bin" / get_binary_name("my_app", target);
+        std::filesystem::path const library_path = project.build_directory_path / "lib" / get_static_library_name("my_library", target);
+        std::filesystem::path const debug_file_path = project.build_directory_path / "bin" / "my_app.pdb";
+
+        REQUIRE(rebuild(project).is_success);
+
+        std::pmr::vector<std::filesystem::path> file_paths{ executable_path, library_path };
+        if (target.operating_system == "windows")
+            file_paths.push_back(debug_file_path);
+
+        for (std::filesystem::path const& file_path : file_paths)
+        {
+            CAPTURE(file_path);
+            REQUIRE(std::filesystem::remove(file_path));
+            REQUIRE(rebuild(project).is_success);
+            CHECK(std::filesystem::exists(file_path));
+        }
+
+        // A damaged record counts as missing.
+        std::filesystem::path const record_path = project.build_directory_path / "artifacts" / std::format("{}.link.json", executable_path.filename().generic_string());
+        REQUIRE(std::filesystem::exists(record_path));
+        std::filesystem::file_time_type const executable_time = std::filesystem::last_write_time(executable_path);
+        wait_for_next_file_time();
+        write_source_file(record_path, "{ \"version\": 1, \"key\": ");
+        REQUIRE(rebuild(project).is_success);
+        CHECK(std::filesystem::last_write_time(executable_path) > executable_time);
+    }
+
+    static std::string create_app_source_with_tests(std::string_view const tests)
+    {
+        return std::string{g_rebuild_app_source} + std::string{tests};
+    }
+
+    TEST_CASE("Testing twice does not compile the generated test module again", "[Builder]")
+    {
+        Rebuild_project const project = create_rebuild_project("builder_test_information_no_changes");
+        write_source_file(project.app_source_path, create_app_source_with_tests("\n@test\nfunction test_one() -> ()\n{\n    check(1 == 1);\n}\n"));
+
+        REQUIRE(rebuild(project, { .is_test_mode = true }).is_success);
+        std::filesystem::path const object_path = project.build_directory_path / "artifacts" / "my_app.generated_tests_information.test.bc";
+        REQUIRE(std::filesystem::exists(object_path));
+        auto const times = get_file_times(project.build_directory_path);
+
+        wait_for_next_file_time();
+        Rebuild_result const second = rebuild(project, { .is_test_mode = true });
+        REQUIRE(second.is_success);
+
+        CHECK(second.output.find("Compiling") == std::string::npos);
+        CHECK(std::filesystem::last_write_time(object_path) == times.at("artifacts/my_app.generated_tests_information.test.bc"));
+    }
+
+    TEST_CASE("Adding and removing tests updates the test executable", "[Builder]")
+    {
+        iris::compiler::Target const target = iris::compiler::get_default_target();
+        Rebuild_project const project = create_rebuild_project("builder_test_information_changes");
+        std::filesystem::path const executable_path = project.build_directory_path / "bin" / get_binary_name("my_app.iris.test", target);
+        std::filesystem::path const object_path = project.build_directory_path / "artifacts" / "my_app.generated_tests_information.test.bc";
+        std::string const passing_test = "\n@test\nfunction test_one() -> ()\n{\n    check(1 == 1);\n}\n";
+
+        write_source_file(project.app_source_path, create_app_source_with_tests(passing_test));
+        REQUIRE(rebuild(project, { .is_test_mode = true }).is_success);
+        CHECK(run_program(executable_path) == 0);
+
+        // The new test fails, which shows that it runs.
+        wait_for_next_file_time();
+        write_source_file(project.app_source_path, create_app_source_with_tests(passing_test + "\n@test\nfunction test_two() -> ()\n{\n    check(1 == 2);\n}\n"));
+        REQUIRE(rebuild(project, { .is_test_mode = true }).is_success);
+        CHECK(run_program(executable_path) != 0);
+
+        // 'iris test' runs every test executable that exists.
+        wait_for_next_file_time();
+        write_source_file(project.app_source_path, g_rebuild_app_source);
+        REQUIRE(rebuild(project, { .is_test_mode = true }).is_success);
+        CHECK_FALSE(std::filesystem::exists(executable_path));
+        CHECK_FALSE(std::filesystem::exists(object_path));
+
+        wait_for_next_file_time();
+        write_source_file(project.app_source_path, create_app_source_with_tests(passing_test));
+        REQUIRE(rebuild(project, { .is_test_mode = true }).is_success);
+        CHECK(run_program(executable_path) == 0);
+    }
+
+    // The file is older than the outputs, so only the list of modules shows the change.
+    TEST_CASE("Adding or removing an old file with tests updates the test executable", "[Builder]")
+    {
+        iris::compiler::Target const target = iris::compiler::get_default_target();
+        Rebuild_project const project = create_rebuild_project("builder_test_information_module_list");
+        std::filesystem::path const executable_path = project.build_directory_path / "bin" / get_binary_name("my_app.iris.test", target);
+        std::filesystem::path const extra_source_path = project.source_directory_path / "my_app" / "extra.iris";
+
+        write_source_file(project.app_source_path, create_app_source_with_tests("\n@test\nfunction test_one() -> ()\n{\n    check(1 == 1);\n}\n"));
+        write_source_file(extra_source_path, "module my_app.extra;\n\n@test\nfunction test_extra() -> ()\n{\n    check(1 == 2);\n}\n");
+        REQUIRE(rebuild(project, { .is_test_mode = true }).is_success);
+        CHECK(run_program(executable_path) != 0);
+
+        std::filesystem::path const moved_source_path = project.source_directory_path / "extra.iris";
+        std::filesystem::rename(extra_source_path, moved_source_path);
+        REQUIRE(rebuild(project, { .is_test_mode = true }).is_success);
+        CHECK(run_program(executable_path) == 0);
+
+        std::filesystem::rename(moved_source_path, extra_source_path);
+        REQUIRE(rebuild(project, { .is_test_mode = true }).is_success);
+        CHECK(run_program(executable_path) != 0);
+    }
+
+    TEST_CASE("Changing only a C++ source links the test executable again", "[Builder]")
+    {
+        iris::compiler::Target const target = iris::compiler::get_default_target();
+        Rebuild_project const project = create_rebuild_project("builder_test_information_cpp");
+        std::filesystem::path const app_directory_path = project.source_directory_path / "my_app";
+        std::filesystem::path const cpp_source_path = app_directory_path / "value.cpp";
+        std::filesystem::path const executable_path = project.build_directory_path / "bin" / get_binary_name("my_app.iris.test", target);
+
+        nlohmann::json artifact = nlohmann::json::parse(read_whole_file(app_directory_path / "iris_artifact.json"));
+        artifact["sources"].push_back({ {"type", "import_c_header"}, {"headers", { { {"name", "C_value"}, {"header", "value.h"} } }} });
+        artifact["sources"].push_back({ {"type", "c++"}, {"include", { "./**/*.cpp" }}, {"additional_flags", { "-std=c++23" }} });
+        write_source_file(app_directory_path / "iris_artifact.json", artifact.dump(4));
+
+        write_source_file(app_directory_path / "value.h", "#ifdef __cplusplus\nextern \"C\"\n#endif\nint get_c_value(void);\n");
+        write_source_file(cpp_source_path, "#include \"value.h\"\n\nextern \"C\" int get_c_value(void) { return 1; }\n");
+
+        std::string source = create_app_source_with_tests("\n@test\nfunction test_c_value() -> ()\n{\n    check((c_value.get_c_value() as Int32) == 1);\n}\n");
+        source.replace(source.find("import my_library"), 0, "import C_value as c_value;\n");
+        write_source_file(project.app_source_path, source);
+
+        REQUIRE(rebuild(project, { .is_test_mode = true }).is_success);
+        CHECK(run_program(executable_path) == 0);
+
+        wait_for_next_file_time();
+        write_source_file(cpp_source_path, "#include \"value.h\"\n\nextern \"C\" int get_c_value(void) { return 2; }\n");
+        REQUIRE(rebuild(project, { .is_test_mode = true }).is_success);
+        CHECK(run_program(executable_path) != 0);
+    }
+
+    static std::string_view const g_warning_message = "Numeric cast from 'Int32' to 'Int32'.";
+
+    static std::string create_app_source_with_warning()
+    {
+        std::string source{g_rebuild_app_source};
+        std::string_view const value = "return data.value -";
+        source.replace(source.find(value), value.size(), "return (data.value as Int32) -");
+        return source;
+    }
+
+    TEST_CASE("Every build and validation prints the warnings of unchanged modules", "[Builder]")
+    {
+        Rebuild_project const project = create_rebuild_project("builder_validation_warnings");
+        write_source_file(project.app_source_path, create_app_source_with_warning());
+
+        Rebuild_result const first = rebuild(project);
+        REQUIRE(first.is_success);
+        CHECK(count_occurrences(first.output, g_warning_message) == 1);
+
+        std::filesystem::path const records_path = project.build_directory_path / "artifacts" / "validation.json";
+        REQUIRE(std::filesystem::exists(records_path));
+        std::string const records = read_whole_file(records_path);
+
+        std::string const first_warning = first.output.substr(first.output.rfind('\n', first.output.find(g_warning_message)) + 1);
+
+        for (Rebuild_options const& options : { Rebuild_options{}, Rebuild_options{ .validate_only = true }, Rebuild_options{ .validate_only = true, .job_count = 4 } })
+        {
+            Rebuild_result const next = rebuild(project, options);
+            REQUIRE(next.is_success);
+            CHECK(count_occurrences(next.output, g_warning_message) == 1);
+            CHECK(next.output.find(first_warning.substr(0, first_warning.find('\n'))) != std::string::npos);
+        }
+        CHECK(read_whole_file(records_path) == records);
+
+        // The warning comes from the record, not from another validation.
+        std::string changed_records = records;
+        changed_records.replace(changed_records.find("Numeric cast"), 12, "Recorded one");
+        write_source_file(records_path, changed_records);
+        CHECK(count_occurrences(rebuild(project).output, "Recorded one") == 1);
+
+        // A damaged record causes another validation.
+        write_source_file(records_path, "{ \"version\": 1, \"modules\": { \"my_app\": 3 } }");
+        CHECK(count_occurrences(rebuild(project).output, g_warning_message) == 1);
+
+        // So does another compiler.
+        write_source_file(records_path, changed_records);
+        nlohmann::json other_compiler = nlohmann::json::parse(changed_records);
+        other_compiler["parse_identity"] = other_compiler["parse_identity"].get<std::uint64_t>() ^ 1;
+        write_source_file(records_path, other_compiler.dump());
+        CHECK(count_occurrences(rebuild(project).output, g_warning_message) == 1);
+
+        wait_for_next_file_time();
+        write_source_file(project.app_source_path, g_rebuild_app_source);
+        Rebuild_result const fixed = rebuild(project);
+        CHECK(fixed.is_success);
+        CHECK(count_occurrences(fixed.output, g_warning_message) == 0);
+    }
+
+    TEST_CASE("Changing a library reports the errors that it causes in unchanged modules", "[Builder]")
+    {
+        Rebuild_project const project = create_rebuild_project("builder_validation_dependents");
+        REQUIRE(rebuild(project).is_success);
+
+        wait_for_next_file_time();
+        std::string source{g_rebuild_library_source};
+        source.replace(source.find("value: Int32"), 12, "other: Int32");
+        write_source_file(project.library_source_path, source);
+
+        // An error is reported every time until it is fixed.
+        Rebuild_result const first = rebuild(project);
+        CHECK_FALSE(first.is_success);
+        CHECK(first.output.find("my_app.iris") != std::string::npos);
+
+        Rebuild_result const second = rebuild(project);
+        CHECK_FALSE(second.is_success);
+        CHECK(second.output.find("my_app.iris") != std::string::npos);
+
+        wait_for_next_file_time();
+        write_source_file(project.library_source_path, g_rebuild_library_source);
+        CHECK(rebuild(project).is_success);
+    }
+
+    // The memory safety level is in the artifact file, so the source files do not show the change.
+    TEST_CASE("Changing the memory safety level of an artifact validates its modules again", "[Builder]")
+    {
+        Rebuild_project const project = create_rebuild_project("builder_validation_memory_safety");
+        std::filesystem::path const artifact_file_path = project.source_directory_path / "my_app" / "iris_artifact.json";
+
+        std::string source{g_rebuild_app_source};
+        std::string_view const value = "    return data.value -";
+        source.replace(source.find(value), value.size(), "    var pointer: *Int32 = null;\n    return data.value -");
+        write_source_file(project.app_source_path, source);
+
+        nlohmann::json artifact = nlohmann::json::parse(read_whole_file(artifact_file_path));
+
+        auto const validate_with_level = [&](std::string_view const level) -> Rebuild_result
+        {
+            artifact["memory_safety"] = level;
+            write_source_file(artifact_file_path, artifact.dump(4));
+            return rebuild(project, { .validate_only = true });
+        };
+
+        Rebuild_result const unchecked = validate_with_level("unchecked");
+        CHECK(unchecked.is_success);
+        CHECK(unchecked.output.find("warning") == std::string::npos);
+
+        Rebuild_result const warn = validate_with_level("warn");
+        CHECK(warn.is_success);
+        CHECK(warn.output.find("warning") != std::string::npos);
+
+        CHECK_FALSE(validate_with_level("checked").is_success);
+        CHECK(validate_with_level("unchecked").is_success);
+    }
+
+    static void add_c_header(
+        std::filesystem::path const& artifact_directory_path,
+        std::string_view const module_name,
+        std::string_view const header_name,
+        std::string_view const content
+    )
+    {
+        std::filesystem::path const artifact_file_path = artifact_directory_path / "iris_artifact.json";
+        nlohmann::json artifact = nlohmann::json::parse(read_whole_file(artifact_file_path));
+
+        nlohmann::json header;
+        header["name"] = module_name;
+        header["header"] = header_name;
+        nlohmann::json source;
+        source["type"] = "import_c_header";
+        source["headers"] = nlohmann::json::array({ header });
+        artifact["sources"].push_back(source);
+
+        write_source_file(artifact_file_path, artifact.dump(4));
+        write_source_file(artifact_directory_path / header_name, content);
+    }
+
+    // A pointer to a C type that no module defines is a handle, which the lifetime checks ignore. So a
+    // module that 'my_app' does not import can make it invalid.
+    TEST_CASE("Defining a forward declared C type validates the modules that use it again", "[Builder]")
+    {
+        Rebuild_project const project = create_rebuild_project("builder_validation_handles");
+
+        add_c_header(project.source_directory_path / "my_app", "handle", "handle.h", "typedef struct Buffer_T* Buffer;\n");
+
+        std::string source{g_rebuild_app_source};
+        source.replace(source.find("import my_library"), 0, "import handle as handle;\n");
+        source +=
+            "\n"
+            "struct Resources\n"
+            "{\n"
+            "    buffer: handle.Buffer = null;\n"
+            "}\n"
+            "\n"
+            "export function pick(first: Resources, second: Resources, use_first: Bool) -> (resources: Resources)\n"
+            "{\n"
+            "    return use_first ? first : second;\n"
+            "}\n";
+        write_source_file(project.app_source_path, source);
+
+        Rebuild_result const handle_result = rebuild(project, { .validate_only = true });
+        REQUIRE(handle_result.is_success);
+        REQUIRE(rebuild(project, { .validate_only = true }).is_success);
+
+        add_c_header(project.source_directory_path / "my_library", "definition", "definition.h", "struct Buffer_T { int value; };\n");
+        write_source_file(
+            project.source_directory_path / "my_library" / "extra.iris",
+            "module my_library.extra;\n\nimport definition as definition;\n\nexport struct Holder\n{\n    buffer: definition.Buffer_T = {};\n}\n"
+        );
+
+        Rebuild_result const defined_result = rebuild(project, { .validate_only = true });
+        CHECK_FALSE(defined_result.is_success);
+        CHECK(defined_result.output.find("my_app.iris:") != std::string::npos);
+    }
+
+    TEST_CASE("Changing only the exports of a dynamic library links it again", "[Builder]")
+    {
+        iris::compiler::Target const target = iris::compiler::get_default_target();
+        if (target.operating_system != "windows")
+            SKIP("Exports are only passed to the Windows linker");
+
+        Rebuild_project const project = create_rebuild_project("builder_link_exports");
+        std::filesystem::path const artifact_file_path = project.source_directory_path / "my_app" / "iris_artifact.json";
+        std::filesystem::path const library_path = project.build_directory_path / "bin" / "my_app.dll";
+        std::filesystem::path const import_library_path = project.build_directory_path / "bin" / "my_app.lib";
+
+        write_source_file(
+            project.app_source_path,
+            "module my_app;\n"
+            "\n"
+            "@unique_name(\"first_export\")\n"
+            "export function first() -> (value: Int32)\n"
+            "{\n"
+            "    return 1;\n"
+            "}\n"
+            "\n"
+            "@unique_name(\"second_export\")\n"
+            "export function second() -> (value: Int32)\n"
+            "{\n"
+            "    return 2;\n"
+            "}\n"
+        );
+
+        nlohmann::json artifact = nlohmann::json::parse(read_whole_file(artifact_file_path));
+        artifact["type"] = "dynamic_library";
+        artifact.erase("executable");
+        artifact["dynamic_library"]["exports"] = nlohmann::json::array({ "first_export" });
+        write_source_file(artifact_file_path, artifact.dump(4));
+
+        REQUIRE(rebuild(project).is_success);
+        CHECK(read_whole_file(import_library_path).find("second_export") == std::string::npos);
+        std::filesystem::file_time_type const library_time = std::filesystem::last_write_time(library_path);
+
+        wait_for_next_file_time();
+        artifact["dynamic_library"]["exports"].push_back("second_export");
+        write_source_file(artifact_file_path, artifact.dump(4));
+        REQUIRE(rebuild(project).is_success);
+        CHECK(std::filesystem::last_write_time(library_path) > library_time);
+        CHECK(read_whole_file(import_library_path).find("second_export") != std::string::npos);
+
+        REQUIRE(std::filesystem::remove(import_library_path));
+        REQUIRE(rebuild(project).is_success);
+        CHECK(std::filesystem::exists(import_library_path));
+    }
+
+    TEST_CASE("The number of jobs does not change the diagnostics", "[Builder]")
+    {
+        Rebuild_project const project = create_rebuild_project("builder_validation_jobs");
+
+        for (int index = 0; index < 12; ++index)
+        {
+            write_source_file(
+                project.source_directory_path / "my_library" / std::format("part_{}.iris", index),
+                std::format(
+                    "module my_library.part_{};\n\nexport function get_value(value: Int32) -> (result: Int32)\n{{\n    var first: Int32 = value as Int32;\n    return first{};\n}}\n",
+                    index,
+                    index % 3 == 0 ? " + missing_value" : ""
+                )
+            );
+        }
+
+        auto const validate = [&](std::uint32_t const job_count) -> std::string
+        {
+            std::filesystem::remove_all(project.build_directory_path);
+            Rebuild_result const result = rebuild(project, { .validate_only = true, .job_count = job_count });
+            CHECK_FALSE(result.is_success);
+
+            // Leave out progress and timings.
+            std::string diagnostics;
+            std::istringstream stream{result.output};
+            for (std::string line; std::getline(stream, line);)
+            {
+                if (line.find(": warning") != std::string::npos || line.find(": error") != std::string::npos)
+                    diagnostics += line + "\n";
+            }
+            return diagnostics;
+        };
+
+        std::string const serial = validate(1);
+        CHECK(count_occurrences(serial, g_warning_message) == 12);
+        CHECK(count_occurrences(serial, "missing_value") >= 4);
+        CHECK(validate(8) == serial);
     }
 
     TEST_CASE("Locate artifacts in a directory", "[Builder]")

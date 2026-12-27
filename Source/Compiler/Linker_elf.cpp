@@ -47,6 +47,31 @@ namespace iris::compiler
         }
     }
 
+    std::filesystem::path get_link_output_file_path(
+        std::filesystem::path const& output,
+        Link_type const link_type
+    )
+    {
+        std::filesystem::path output_file_path = output;
+        if (link_type == Link_type::Shared_library)
+            output_file_path += ".so";
+        else if (link_type == Link_type::Static_library)
+            output_file_path += ".a";
+
+        return output_file_path;
+    }
+
+    std::pmr::vector<std::filesystem::path> get_additional_link_input_files(
+        std::span<std::pmr::string const> const libraries,
+        Linker_options const& options
+    )
+    {
+        if (options.link_type == Link_type::Static_library)
+            return {};
+
+        return std::pmr::vector<std::filesystem::path>{ libraries.begin(), libraries.end() };
+    }
+
     bool link(
         std::span<std::filesystem::path const> const object_file_paths,
         std::span<std::pmr::string const> const libraries,

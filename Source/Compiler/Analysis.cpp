@@ -165,26 +165,11 @@ namespace iris::compiler
 
         if (options.validate)
         {
-            std::pmr::vector<iris::compiler::Diagnostic> diagnostics = validate_module(
+            std::pmr::vector<iris::compiler::Diagnostic> const diagnostics = validate_module_and_instances(
                 core_module,
                 declaration_database,
                 temporaries_allocator
             );
-
-            bool const contains_errors = std::any_of(
-                diagnostics.begin(),
-                diagnostics.end(),
-                [](iris::compiler::Diagnostic const& diagnostic) -> bool { return diagnostic.severity == iris::compiler::Diagnostic_severity::Error; }
-            );
-            if (!contains_errors)
-            {
-                std::pmr::vector<iris::compiler::Diagnostic> const instance_diagnostics = validate_instantiated_functions(
-                    core_module,
-                    declaration_database,
-                    temporaries_allocator
-                );
-                diagnostics.insert(diagnostics.end(), instance_diagnostics.begin(), instance_diagnostics.end());
-            }
 
             if (!diagnostics.empty())
             {

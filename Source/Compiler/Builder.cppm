@@ -139,9 +139,12 @@ namespace iris::compiler
         std::pmr::polymorphic_allocator<> const& temporaries_allocator
     );
 
+    // Skips the modules that passed in an earlier build and whose inputs did not change since, but
+    // prints their warnings again.
     export void validate_modules_and_exit_if_needed(
-        std::span<iris::Module> const core_modules,
-        Declaration_database& declaration_database,
+        Builder& builder,
+        std::span<iris::Module const> const core_modules,
+        Declaration_database const& declaration_database,
         std::pmr::polymorphic_allocator<> const& temporaries_allocator
     );
 
@@ -185,7 +188,21 @@ namespace iris::compiler
         bool const is_test_mode
     );
 
-    std::pmr::vector<iris::Module> create_test_artifact_modules(
+    struct Test_artifact_modules
+    {
+        // The generated modules that need to be compiled.
+        std::pmr::vector<iris::Module> modules;
+        // Includes the artifacts whose generated module is up to date.
+        std::pmr::vector<Artifact const*> artifacts_with_tests;
+        // Written after the modules are compiled.
+        std::pmr::vector<std::pair<std::filesystem::path, std::uint64_t>> records_to_write;
+    };
+
+    void write_test_information_records(
+        Test_artifact_modules const& test_artifacts
+    );
+
+    Test_artifact_modules create_test_artifact_modules(
         Builder& builder,
         std::span<std::filesystem::path const> const artifact_file_paths,
         std::span<Artifact const> const artifacts,
@@ -232,11 +249,14 @@ namespace iris::compiler
         std::pmr::polymorphic_allocator<> const& output_allocator
     );
 
-    std::pmr::vector<iris::compiler::Artifact const*> filter_test_artifacts(
-        std::span<std::filesystem::path const> const artifact_file_paths,
-        std::span<iris::compiler::Artifact const> const artifacts,
+    void preprocess_and_compile_modules(
+        Builder& builder,
+        LLVM_data& llvm_data,
+        std::span<iris::Module const* const> const header_modules,
         std::span<iris::Module const> const core_modules,
-        std::pmr::polymorphic_allocator<> const& output_allocator
+        Compilation_options const& compilation_options,
+        bool const is_test_mode,
+        std::pmr::polymorphic_allocator<> const& temporaries_allocator
     );
 
     export std::pmr::vector<std::filesystem::path> find_artifact_file_paths(

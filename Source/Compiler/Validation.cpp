@@ -1238,6 +1238,36 @@ namespace iris::compiler
         return diagnostics;
     }
 
+    std::pmr::vector<iris::compiler::Diagnostic> validate_module_and_instances(
+        iris::Module const& core_module,
+        Declaration_database const& declaration_database,
+        std::pmr::polymorphic_allocator<> const& temporaries_allocator
+    )
+    {
+        std::pmr::vector<iris::compiler::Diagnostic> diagnostics = validate_module(
+            core_module,
+            declaration_database,
+            temporaries_allocator
+        );
+
+        bool const contains_errors = std::any_of(
+            diagnostics.begin(),
+            diagnostics.end(),
+            [](iris::compiler::Diagnostic const& diagnostic) -> bool { return diagnostic.severity == iris::compiler::Diagnostic_severity::Error; }
+        );
+        if (contains_errors)
+            return diagnostics;
+
+        std::pmr::vector<iris::compiler::Diagnostic> const instance_diagnostics = validate_instantiated_functions(
+            core_module,
+            declaration_database,
+            temporaries_allocator
+        );
+        diagnostics.insert(diagnostics.end(), instance_diagnostics.begin(), instance_diagnostics.end());
+
+        return diagnostics;
+    }
+
     static bool is_builtin_import(
         std::string_view const module_name
     )
