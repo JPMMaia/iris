@@ -6808,7 +6808,8 @@ namespace iris::compiler
             };
         }
 
-        if (source_type_optional.value() == expression.destination_type)
+        // In an instance of a function constructor, other type arguments may need the cast.
+        if (source_type_optional.value() == expression.destination_type && !parameters.scope.is_function_constructor_instance)
         {
             return
             {

@@ -8,7 +8,8 @@ import iris.core.declarations;
 namespace iris
 {
     // Answers whether a value of a type can point at memory that may be destroyed. Function pointers do
-    // not count, since code is never destroyed. Remembers the answer for each declared type.
+    // not count, since code is never destroyed. Neither do handles: pointers to a C type that is only
+    // forward declared, since no variable can have that type. Remembers the answer for each declared type.
     export class Pointer_type_cache
     {
     public:
@@ -22,11 +23,14 @@ namespace iris
         template <typename Function_t>
         bool find_or_compute(std::string key, Function_t const& compute);
 
+        bool is_opaque_handle(Type_reference const& pointer_type);
         bool declaration_holds_pointer(Custom_type_reference const& custom_type);
         bool instance_holds_pointer(Type_instance const& type_instance);
 
         Declaration_database const& m_declaration_database;
         std::unordered_map<std::string, bool> m_results;
+        // For each forward declared type, whether no module defines it.
+        std::unordered_map<std::string, bool> m_opaque_types;
     };
 
     // Whether the clause lists the parameter. With is_indirection, 'input' also covers '*input': what a
@@ -37,14 +41,33 @@ namespace iris
         bool is_indirection
     );
 
-    // Returns the 'where' clause of an output parameter, or null.
+    // Returns the 'where' clause of an output parameter, or null. With is_output_indirection, returns the
+    // clause of what an input parameter points to: 'where *out depends_on a'.
     export Function_dependency const* find_dependency(
         Function_declaration const& declaration,
-        std::string_view output_parameter_name
+        std::string_view output_parameter_name,
+        bool is_output_indirection = false
     );
 
     // Returns the 'where' clause of the value that the function returns, or null.
     export Function_dependency const* find_result_dependency(Function_declaration const& declaration);
+
+    // Says that the result of a C function points into some of its parameters. The names of the parameters
+    // of a C function vary with the platform, so they are given by index.
+    export struct C_function_lifetime
+    {
+        std::pmr::string function_name;
+        std::pmr::vector<std::size_t> parameter_indices;
+
+        friend bool operator==(C_function_lifetime const&, C_function_lifetime const&) = default;
+    };
+
+    // Adds a parameter to the clause of the value that the function returns.
+    export void add_result_dependency(Function_declaration& declaration, std::size_t parameter_index);
+
+    // Applies the lifetimes to the functions of a module that was imported from a C header. The functions
+    // are found by their name in C. Returns a message for the first one that is wrong.
+    export std::optional<std::string> apply_c_function_lifetimes(Module& core_module, std::span<C_function_lifetime const> lifetimes);
 
     // Returns the indices of the input parameters that the value the function returns points into: those
     // in its clause or, without one, the only input that holds a pointer. Returns none when the clause

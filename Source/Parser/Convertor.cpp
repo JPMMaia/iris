@@ -1380,7 +1380,12 @@ namespace iris::parser
 
         std::optional<Parse_node> const output_node = get_child_node(tree, node, "Function_dependency_output");
         if (output_node.has_value())
-            output.output_parameter_name = create_string(get_node_value(tree, output_node.value()), output_allocator);
+        {
+            std::optional<Parse_node> const name_node = get_child_node(tree, output_node.value(), "Identifier");
+            if (name_node.has_value())
+                output.output_parameter_name = create_string(get_node_value(tree, name_node.value()), output_allocator);
+            output.is_output_indirection = get_node_value(tree, output_node.value()).starts_with('*');
+        }
 
         std::pmr::vector<Parse_node> const input_nodes = get_child_nodes(tree, node, "Function_dependency_input", temporaries_allocator);
         output.inputs.reserve(input_nodes.size());

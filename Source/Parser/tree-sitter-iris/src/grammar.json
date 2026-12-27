@@ -1619,8 +1619,25 @@
       ]
     },
     "Function_dependency_output": {
-      "type": "SYMBOL",
-      "name": "Identifier"
+      "type": "SEQ",
+      "members": [
+        {
+          "type": "CHOICE",
+          "members": [
+            {
+              "type": "STRING",
+              "value": "*"
+            },
+            {
+              "type": "BLANK"
+            }
+          ]
+        },
+        {
+          "type": "SYMBOL",
+          "name": "Identifier"
+        }
+      ]
     },
     "Function_dependency_input": {
       "type": "SEQ",

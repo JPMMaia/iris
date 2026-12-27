@@ -158,6 +158,7 @@ function find(values: Array_slice::<Int32>, name: String_view) -> (result: *Int3
 | `where result depends_on a, b` | the result points into `a` or `b`, so it cannot outlive either |
 | `where result depends_on *a` | the result points where the pointers stored in `*a` point, so it can outlive `*a` itself |
 | `where result is_independent` | the result points into no input, for example into a global table |
+| `where *out depends_on a` | the function may store a pointer that leads to `a` where the input `out` points |
 
 `result` is the name of the output parameter. The clause is required when the result holds a pointer and more than one input does. Function pointers do not count. With a single such input the result is assumed to depend on it, and a clause is only needed to say `is_independent`.
 
@@ -169,5 +170,16 @@ function read_bytes(path: C_string, allocator: *Allocator) -> (bytes: Array_slic
 ```
 
 The caller can then return `bytes` even if its `Allocator` is a local variable, but not if the arena that the allocator points to is one. `depends_on allocator` would reject both.
+
+A function that stores one input where another one points says so with `*` before the output. The clause is required, and the caller then keeps the input alive for as long as the memory it was stored in:
+
+```iris
+function add_job(jobs: *mutable Jobs, graph: *Graph) -> ()
+    where *jobs depends_on graph
+{
+    jobs->items[jobs->count] = graph;
+    jobs->count += 1u64;
+}
+```
 
 `where`, `depends_on` and `is_independent` are only keywords in a clause, so they can still be used as names. See [Memory Safety](../memory/memory-safety.md#lifetimes) for what is checked.

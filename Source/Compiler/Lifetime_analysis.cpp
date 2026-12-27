@@ -42,6 +42,9 @@ namespace iris::compiler
             Parameter,
             // What the pointers stored there point into: '*p' in a clause. May outlive Parameter.
             Parameter_contents,
+            // Memory that a call returned, whose variable keeps track of what is stored in it. The memory
+            // itself is never reported.
+            Memory,
             // Globals, string literals and the results of C functions: never reported.
             Other
         };
@@ -51,6 +54,9 @@ namespace iris::compiler
             Origin_kind kind = Origin_kind::Other;
             // Index in Lifetime_checker::m_variables.
             std::uint32_t variable = 0;
+            // Set on a Parameter or Parameter_contents when a call returned memory that belongs to it, as an
+            // allocator does. Storing in that memory changes nothing that the parameter's owner can see.
+            bool is_allocated = false;
 
             friend auto operator<=>(Origin const&, Origin const&) = default;
         };
@@ -76,6 +82,8 @@ namespace iris::compiler
             Copy,
             // destination contains what is stored where source points.
             Load,
+            // Like Load, for memory that a call returned and that belongs to what is stored there.
+            Load_allocated,
             // What is stored where destination points contains source.
             Store
         };
@@ -260,14 +268,21 @@ namespace iris::compiler
                     m_constraints.push_back({ Constraint_kind::Copy, destination, source });
             }
 
-            Node load(Node const pointer)
+            Node load(Node const pointer, Constraint_kind const kind = Constraint_kind::Load)
             {
                 if (pointer == g_empty_node || pointer == g_other_node)
                     return pointer;
 
                 Node const node = create_node();
-                m_constraints.push_back({ Constraint_kind::Load, node, pointer });
+                m_constraints.push_back({ kind, node, pointer });
                 return node;
+            }
+
+            // Memory that a call returned. What the body stores in it is found again when it is returned.
+            Node add_returned_memory(Node const value)
+            {
+                std::uint32_t const memory = add_temporary("the result of a call");
+                return combine(value, create_node(Origin{ Origin_kind::Memory, memory }));
             }
 
             Node combine(Node const first, Node const second)
@@ -301,15 +316,19 @@ namespace iris::compiler
                 return true;
             }
 
-            bool insert_all(Node const destination, Node const source)
+            bool insert_all(Node const destination, Node const source, bool const is_allocated = false)
             {
                 // A variable whose type holds no pointer has the empty set as its contents.
                 if (destination == source || destination == g_empty_node || destination == g_other_node)
                     return false;
 
                 bool changed = false;
-                for (Origin const origin : m_nodes[source])
+                for (Origin origin : m_nodes[source])
+                {
+                    if (is_allocated && (origin.kind == Origin_kind::Parameter || origin.kind == Origin_kind::Parameter_contents))
+                        origin.is_allocated = true;
                     changed |= insert(m_nodes[destination], origin);
+                }
                 return changed;
             }
 
@@ -329,24 +348,29 @@ namespace iris::compiler
                         }
 
                         // The contents of a variable may be the very set that is read here, so read it by index.
-                        Node const pointer = constraint.kind == Constraint_kind::Load ? constraint.source : constraint.destination;
+                        Node const pointer = constraint.kind == Constraint_kind::Store ? constraint.destination : constraint.source;
+                        bool const is_allocated = constraint.kind == Constraint_kind::Load_allocated;
                         for (std::size_t index = 0; index < m_nodes[pointer].size(); ++index)
                         {
                             Origin const origin = m_nodes[pointer][index];
-                            bool const is_local = origin.kind == Origin_kind::Local;
+                            bool const has_contents = origin.kind == Origin_kind::Local || origin.kind == Origin_kind::Memory;
 
                             if (constraint.kind == Constraint_kind::Store)
                             {
-                                if (is_local)
+                                if (has_contents)
                                     changed |= insert_all(m_variables[origin.variable].contents, constraint.source);
                             }
-                            else if (is_local)
+                            else if (has_contents)
                             {
-                                changed |= insert_all(constraint.destination, m_variables[origin.variable].contents);
+                                changed |= insert_all(constraint.destination, m_variables[origin.variable].contents, is_allocated);
                             }
                             else
                             {
-                                Origin const contents = origin.kind == Origin_kind::Parameter ? Origin{ Origin_kind::Parameter_contents, origin.variable } : origin;
+                                Origin contents = origin;
+                                if (origin.kind == Origin_kind::Parameter)
+                                    contents.kind = Origin_kind::Parameter_contents;
+                                if (contents.kind == Origin_kind::Parameter_contents)
+                                    contents.is_allocated = origin.is_allocated || is_allocated;
                                 changed |= insert(m_nodes[constraint.destination], contents);
                             }
                         }
@@ -1027,13 +1051,15 @@ namespace iris::compiler
                 if (declaration == nullptr)
                     return get_indirect_call_value(context, scope, callee_index, arguments);
 
-                if (declaration->lifetime_checking == iris::Lifetime_checking::Trusted)
-                    return g_other_node;
-
                 // Without a clause the result depends on the only pointer input. When there are more, the
                 // clause is missing, and the result may point into any of them.
                 iris::Function_dependency const* const dependency = find_result_dependency(*declaration);
 
+                // A C function without a dependency is trusted.
+                if (dependency == nullptr && declaration->lifetime_checking == iris::Lifetime_checking::Trusted)
+                    return add_returned_memory(g_other_node);
+
+                bool returns_new_memory = false;
                 Node value = g_empty_node;
                 for (std::size_t argument_index = 0; argument_index < arguments.size() && argument_index < declaration->input_parameter_names.size(); ++argument_index)
                 {
@@ -1048,10 +1074,63 @@ namespace iris::compiler
                     {
                         Node const argument_value = get_argument_value(context, scope, argument, parameter_type);
                         bool const is_indirection = dependency != nullptr && !is_dependency_input(*dependency, parameter_name, false);
-                        value = combine(value, is_indirection ? load(argument_value) : argument_value);
+                        value = combine(value, is_indirection ? load(argument_value, Constraint_kind::Load_allocated) : argument_value);
+                        returns_new_memory |= is_indirection;
                     }
                 }
-                return value_or_other(value);
+
+                // A result that points into an argument is not new: what is stored there is stored in the argument.
+                return returns_new_memory || value == g_empty_node ? add_returned_memory(value_or_other(value)) : value;
+            }
+
+            // Stores the arguments that a function may store where another argument points, as its
+            // 'where *out depends_on a' clauses say.
+            void process_call_stores(Statement_context& context, Scope& scope, std::size_t const index)
+            {
+                iris::Expression const& expression = context.get_expression(index);
+                iris::Call_expression const& call_expression = std::get<iris::Call_expression>(expression.data);
+
+                std::vector<Argument> const arguments = get_arguments(context, scope, call_expression);
+                iris::Function_declaration const* const declaration = find_callee_declaration(context, scope, call_expression, arguments.size());
+                if (declaration == nullptr)
+                    return;
+
+                // Nothing can be stored where `null` points.
+                auto const is_null = [&](Argument const& argument) -> bool
+                {
+                    if (argument.index >= context.statement.expressions.size() || !std::holds_alternative<iris::Constant_expression>(context.get_expression(argument.index).data))
+                        return false;
+
+                    std::optional<iris::Type_reference> const& type = get_type(context, scope, argument.index);
+                    return type.has_value() && is_null_pointer_type(type.value());
+                };
+
+                auto const get_parameter_value = [&](std::string_view const parameter_name) -> Node
+                {
+                    auto const location = std::find(declaration->input_parameter_names.begin(), declaration->input_parameter_names.end(), parameter_name);
+                    std::size_t const argument_index = static_cast<std::size_t>(std::distance(declaration->input_parameter_names.begin(), location));
+                    if (location == declaration->input_parameter_names.end() || argument_index >= arguments.size() || is_null(arguments[argument_index]))
+                        return g_empty_node;
+
+                    return get_argument_value(context, scope, arguments[argument_index], declaration->type.input_parameter_types[argument_index]);
+                };
+
+                for (iris::Function_dependency const& dependency : declaration->dependencies)
+                {
+                    if (!dependency.is_output_indirection)
+                        continue;
+
+                    Node value = g_empty_node;
+                    for (iris::Function_dependency_input const& input : dependency.inputs)
+                    {
+                        Node const input_value = get_parameter_value(input.parameter_name);
+                        value = combine(value, input.is_indirection ? load(input_value) : input_value);
+                    }
+
+                    Node const pointer = get_parameter_value(dependency.output_parameter_name);
+                    if (pointer != g_empty_node)
+                        store_through_pointer(pointer, value, scope, expression.source_range);
+                }
             }
 
             // The result of a function pointer or a lambda may point into any argument, and into what the
@@ -1074,7 +1153,7 @@ namespace iris::compiler
                     if (!parameter_type.has_value() || m_pointer_types.holds_pointer(parameter_type.value()))
                         value = combine(value, get_argument_value(context, scope, arguments[argument_index], parameter_type));
                 }
-                return value_or_other(value);
+                return value == g_empty_node ? add_returned_memory(g_other_node) : value;
             }
 
             Node get_builtin_call_value(Statement_context& context, Scope& scope, std::size_t const index, std::string_view const name)
@@ -1374,6 +1453,7 @@ namespace iris::compiler
                     {
                         if (may_store_argument(context, scope, expression))
                             get_value(context, scope, index);
+                        process_call_stores(context, scope, index);
                     }
                 }
             }
@@ -1627,6 +1707,92 @@ namespace iris::compiler
                         break;
                     }
                 }
+
+                report_stores_in_parameters();
+            }
+
+            // Adds what is stored in the memory that calls returned, however deep.
+            std::vector<Origin> get_reachable_origins(Node const node) const
+            {
+                std::vector<Origin> origins = m_nodes[node];
+                for (std::size_t index = 0; index < origins.size(); ++index)
+                {
+                    if (origins[index].kind != Origin_kind::Memory)
+                        continue;
+
+                    for (Origin const& origin : m_nodes[m_variables[origins[index].variable].contents])
+                    {
+                        if (std::find(origins.begin(), origins.end(), origin) == origins.end())
+                            origins.push_back(origin);
+                    }
+                }
+                return origins;
+            }
+
+            // The inputs that the origins lead to and that the clause does not list, in the order of the
+            // parameters. `a` covers `*a`, so only one of them is returned.
+            std::map<std::uint32_t, bool> find_missing_inputs(std::span<Origin const> const origins, iris::Function_dependency const* const dependency) const
+            {
+                std::map<std::uint32_t, bool> missing;
+                for (Origin const& origin : origins)
+                {
+                    if (origin.kind != Origin_kind::Parameter && origin.kind != Origin_kind::Parameter_contents)
+                        continue;
+
+                    bool const is_indirection = origin.kind == Origin_kind::Parameter_contents;
+                    if (dependency != nullptr && is_dependency_input(*dependency, m_variables[origin.variable].name, is_indirection))
+                        continue;
+
+                    auto const [location, inserted] = missing.try_emplace(origin.variable, is_indirection);
+                    if (!inserted)
+                        location->second = location->second && is_indirection;
+                }
+                return missing;
+            }
+
+            static std::string format_input(std::string_view const name, bool const is_indirection)
+            {
+                return is_indirection ? std::format("*{}", name) : std::string{name};
+            }
+
+            // The inputs of the clause together with the missing ones: "a, *b".
+            std::string format_complete_inputs(iris::Function_dependency const* const dependency, std::map<std::uint32_t, bool> const& missing) const
+            {
+                std::vector<std::string> inputs;
+                if (dependency != nullptr)
+                {
+                    for (iris::Function_dependency_input const& input : dependency->inputs)
+                    {
+                        // A listed `*a` is replaced by the missing `a`.
+                        bool const is_replaced = std::any_of(missing.begin(), missing.end(), [&](auto const& pair) -> bool { return m_variables[pair.first].name == std::string_view{input.parameter_name}; });
+                        if (!is_replaced)
+                            inputs.push_back(format_input(input.parameter_name, input.is_indirection));
+                    }
+                }
+                for (auto const& [variable, is_indirection] : missing)
+                    inputs.push_back(format_input(m_variables[variable].name, is_indirection));
+
+                return join(inputs);
+            }
+
+            std::string format_missing_inputs(std::map<std::uint32_t, bool> const& missing) const
+            {
+                std::vector<std::string> inputs;
+                for (auto const& [variable, is_indirection] : missing)
+                    inputs.push_back(std::format("'{}'", format_input(m_variables[variable].name, is_indirection)));
+                return join(inputs);
+            }
+
+            static std::string join(std::span<std::string const> const values)
+            {
+                std::string output;
+                for (std::string const& value : values)
+                {
+                    if (!output.empty())
+                        output += ", ";
+                    output += value;
+                }
+                return output;
             }
 
             void report_return(Sink const& sink)
@@ -1640,25 +1806,20 @@ namespace iris::compiler
                 if (m_return_dependency == nullptr)
                     return;
 
-                std::string_view const output_name = m_return_dependency->output_parameter_name;
-
-                for (Origin const& origin : m_nodes[sink.value])
-                {
-                    if (origin.kind != Origin_kind::Parameter && origin.kind != Origin_kind::Parameter_contents)
-                        continue;
-
-                    bool const is_indirection = origin.kind == Origin_kind::Parameter_contents;
-                    std::string const& name = m_variables[origin.variable].name;
-                    if (is_dependency_input(*m_return_dependency, name, is_indirection))
-                        continue;
-
-                    std::string const input = is_indirection ? "*" + name : name;
-                    if (m_return_dependency->is_independent)
-                        add_diagnostic(sink, std::format("'{}' may point into '{}', but it is declared as 'is_independent'.", output_name, input));
-                    else
-                        add_diagnostic(sink, std::format("'{0}' may point into '{1}', but '{1}' is not in its 'depends_on' list.", output_name, input));
+                // A local variable that is stored in the memory was reported where it was stored.
+                std::map<std::uint32_t, bool> const missing = find_missing_inputs(get_reachable_origins(sink.value), m_return_dependency);
+                if (missing.empty())
                     return;
-                }
+
+                add_diagnostic(
+                    sink,
+                    std::format(
+                        "'{0}' may also point into {1}. Use 'where {0} depends_on {2}'.",
+                        std::string_view{m_return_dependency->output_parameter_name},
+                        format_missing_inputs(missing),
+                        format_complete_inputs(m_return_dependency, missing)
+                    )
+                );
             }
 
             // Returns whether there was something to report.
@@ -1682,9 +1843,13 @@ namespace iris::compiler
 
             void report_store_through_pointer(Sink const& sink)
             {
-                bool may_point_outside = m_nodes[sink.pointer].empty();
+                // Memory that a call returned comes with the origins that say how long it lives.
+                bool may_point_outside = std::all_of(m_nodes[sink.pointer].begin(), m_nodes[sink.pointer].end(), [](Origin const& pointer) -> bool { return pointer.kind == Origin_kind::Memory; });
                 for (Origin const& pointer : m_nodes[sink.pointer])
                 {
+                    if (pointer.kind == Origin_kind::Memory)
+                        continue;
+
                     if (pointer.kind != Origin_kind::Local)
                         may_point_outside = true;
                     else if (report_store_in_variable(sink, m_variables[pointer.variable]))
@@ -1696,6 +1861,59 @@ namespace iris::compiler
 
                 if (Variable_information const* const local = find_local(sink.value); local != nullptr)
                     add_diagnostic(sink, std::format("Storing a pointer to {} through a pointer to memory that may outlive it.", local->description));
+            }
+
+            // An input that is stored where another input points needs a 'where *out depends_on a' clause, so
+            // that callers know about it. Every input that is missing from a clause is reported at once.
+            void report_stores_in_parameters()
+            {
+                // The type of a lambda has no clauses.
+                if (m_function_declaration == nullptr)
+                    return;
+
+                struct Missing_clause
+                {
+                    Sink const* first_sink = nullptr;
+                    std::vector<Origin> origins;
+                };
+                std::map<std::uint32_t, Missing_clause> missing_clauses;
+
+                for (Sink const& sink : m_sinks)
+                {
+                    if (sink.kind != Sink_kind::Store_through_pointer)
+                        continue;
+
+                    std::vector<Origin> const values = get_reachable_origins(sink.value);
+                    for (Origin const& pointer : m_nodes[sink.pointer])
+                    {
+                        if ((pointer.kind != Origin_kind::Parameter && pointer.kind != Origin_kind::Parameter_contents) || pointer.is_allocated)
+                            continue;
+
+                        iris::Function_dependency const* const dependency = find_dependency(*m_function_declaration, m_variables[pointer.variable].name, true);
+                        for (Origin const& value : values)
+                        {
+                            // Moving what the output already leads to adds nothing.
+                            if (value.variable == pointer.variable || find_missing_inputs({ &value, 1 }, dependency).empty())
+                                continue;
+
+                            Missing_clause& missing_clause = missing_clauses[pointer.variable];
+                            if (missing_clause.first_sink == nullptr)
+                                missing_clause.first_sink = &sink;
+                            missing_clause.origins.push_back(value);
+                        }
+                    }
+                }
+
+                for (auto const& [output, missing_clause] : missing_clauses)
+                {
+                    std::string const& output_name = m_variables[output].name;
+                    iris::Function_dependency const* const dependency = find_dependency(*m_function_declaration, output_name, true);
+                    std::map<std::uint32_t, bool> const missing = find_missing_inputs(missing_clause.origins, dependency);
+                    add_diagnostic(
+                        *missing_clause.first_sink,
+                        std::format("'*{0}' may also point into {1}. Use 'where *{0} depends_on {2}'.", output_name, format_missing_inputs(missing), format_complete_inputs(dependency, missing))
+                    );
+                }
             }
 
             iris::Module const& m_core_module;
@@ -1748,23 +1966,34 @@ namespace iris::compiler
                 diagnostics.push_back(create_error_diagnostic(core_module.source_file_path, dependency.source_range, message));
             };
 
-            std::string_view const output_name = dependency.output_parameter_name;
+            // '*out' is what an input parameter points to.
+            bool const is_indirection = dependency.is_output_indirection;
+            std::string_view const parameter_name = dependency.output_parameter_name;
+            std::string const output_name = std::format("{}{}", is_indirection ? "*" : "", parameter_name);
+            std::pmr::vector<std::pmr::string> const& output_names = is_indirection ? declaration.input_parameter_names : declaration.output_parameter_names;
+            std::pmr::vector<iris::Type_reference> const& output_types = is_indirection ? declaration.type.input_parameter_types : declaration.type.output_parameter_types;
 
-            auto const output_location = std::find(declaration.output_parameter_names.begin(), declaration.output_parameter_names.end(), output_name);
-            if (output_location == declaration.output_parameter_names.end())
+            auto const output_location = std::find(output_names.begin(), output_names.end(), parameter_name);
+            if (output_location == output_names.end())
             {
-                report(std::format("'{}' is not an output parameter of the function.", output_name));
+                report(std::format("'{}' is not an {} parameter of the function.", parameter_name, is_indirection ? "input" : "output"));
                 continue;
             }
 
-            std::size_t const output_index = static_cast<std::size_t>(std::distance(declaration.output_parameter_names.begin(), output_location));
-            if (!is_function_constructor_instance && !pointer_types.holds_pointer(declaration.type.output_parameter_types[output_index]))
+            std::size_t const output_index = static_cast<std::size_t>(std::distance(output_names.begin(), output_location));
+            if (!is_function_constructor_instance && !pointer_types.holds_pointer(output_types[output_index]))
             {
-                report(std::format("'{}' does not hold a pointer, so it cannot have a lifetime dependency.", output_name));
+                report(std::format("'{}' does not hold a pointer, so it cannot have a lifetime dependency.", parameter_name));
                 continue;
             }
 
-            if (find_dependency(declaration, output_name) != &dependency)
+            if (is_indirection && dependency.is_independent)
+            {
+                report(std::format("'{}' cannot be 'is_independent'. Without a clause, the function stores no other input there.", output_name));
+                continue;
+            }
+
+            if (find_dependency(declaration, parameter_name, is_indirection) != &dependency)
             {
                 report(std::format("'{}' already has a 'where' clause. An output has a single clause, which lists every input.", output_name));
                 continue;

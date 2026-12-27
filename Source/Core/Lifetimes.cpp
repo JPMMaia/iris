@@ -34,7 +34,10 @@ namespace iris
 
         Type_reference const& value = underlying_type.value();
 
-        if (is_pointer(value) || is_lambda_type(value) || is_string_view_type_reference(value) || is_c_string_type_reference(value))
+        if (is_pointer(value))
+            return !is_opaque_handle(value);
+
+        if (is_lambda_type(value) || is_string_view_type_reference(value) || is_c_string_type_reference(value))
             return true;
 
         if (std::holds_alternative<Array_slice_type>(value.data) || std::holds_alternative<Soa_array_view_type>(value.data))
@@ -78,6 +81,55 @@ namespace iris
     bool Pointer_type_cache::any_holds_pointer(std::span<Type_reference const> const types)
     {
         return std::any_of(types.begin(), types.end(), [&](Type_reference const& type) -> bool { return holds_pointer(type); });
+    }
+
+    // Another header may define a type that this one only declares. Then a variable can have that type, and
+    // a pointer to it may point to a local variable.
+    bool Pointer_type_cache::is_opaque_handle(Type_reference const& pointer_type)
+    {
+        if (!std::holds_alternative<Pointer_type>(pointer_type.data))
+            return false;
+
+        Pointer_type const& pointer = std::get<Pointer_type>(pointer_type.data);
+        if (pointer.element_type.empty() || !std::holds_alternative<Custom_type_reference>(pointer.element_type[0].data))
+            return false;
+
+        std::optional<Declaration> const declaration = find_underlying_declaration(m_declaration_database, pointer.element_type[0]);
+        if (!declaration.has_value() || !std::holds_alternative<Forward_declaration const*>(declaration->data))
+            return false;
+
+        Forward_declaration const& forward_declaration = *std::get<Forward_declaration const*>(declaration->data);
+        std::string const unique_name{forward_declaration.unique_name.has_value() ? *forward_declaration.unique_name : forward_declaration.name};
+
+        auto const [location, inserted] = m_opaque_types.try_emplace(unique_name, true);
+        if (!inserted)
+            return location->second;
+
+        auto const defines_type = [&](auto const& type_declaration) -> bool
+        {
+            return type_declaration.unique_name.has_value() && std::string_view{*type_declaration.unique_name} == unique_name;
+        };
+
+        // The name of a declaration differs from its unique name when the header's prefix was removed.
+        for (auto const& [module_name, declarations] : m_declaration_database.map)
+        {
+            for (std::string_view const name : { std::string_view{forward_declaration.name}, std::string_view{unique_name} })
+            {
+                auto const candidate = declarations.find(name);
+                if (candidate == declarations.end())
+                    continue;
+
+                Declaration const& definition = candidate->second;
+                if ((std::holds_alternative<Struct_declaration const*>(definition.data) && defines_type(*std::get<Struct_declaration const*>(definition.data))) ||
+                    (std::holds_alternative<Union_declaration const*>(definition.data) && defines_type(*std::get<Union_declaration const*>(definition.data))))
+                {
+                    location->second = false;
+                    return false;
+                }
+            }
+        }
+
+        return true;
     }
 
     bool Pointer_type_cache::declaration_holds_pointer(Custom_type_reference const& custom_type)
@@ -129,13 +181,14 @@ namespace iris
 
     Function_dependency const* find_dependency(
         Function_declaration const& declaration,
-        std::string_view const output_parameter_name
+        std::string_view const output_parameter_name,
+        bool const is_output_indirection
     )
     {
         auto const location = std::find_if(
             declaration.dependencies.begin(),
             declaration.dependencies.end(),
-            [&](Function_dependency const& dependency) -> bool { return dependency.output_parameter_name == output_parameter_name; }
+            [&](Function_dependency const& dependency) -> bool { return dependency.is_output_indirection == is_output_indirection && dependency.output_parameter_name == output_parameter_name; }
         );
         return location != declaration.dependencies.end() ? &*location : nullptr;
     }
@@ -143,6 +196,72 @@ namespace iris
     Function_dependency const* find_result_dependency(Function_declaration const& declaration)
     {
         return !declaration.output_parameter_names.empty() ? find_dependency(declaration, declaration.output_parameter_names[0]) : nullptr;
+    }
+
+    void add_result_dependency(Function_declaration& declaration, std::size_t const parameter_index)
+    {
+        if (declaration.output_parameter_names.empty() || parameter_index >= declaration.input_parameter_names.size())
+            return;
+
+        // C allows a parameter without a name, but a clause needs one.
+        std::pmr::string& parameter_name = declaration.input_parameter_names[parameter_index];
+        if (parameter_name.empty())
+            parameter_name = std::format("parameter_{}", parameter_index);
+
+        std::pmr::string const& output_name = declaration.output_parameter_names[0];
+        auto location = std::find_if(
+            declaration.dependencies.begin(),
+            declaration.dependencies.end(),
+            [&](Function_dependency const& dependency) -> bool { return !dependency.is_output_indirection && dependency.output_parameter_name == output_name; }
+        );
+        if (location == declaration.dependencies.end())
+            location = declaration.dependencies.insert(location, Function_dependency{ .output_parameter_name = output_name });
+
+        if (!is_dependency_input(*location, parameter_name, false))
+            location->inputs.push_back({ .parameter_name = parameter_name });
+    }
+
+    std::optional<std::string> apply_c_function_lifetimes(Module& core_module, std::span<C_function_lifetime const> const lifetimes)
+    {
+        for (C_function_lifetime const& lifetime : lifetimes)
+        {
+            bool is_found = false;
+
+            for (Module_declarations* const declarations : { &core_module.export_declarations, &core_module.internal_declarations })
+            {
+                for (Function_declaration& declaration : declarations->function_declarations)
+                {
+                    std::pmr::string const& c_name = declaration.unique_name.has_value() ? *declaration.unique_name : declaration.name;
+                    if (c_name != lifetime.function_name)
+                        continue;
+
+                    is_found = true;
+
+                    if (declaration.output_parameter_names.empty())
+                        return std::format("The function '{}' in 'lifetimes' does not return a value.", std::string_view{lifetime.function_name});
+
+                    for (std::size_t const parameter_index : lifetime.parameter_indices)
+                    {
+                        if (parameter_index >= declaration.input_parameter_names.size())
+                        {
+                            return std::format(
+                                "The function '{}' in 'lifetimes' has {} parameters, so {} is not the index of one.",
+                                std::string_view{lifetime.function_name},
+                                declaration.input_parameter_names.size(),
+                                parameter_index
+                            );
+                        }
+
+                        add_result_dependency(declaration, parameter_index);
+                    }
+                }
+            }
+
+            if (!is_found)
+                return std::format("The header does not declare the function '{}' in 'lifetimes'.", std::string_view{lifetime.function_name});
+        }
+
+        return std::nullopt;
     }
 
     std::pmr::vector<std::size_t> get_result_dependencies(

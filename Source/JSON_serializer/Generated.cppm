@@ -950,6 +950,7 @@ namespace iris::json
         data["inputs"] = to_json(value.inputs);
         data["is_independent"] = to_json(value.is_independent);
         if (value.source_range.has_value()) data["source_range"] = to_json(value.source_range);
+        data["is_output_indirection"] = to_json(value.is_output_indirection);
         return data;
     }
 
@@ -960,6 +961,7 @@ namespace iris::json
         if (data.contains("inputs")) from_json(data.at("inputs"), value.inputs);
         from_json(data.at("is_independent"), value.is_independent);
         if (data.contains("source_range")) from_json(data.at("source_range"), value.source_range);
+        from_json(data.at("is_output_indirection"), value.is_output_indirection);
     }
 
     EXPORT template <>

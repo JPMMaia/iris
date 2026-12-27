@@ -70,6 +70,23 @@ export function call_it() -> ()
 }
 ```
 
+## Result Lifetimes
+
+Some C functions return a pointer into one of their arguments, as `strstr` does. Iris checks that such a result does not [outlive the argument](../memory/memory-safety.md#lifetimes) when the header marks the parameter with Clang's `__attribute__((lifetimebound))`. For headers that you do not own, list the indices of the parameters under `lifetimes`, by the name of the function in C:
+
+```json
+{
+    "name": "c.string",
+    "header": "string.h",
+    "lifetimes": {
+        "strchr": [0],
+        "strstr": [0]
+    }
+}
+```
+
+The entry has no effect on a parameter that is an [opaque handle](../memory/memory-safety.md#c-functions-and-handles). A function that the header does not declare, or an index that it does not have, is an error. `C_standard_library` already lists its functions.
+
 ## C Type Mapping
 
 When the imported C header uses C types, Iris provides matching built-in types:

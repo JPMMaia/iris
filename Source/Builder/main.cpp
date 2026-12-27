@@ -1152,7 +1152,8 @@ static int run_subcommand(argparse::ArgumentParser& program, int const argc, cha
         std::optional<std::string> const module_name = subprogram.present<std::string>("module");
 
         iris::compiler::Target const target = iris::compiler::get_default_target();
-        // Validation-only mode does not compile, so compilation options are irrelevant here.
+        // Validation-only mode does not compile, so compilation options are irrelevant here and are not
+        // recorded in the build directory.
         iris::compiler::Compilation_options const compilation_options = create_compilation_options(target, true, false, Runtime_check_arguments{}, Target_cpu_arguments{});
 
         iris::compiler::Builder_options const builder_options =

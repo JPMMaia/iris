@@ -41,3 +41,9 @@ export function first(a: *Int32, b: *Int32) -> (result: *Int32)
 {
     return a;
 }
+
+export function set_value(holder: *mutable Holder, value: *Int32) -> ()
+    where *holder depends_on value
+{
+    holder->value = value;
+}

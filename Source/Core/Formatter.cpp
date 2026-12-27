@@ -2289,6 +2289,8 @@ namespace iris
     )
     {
         add_text(buffer, "where ");
+        if (dependency.is_output_indirection)
+            add_text(buffer, "*");
         add_text(buffer, dependency.output_parameter_name);
 
         if (dependency.is_independent)

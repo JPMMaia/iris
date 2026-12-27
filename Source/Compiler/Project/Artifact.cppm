@@ -6,6 +6,7 @@ import iris.compiler.target;
 import iris.compiler.presets;
 import iris.core;
 import iris.core.declarations;
+import iris.core.lifetimes;
 
 namespace iris::compiler
 {
@@ -34,6 +35,8 @@ namespace iris::compiler
         std::pmr::string header;
         std::pmr::vector<std::pmr::string> dependencies;
         std::optional<bool> allow_errors;
+        // Which parameters the results of functions point into, when the header does not say it.
+        std::pmr::vector<C_function_lifetime> lifetimes;
     };
 
     export struct Export_c_header_source_group

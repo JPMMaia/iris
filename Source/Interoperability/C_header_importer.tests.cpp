@@ -2764,4 +2764,32 @@ struct my_namespace_Comparator
         REQUIRE(header_module.export_declarations.struct_declarations.size() == 1);
         CHECK(header_module.export_declarations.struct_declarations[0].name == "my_namespace_Comparator");
     }
+
+    TEST_CASE("Imports lifetimebound as a dependency of the result")
+    {
+        std::filesystem::path const root_directory_path = std::filesystem::temp_directory_path() / "c_header_importer" / "lifetimebound";
+        std::filesystem::create_directories(root_directory_path);
+
+        std::string const header_content = R"(
+#define LIFETIMEBOUND __attribute__((lifetimebound))
+
+int* pick(int* a LIFETIMEBOUND, int* b, int* __attribute__((lifetimebound)));
+int* trusted(int* a, int* b __attribute__((annotate("other"))));
+)";
+
+        std::filesystem::path const header_file_path = root_directory_path / "lifetimebound.h";
+        iris::common::write_to_file(header_file_path, header_content);
+
+        std::optional<iris::Module> const header_module = iris::c::import_header("c.lifetimebound", header_file_path, {});
+        REQUIRE(header_module.has_value());
+        REQUIRE(header_module->export_declarations.function_declarations.size() == 2);
+
+        iris::Function_declaration const& pick = header_module->export_declarations.function_declarations[0];
+        REQUIRE(pick.dependencies.size() == 1);
+        CHECK(pick.dependencies[0].output_parameter_name == "result");
+        CHECK(!pick.dependencies[0].is_independent);
+        CHECK(pick.dependencies[0].inputs == std::pmr::vector<iris::Function_dependency_input>{ { .parameter_name = "a" }, { .parameter_name = "parameter_2" } });
+
+        CHECK(header_module->export_declarations.function_declarations[1].dependencies.empty());
+    }
 }

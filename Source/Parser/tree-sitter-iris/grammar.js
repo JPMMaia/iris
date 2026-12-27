@@ -122,7 +122,7 @@ module.exports = grammar({
       seq("depends_on", $.Function_dependency_input, repeat(seq(",", $.Function_dependency_input))),
       "is_independent"
     )),
-    Function_dependency_output: $ => $.Identifier,
+    Function_dependency_output: $ => seq(optional("*"), $.Identifier),
     Function_dependency_input: $ => seq(optional("*"), $.Identifier),
     Function_definition: $ => $.Block,
     Type_constructor: $ => seq("type_constructor", $.Type_constructor_name, $.Type_constructor_parameters, $.Block),

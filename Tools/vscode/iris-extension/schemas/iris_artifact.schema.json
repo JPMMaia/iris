@@ -244,6 +244,17 @@
                       "allow_errors": {
                         "type": "boolean",
                         "description": "When true, parsing errors in this header are non-fatal."
+                      },
+                      "lifetimes": {
+                        "type": "object",
+                        "description": "For each C function, the indices of the parameters that its result points into (e.g. { \"strstr\": [0] }).",
+                        "additionalProperties": {
+                          "type": "array",
+                          "items": {
+                            "type": "integer",
+                            "minimum": 0
+                          }
+                        }
                       }
                     }
                   }

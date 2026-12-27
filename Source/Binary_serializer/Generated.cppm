@@ -576,6 +576,7 @@ namespace iris::binary_serializer
         serialize(serializer, value.inputs);
         serialize(serializer, value.is_independent);
         serialize(serializer, value.source_range);
+        serialize(serializer, value.is_output_indirection);
     }
 
     template <>
@@ -585,6 +586,7 @@ namespace iris::binary_serializer
         deserialize(deserializer, value.inputs);
         deserialize(deserializer, value.is_independent);
         deserialize(deserializer, value.source_range);
+        deserialize(deserializer, value.is_output_indirection);
     }
 
     template <>

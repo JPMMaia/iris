@@ -435,6 +435,8 @@ namespace iris
 
     // What an output of a function may point into: 'where result depends_on a, b', or
     // 'where result is_independent' when it is tied to no input (then there are no input names).
+    // With is_output_indirection, the output is what an input parameter points to: 'where *out depends_on a'
+    // says that the function may store there a pointer that leads to 'a'.
     export struct Function_dependency_input
     {
         std::pmr::string parameter_name;
@@ -449,6 +451,7 @@ namespace iris
         std::pmr::vector<Function_dependency_input> inputs;
         bool is_independent = false;
         std::optional<Source_range> source_range;
+        bool is_output_indirection = false;
 
         friend bool operator==(Function_dependency const&, Function_dependency const&) = default;
     };

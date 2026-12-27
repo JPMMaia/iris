@@ -3083,6 +3083,27 @@ function run(int_input: Int32, enum_input: My_enum) -> ()
         test_validate_module(input, {}, expected_diagnostics);
     }
 
+    TEST_CASE("A cast that only some instances of a function constructor need is not redundant", "[Validation][Cast_expression]")
+    {
+        std::string_view const input = R"(module Test;
+
+function_constructor to_float64(T: Type)
+{
+    return function(value: T) -> (result: Float64)
+    {
+        return value as Float64;
+    };
+}
+
+function use(a: Float32, b: Float64) -> (result: Float64)
+{
+    return to_float64::<Float32>(a) + to_float64::<Float64>(b);
+}
+)";
+
+        test_validate_module(input, {}, {});
+    }
+
     TEST_CASE("A warned cast passed as an argument still has its argument type validated", "[Validation][Cast_expression]")
     {
         std::string_view const input = R"(module Test;

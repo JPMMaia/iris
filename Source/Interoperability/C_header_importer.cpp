@@ -14,6 +14,7 @@ import iris.c_macro_parser;
 import iris.core;
 import iris.core.declarations;
 import iris.core.expressions;
+import iris.core.lifetimes;
 import iris.core.types;
 import iris.parser.type_name_parser;
 
@@ -1300,6 +1301,30 @@ namespace iris::c
         return std::pmr::string{stream.str()};
     }
 
+    // libclang has no cursor kind for the attribute, which may also come from a macro, so its name is looked
+    // for in the parameter as clang prints it.
+    static bool is_lifetimebound(CXCursor const parameter_cursor)
+    {
+        auto const visitor = [](CXCursor const child, CXCursor, CXClientData const client_data) -> CXChildVisitResult
+        {
+            if (clang_getCursorKind(child) != CXCursor_UnexposedAttr)
+                return CXChildVisit_Continue;
+
+            *static_cast<bool*>(client_data) = true;
+            return CXChildVisit_Break;
+        };
+
+        bool has_unexposed_attribute = false;
+        clang_visitChildren(parameter_cursor, visitor, &has_unexposed_attribute);
+        if (!has_unexposed_attribute)
+            return false;
+
+        CXPrintingPolicy const policy = clang_getCursorPrintingPolicy(parameter_cursor);
+        String const text = { clang_getCursorPrettyPrinted(parameter_cursor, policy) };
+        clang_PrintingPolicy_dispose(policy);
+        return text.string_view().contains("lifetimebound");
+    }
+
     iris::Function_declaration create_function_declaration(C_declarations const& declarations, CXCursor const cursor)
     {
         String const cursor_spelling = { clang_getCursorSpelling(cursor) };
@@ -1327,7 +1352,7 @@ namespace iris::c
 
         std::optional<std::pmr::string> comment = create_function_comment(cursor);
 
-        return iris::Function_declaration
+        iris::Function_declaration declaration
         {
             .name = function_name,
             .unique_name = function_name,
@@ -1341,6 +1366,14 @@ namespace iris::c
             .output_parameter_source_positions = std::move(output_parameter_source_positions),
             .lifetime_checking = iris::Lifetime_checking::Trusted,
         };
+
+        for (int argument_index = 0; argument_index < clang_Cursor_getNumArguments(cursor); ++argument_index)
+        {
+            if (is_lifetimebound(clang_Cursor_getArgument(cursor, argument_index)))
+                iris::add_result_dependency(declaration, static_cast<std::size_t>(argument_index));
+        }
+
+        return declaration;
     }
 
     std::optional<std::pmr::string> get_cached_macro_replacement_text(

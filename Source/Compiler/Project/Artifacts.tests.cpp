@@ -215,7 +215,8 @@ namespace iris::compiler
       "headers": [
         {
           "name": "vulkan",
-          "header": "${VULKAN_SDK}/Include/vulkan/vulkan_core.h"
+          "header": "${VULKAN_SDK}/Include/vulkan/vulkan_core.h",
+          "lifetimes": { "vkGetFirst": [0, 2] }
         }
       ],
       "search_paths": ["${VULKAN_SDK}/Include"],
@@ -258,6 +259,9 @@ namespace iris::compiler
         Import_c_header_source_group const& import_group = std::get<Import_c_header_source_group>(*artifact.sources[0].data);
         REQUIRE(import_group.c_headers.size() == 1);
         CHECK(import_group.c_headers[0].header == "C:/SDK/Vulkan/Include/vulkan/vulkan_core.h");
+        REQUIRE(import_group.c_headers[0].lifetimes.size() == 1);
+        CHECK(import_group.c_headers[0].lifetimes[0].function_name == "vkGetFirst");
+        CHECK(import_group.c_headers[0].lifetimes[0].parameter_indices == std::pmr::vector<std::size_t>{0, 2});
         REQUIRE(import_group.search_paths.size() == 1);
         CHECK(import_group.search_paths[0] == std::filesystem::path{"C:/SDK/Vulkan/Include"});
         REQUIRE(artifact.sources[0].additional_flags.size() == 1);

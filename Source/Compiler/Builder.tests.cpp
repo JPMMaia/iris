@@ -2282,6 +2282,124 @@ namespace iris::compiler
         CHECK(std::filesystem::last_write_time(codegen_stamp_path) == first_codegen_stamp_time);
     }
 
+    // 'iris check' passes compilation options that differ from those of the build, as here.
+    static void validate_nested_header_project(Nested_header_project const& project)
+    {
+        std::pmr::vector<std::filesystem::path> const header_search_directories = iris::common::get_default_header_search_directories();
+
+        iris::compiler::Compilation_options compilation_options{};
+        compilation_options.debug = !compilation_options.debug;
+        compilation_options.enable_bounds_checks = !compilation_options.enable_bounds_checks;
+
+        Builder builder = create_builder(
+            iris::compiler::get_default_target(),
+            project.build_directory_path,
+            header_search_directories,
+            project.repository_paths,
+            compilation_options,
+            iris::compiler::Builder_options{},
+            {}
+        );
+
+        validate_only(builder, project.artifact_absolute_paths, std::nullopt);
+    }
+
+    // Regression test: validation used to record its own compilation options as those of the objects,
+    // so the build after it compiled every module again.
+    TEST_CASE("Validation leaves the objects of a build up to date", "[Builder]")
+    {
+        Nested_header_project const project = create_nested_header_project("builder_validate_between_builds");
+
+        std::filesystem::path const artifacts_directory = project.build_directory_path / "artifacts";
+        std::filesystem::path const build_state_path = artifacts_directory / "build_state.json";
+        std::filesystem::path const object_path = artifacts_directory / "my_library.module_a.bc";
+        std::filesystem::path const module_path = artifacts_directory / "my_library.module_a.irisb";
+
+        build_nested_header_project(project);
+        REQUIRE(std::filesystem::exists(object_path));
+
+        std::filesystem::file_time_type const first_object_time = std::filesystem::last_write_time(object_path);
+        std::filesystem::file_time_type const first_module_time = std::filesystem::last_write_time(module_path);
+        std::optional<std::pmr::string> const first_build_state = iris::common::get_file_contents(build_state_path);
+
+        std::this_thread::sleep_for(std::chrono::milliseconds{ 1100 });
+
+        validate_nested_header_project(project);
+        CHECK(iris::common::get_file_contents(build_state_path) == first_build_state);
+
+        build_nested_header_project(project);
+        CHECK(std::filesystem::last_write_time(object_path) == first_object_time);
+        CHECK(std::filesystem::last_write_time(module_path) == first_module_time);
+    }
+
+    // The other direction: a validation with a new compiler parses the modules again and records the
+    // new parse identity. The objects are still those of the old compiler, so the build must not
+    // take them as up to date.
+    TEST_CASE("A build after a validation with another compiler rebuilds the objects", "[Builder]")
+    {
+        Nested_header_project const project = create_nested_header_project("builder_validate_with_another_compiler");
+
+        std::filesystem::path const artifacts_directory = project.build_directory_path / "artifacts";
+        std::filesystem::path const build_state_path = artifacts_directory / "build_state.json";
+        std::filesystem::path const object_path = artifacts_directory / "my_library.module_a.bc";
+        std::filesystem::path const module_path = artifacts_directory / "my_library.module_a.irisb";
+
+        build_nested_header_project(project);
+        REQUIRE(std::filesystem::exists(object_path));
+
+        std::filesystem::file_time_type const first_object_time = std::filesystem::last_write_time(object_path);
+        std::filesystem::file_time_type const first_module_time = std::filesystem::last_write_time(module_path);
+
+        std::optional<std::pmr::string> const contents = iris::common::get_file_contents(build_state_path);
+        REQUIRE(contents.has_value());
+        nlohmann::json build_state = nlohmann::json::parse(contents.value(), nullptr, false);
+        REQUIRE_FALSE(build_state.is_discarded());
+        build_state["parse_identity"] = "0123456789abcdef";
+        build_state["codegen_identity"] = "fedcba9876543210";
+        write_source_file(build_state_path, build_state.dump(4));
+
+        std::this_thread::sleep_for(std::chrono::milliseconds{ 1100 });
+
+        validate_nested_header_project(project);
+        CHECK(std::filesystem::last_write_time(module_path) > first_module_time);
+        CHECK(std::filesystem::last_write_time(object_path) == first_object_time);
+
+        build_nested_header_project(project);
+        CHECK(std::filesystem::last_write_time(object_path) > first_object_time);
+    }
+
+    // A directory that was only validated has no codegen stamp. That must not hide a stale module.
+    TEST_CASE("Validation alone tracks the parse identity and records no codegen identity", "[Builder]")
+    {
+        Nested_header_project const project = create_nested_header_project("builder_validate_only");
+
+        std::filesystem::path const artifacts_directory = project.build_directory_path / "artifacts";
+        std::filesystem::path const build_state_path = artifacts_directory / "build_state.json";
+        std::filesystem::path const module_path = artifacts_directory / "my_library.module_a.irisb";
+
+        validate_nested_header_project(project);
+
+        CHECK_FALSE(std::filesystem::exists(artifacts_directory / "codegen.stamp"));
+
+        std::optional<std::pmr::string> const contents = iris::common::get_file_contents(build_state_path);
+        REQUIRE(contents.has_value());
+        nlohmann::json build_state = nlohmann::json::parse(contents.value(), nullptr, false);
+        REQUIRE_FALSE(build_state.is_discarded());
+        CHECK_FALSE(build_state.contains("codegen_identity"));
+
+        std::filesystem::file_time_type const first_module_time = std::filesystem::last_write_time(module_path);
+        build_state["parse_identity"] = "0123456789abcdef";
+        write_source_file(build_state_path, build_state.dump(4));
+
+        std::this_thread::sleep_for(std::chrono::milliseconds{ 1100 });
+
+        validate_nested_header_project(project);
+        CHECK(std::filesystem::last_write_time(module_path) > first_module_time);
+
+        build_nested_header_project(project);
+        CHECK(std::filesystem::exists(artifacts_directory / "my_library.module_a.bc"));
+    }
+
     TEST_CASE("Locate artifacts in a directory", "[Builder]")
     {
         std::filesystem::path const root = std::filesystem::temp_directory_path() / "builder_artifact_search";

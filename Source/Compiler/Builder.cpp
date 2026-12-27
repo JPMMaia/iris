@@ -12,6 +12,7 @@ import llvm;
 import iris.binary_serializer;
 import iris.core;
 import iris.core.hash;
+import iris.core.lifetimes;
 import iris.core.struct_layout;
 import iris.common;
 import iris.common.archive;
@@ -184,9 +185,18 @@ namespace iris::compiler
         std::ofstream output_stream{stamp_file_path, std::ios::binary | std::ios::trunc};
     }
 
+    enum class Build_state_scope
+    {
+        Parse_and_codegen,
+
+        // Validation produces no code, so what is recorded about the objects of the last build stays.
+        Parse_only,
+    };
+
     static Build_identity update_build_state(
         Builder const& builder,
-        std::filesystem::path const& hl_build_directory
+        std::filesystem::path const& hl_build_directory,
+        Build_state_scope const scope
     )
     {
         Cache_key_builder parse_key_builder;
@@ -224,25 +234,30 @@ namespace iris::compiler
 
         std::optional<std::uint64_t> previous_parse_identity;
         std::optional<std::uint64_t> previous_codegen_identity;
+        nlohmann::json build_state = nlohmann::json::object();
 
         if (std::filesystem::exists(build_state_file_path))
         {
             std::optional<std::pmr::string> const contents = iris::common::get_file_contents(build_state_file_path);
             if (contents.has_value())
             {
-                nlohmann::json const json = nlohmann::json::parse(contents.value(), nullptr, false);
+                nlohmann::json json = nlohmann::json::parse(contents.value(), nullptr, false);
                 if (!json.is_discarded() && json.is_object() && json.value("version", 0) == 1)
                 {
                     if (json.contains("parse_identity"))
                         previous_parse_identity = std::stoull(json["parse_identity"].get<std::string>(), nullptr, 16);
                     if (json.contains("codegen_identity"))
                         previous_codegen_identity = std::stoull(json["codegen_identity"].get<std::string>(), nullptr, 16);
+
+                    build_state = std::move(json);
                 }
             }
         }
 
         bool const parse_changed = previous_parse_identity != parse_identity || !std::filesystem::exists(parse_stamp_file_path);
-        bool const codegen_changed = previous_codegen_identity != codegen_identity || !std::filesystem::exists(codegen_stamp_file_path);
+        bool const codegen_changed =
+            scope == Build_state_scope::Parse_and_codegen &&
+            (previous_codegen_identity != codegen_identity || !std::filesystem::exists(codegen_stamp_file_path));
 
         if (parse_changed)
             touch_stamp_file(parse_stamp_file_path);
@@ -252,14 +267,19 @@ namespace iris::compiler
 
         if (parse_changed || codegen_changed)
         {
-            nlohmann::json json;
-            json["version"] = 1;
-            json["parse_identity"] = std::format("{:016x}", parse_identity);
-            json["codegen_identity"] = std::format("{:016x}", codegen_identity);
-            json["build_id"] = IRIS_BUILD_ID;
-            json["operating_system"] = builder.target.operating_system;
-            json["target_triple"] = compilation_options.target_triple.has_value() ? std::string{compilation_options.target_triple.value()} : std::string{"<default>"};
-            json["compilation_options"] = {
+            build_state["version"] = 1;
+            build_state["parse_identity"] = std::format("{:016x}", parse_identity);
+            build_state["build_id"] = IRIS_BUILD_ID;
+        }
+
+        // The codegen identity includes the parse identity, so a build that follows a validation with
+        // another compiler still finds that its objects are out of date.
+        if (codegen_changed)
+        {
+            build_state["codegen_identity"] = std::format("{:016x}", codegen_identity);
+            build_state["operating_system"] = builder.target.operating_system;
+            build_state["target_triple"] = compilation_options.target_triple.has_value() ? std::string{compilation_options.target_triple.value()} : std::string{"<default>"};
+            build_state["compilation_options"] = {
                 {"target_cpu", std::string{compilation_options.target_cpu.value_or("<default>")}},
                 {"target_features", std::string{compilation_options.target_features.value_or("<default>")}},
                 {"is_optimized", compilation_options.is_optimized},
@@ -272,34 +292,29 @@ namespace iris::compiler
                 {"enable_handle_checks", compilation_options.enable_handle_checks},
                 {"is_test_mode", compilation_options.is_test_mode},
             };
+        }
 
-            std::string const json_string = json.dump(4);
+        if (parse_changed || codegen_changed)
+        {
+            std::string const json_string = build_state.dump(4);
             std::ofstream output_stream{build_state_file_path, std::ios::binary | std::ios::trunc};
             output_stream.write(json_string.data(), json_string.size());
         }
 
-        std::error_code error_code;
-
-        std::filesystem::file_time_type const parse_floor = std::filesystem::last_write_time(parse_stamp_file_path, error_code);
-        std::filesystem::file_time_type const codegen_floor = std::filesystem::last_write_time(codegen_stamp_file_path, error_code);
-
-        if (error_code)
+        // A directory that was only validated has no codegen stamp, which must not affect the parse floor.
+        auto const get_floor = [](std::filesystem::path const& stamp_file_path) -> std::filesystem::file_time_type
         {
-            return Build_identity
-            {
-                .parse_identity = parse_identity,
-                .codegen_identity = codegen_identity,
-                .parse_floor = std::filesystem::file_time_type::min(),
-                .codegen_floor = std::filesystem::file_time_type::min(),
-            };
-        }
+            std::error_code error_code;
+            std::filesystem::file_time_type const time = std::filesystem::last_write_time(stamp_file_path, error_code);
+            return error_code ? std::filesystem::file_time_type::min() : time;
+        };
 
         return Build_identity
         {
             .parse_identity = parse_identity,
             .codegen_identity = codegen_identity,
-            .parse_floor = parse_floor,
-            .codegen_floor = codegen_floor,
+            .parse_floor = get_floor(parse_stamp_file_path),
+            .codegen_floor = get_floor(codegen_stamp_file_path),
         };
     }
 
@@ -676,7 +691,7 @@ namespace iris::compiler
 
 
         start_timer(get_profiler(builder), "update_build_state");
-        builder.build_identity = update_build_state(builder, hl_build_directory);
+        builder.build_identity = update_build_state(builder, hl_build_directory, Build_state_scope::Parse_and_codegen);
         end_timer(get_profiler(builder), "update_build_state");
 
         std::pmr::vector<Artifact> const artifacts = get_sorted_artifacts(
@@ -855,7 +870,7 @@ namespace iris::compiler
         );
         create_directory_if_it_does_not_exist(hl_build_directory);
 
-        builder.build_identity = update_build_state(builder, hl_build_directory);
+        builder.build_identity = update_build_state(builder, hl_build_directory, Build_state_scope::Parse_only);
 
         std::pmr::vector<Artifact> const artifacts = get_sorted_artifacts(
             artifact_file_paths,
@@ -1175,7 +1190,8 @@ namespace iris::compiler
     static Cache_key_builder create_c_header_cache_key_builder(
         std::uint64_t const parse_identity,
         std::filesystem::path const& header_path,
-        iris::c::Options const& options
+        iris::c::Options const& options,
+        std::span<C_function_lifetime const> const lifetimes
     )
     {
         Cache_key_builder key_builder;
@@ -1198,6 +1214,14 @@ namespace iris::compiler
             add_key_token(key_builder, std::string_view{prefix});
 
         add_key_token(key_builder, options.allow_errors);
+
+        add_key_token(key_builder, std::string_view{"lifetimes"});
+        for (C_function_lifetime const& lifetime : lifetimes)
+        {
+            add_key_token(key_builder, std::string_view{lifetime.function_name});
+            for (std::size_t const parameter_index : lifetime.parameter_indices)
+                add_key_token(key_builder, std::string_view{std::to_string(parameter_index)});
+        }
 
         return key_builder;
     }
@@ -1233,7 +1257,7 @@ namespace iris::compiler
             .allow_errors = force_allow_errors ? true : (c_header.allow_errors.has_value() ? c_header.allow_errors.value() : false),
         };
 
-        Cache_key_builder const key_builder = create_c_header_cache_key_builder(builder.build_identity.parse_identity, header_path.value(), options);
+        Cache_key_builder const key_builder = create_c_header_cache_key_builder(builder.build_identity.parse_identity, header_path.value(), options, c_header.lifetimes);
         std::uint64_t const cache_key = finish_cache_key(key_builder);
 
         if (std::filesystem::exists(output_header_module_path))
@@ -1269,6 +1293,10 @@ namespace iris::compiler
             return std::nullopt;
 
         iris::Module& header_module = imported_header->core_module;
+
+        std::optional<std::string> const lifetime_error = iris::apply_c_function_lifetimes(header_module, c_header.lifetimes);
+        if (lifetime_error.has_value())
+            iris::common::print_message_and_exit(std::format("{}: {}", header_path->generic_string(), lifetime_error.value()));
 
         iris::binary_serializer::write_module_to_file(output_header_module_path, header_module, {});
 

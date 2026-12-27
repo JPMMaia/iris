@@ -12,15 +12,36 @@
                 },
                 {
                     "name": "c.stdio",
-                    "header": "stdio.h"
+                    "header": "stdio.h",
+                    "lifetimes": {
+                        "fgets": [0]
+                    }
                 },
                 {
                     "name": "c.stdlib",
-                    "header": "stdlib.h"
+                    "header": "stdlib.h",
+                    "lifetimes": {
+                        "bsearch": [1]
+                    }
                 },
                 {
                     "name": "c.string",
-                    "header": "string.h"
+                    "header": "string.h",
+                    "lifetimes": {
+                        "memchr": [0],
+                        "memcpy": [0],
+                        "memmove": [0],
+                        "memset": [0],
+                        "strcat": [0],
+                        "strchr": [0],
+                        "strcpy": [0],
+                        "strncat": [0],
+                        "strncpy": [0],
+                        "strpbrk": [0],
+                        "strrchr": [0],
+                        "strstr": [0],
+                        "strtok": [0]
+                    }
                 },
                 {
                     "name": "c.inttypes",

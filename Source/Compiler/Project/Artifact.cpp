@@ -13,6 +13,7 @@ import iris.compiler.common;
 import iris.compiler.presets;
 import iris.compiler.target;
 import iris.core;
+import iris.core.lifetimes;
 import iris.core.declarations;
 
 namespace iris::compiler
@@ -284,6 +285,19 @@ namespace iris::compiler
             // These read `element`, not `json`: `json` is the array of headers.
             if (element.contains("allow_errors"))
                 header.allow_errors = element.at("allow_errors").get<bool>();
+
+            if (element.contains("lifetimes"))
+            {
+                for (auto const& [function_name, parameter_indices] : element.at("lifetimes").items())
+                {
+                    header.lifetimes.push_back(
+                        {
+                            .function_name = std::pmr::string{function_name},
+                            .parameter_indices = parameter_indices.get<std::pmr::vector<std::size_t>>(),
+                        }
+                    );
+                }
+            }
 
             headers.push_back(std::move(header));
         }
@@ -762,6 +776,9 @@ namespace iris::compiler
 
                                 if (!c_header.dependencies.empty())
                                     c_header_json["dependencies"] = c_header.dependencies;
+
+                                for (C_function_lifetime const& lifetime : c_header.lifetimes)
+                                    c_header_json["lifetimes"][std::string{lifetime.function_name}] = lifetime.parameter_indices;
 
                                 c_headers_json.push_back(std::move(c_header_json));
                             }

@@ -99,6 +99,7 @@ A pointer to a local variable is only valid until the block that declares the va
 | returning a pointer, a slice or a string that points to a local variable or a by-value parameter | return the value, or write to memory that the caller provides |
 | storing a pointer to a variable of an inner block in a variable of an outer block | declare the variable in the outer block |
 | storing a pointer to a local variable in a global variable, or through a pointer parameter | store the value, or allocate the memory |
+| storing a pointer parameter where another parameter points | declare it with [`where *out depends_on a`](../language/functions.md#lifetime-clauses) |
 | storing a pointer parameter in a global variable | store the value, or do it in an unsafe block and say who keeps it alive |
 
 ```iris
@@ -130,11 +131,29 @@ A function that returns memory from an allocator needs a clause even when the al
 
 The body is checked against the clause, and so is every caller: the result of `min(&x, &y)` cannot outlive `x` or `y`.
 
+What a function stores in memory that it allocates counts as part of the result. This function returns a job that leads to `value`, so its clause must list it:
+
+```iris
+function start(allocator: *Allocator, value: *Int32) -> (job: *mutable Job)
+    where job depends_on *allocator, value
+{
+    var job = allocate(allocator);
+    job->value = value;
+    return job;
+}
+```
+
+### C Functions and Handles
+
+The result of a C function points into the parameters that the header marks with Clang's `lifetimebound`, or that the artifact lists under [`lifetimes`](../interop/importing-c.md#result-lifetimes). The results of other C functions are trusted.
+
+A pointer to a C type that is only declared, such as a Vulkan handle, does not count as a pointer here. No Iris variable can have such a type, so its address is never that of a local variable.
+
 ### What Is Not Checked
 
-- C functions: their results are trusted.
+- C functions without `lifetimebound` or an entry in `lifetimes`: their results are trusted. What a C function stores is never checked.
 - Memory that is freed or moved while a pointer to it exists, such as the elements of an array that grows.
-- A function that stores one of its parameters through another. `out->data = value` is allowed, and the caller does not learn about it.
+- What a function pointer or a lambda stores through its parameters, since their types have no clauses.
 
 Nothing is reported inside an `unsafe` block, but a pointer that was stored in one is still followed after it.
 

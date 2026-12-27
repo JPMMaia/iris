@@ -627,3 +627,52 @@ function get(a: **Int32, b: *Int32) -> (result: *Int32)
             (Identifier))
           (Function_dependency_input
             (Identifier)))))))
+
+================================================================================
+Lifetime clause of what a parameter points to
+================================================================================
+
+module Test;
+
+function add_job(jobs: *mutable Jobs, graph: *Graph) -> ()
+    where *jobs depends_on graph, *jobs;
+
+--------------------------------------------------------------------------------
+
+(Module
+  (Module_declaration
+    (Module_name
+      (Identifier_with_dots
+        (Identifier))))
+  (Declaration
+    (Function
+      (Function_declaration
+        (Function_name
+          (Identifier))
+        (Function_input_parameters
+          (Function_parameter
+            (Function_parameter_name
+              (Identifier))
+            (Function_parameter_type
+              (Type
+                (Pointer_type
+                  (Type
+                    (Type_name
+                      (Identifier)))))))
+          (Function_parameter
+            (Function_parameter_name
+              (Identifier))
+            (Function_parameter_type
+              (Type
+                (Pointer_type
+                  (Type
+                    (Type_name
+                      (Identifier))))))))
+        (Function_output_parameters)
+        (Function_dependency
+          (Function_dependency_output
+            (Identifier))
+          (Function_dependency_input
+            (Identifier))
+          (Function_dependency_input
+            (Identifier)))))))

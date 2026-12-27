@@ -14,7 +14,12 @@ using iris::compiler::operator<<;
 
 import std;
 import iris.compiler.diagnostic;
+import iris.compiler.validation;
 import iris.core;
+import iris.core.declarations;
+import iris.core.lifetimes;
+import iris.core.types;
+import iris.parser.convertor;
 
 namespace iris::compiler
 {
@@ -374,8 +379,8 @@ function independent(a: *Int32) -> (result: *Int32)
 }
 )",
             {
-                "6: 'result' may point into 'b', but 'b' is not in its 'depends_on' list.",
-                "12: 'result' may point into 'a', but it is declared as 'is_independent'.",
+                "6: 'result' may also point into 'b'. Use 'where result depends_on a, b'.",
+                "12: 'result' may also point into 'a'. Use 'where result depends_on a'.",
             }
         );
     }
@@ -513,8 +518,8 @@ function bad() -> (result: *mutable Int32)
 }
 )",
             {
-                "22: 'result' may point into 'allocator', but 'allocator' is not in its 'depends_on' list.",
-                "28: 'result' may point into '*allocator', but it is declared as 'is_independent'.",
+                "22: 'result' may also point into 'allocator'. Use 'where result depends_on allocator'.",
+                "28: 'result' may also point into '*allocator'. Use 'where result depends_on *allocator'.",
                 "49: Returning a pointer to local variable 'arena', which is destroyed when the function returns.",
             }
         );
@@ -635,6 +640,7 @@ function store_through_parameter(out: *mutable View, value: *Int32) -> ()
                 "14: Storing a pointer to local variable 'x' in a global variable, which outlives it.",
                 "15: Storing a pointer to local variable 'x' in a global variable, which outlives it.",
                 "20: Storing a pointer from parameter 'value' in a global variable, which may outlive what it points to.",
+                "26: '*out' may also point into 'value'. Use 'where *out depends_on value'.",
                 "27: Storing a pointer to local variable 'x' through a pointer to memory that may outlive it.",
             }
         );
@@ -946,6 +952,383 @@ function run() -> ()
 }
 )",
             { "7: Returning a pointer to parameter 'value', which is destroyed when the function returns." }
+        );
+    }
+
+    TEST_CASE("Lifetimes report every missing input at once", "[Validation][Lifetimes]")
+    {
+        test_lifetimes(R"(module Test;
+
+struct View
+{
+    data: Optional::<*Int32> = null;
+}
+
+export function pick(a: *Int32, b: *Int32, c: *Int32, index: Int32) -> (result: *Int32)
+    where result is_independent
+{
+    return index == 0 ? a : (index == 1 ? b : c);
+}
+
+export function complete(a: *Int32, b: *Int32, c: *Int32, index: Int32) -> (result: *Int32)
+    where result depends_on b
+{
+    return index == 0 ? a : (index == 1 ? b : c);
+}
+
+export function widen(view: *View, use_first: Bool) -> (result: *View)
+    where result depends_on *view
+{
+    return view;
+}
+)",
+            {
+                "11: 'result' may also point into 'a', 'b', 'c'. Use 'where result depends_on a, b, c'.",
+                "17: 'result' may also point into 'a', 'c'. Use 'where result depends_on b, a, c'.",
+                "23: 'result' may also point into 'view'. Use 'where result depends_on view'.",
+            }
+        );
+    }
+
+    TEST_CASE("Lifetimes follow what is stored in memory that a call returned", "[Validation][Lifetimes]")
+    {
+        test_lifetimes(R"(module Test;
+
+struct Job
+{
+    value: Optional::<*Int32> = null;
+}
+
+struct Allocator
+{
+    allocate_function: function<(size: Uint64) -> (memory: *mutable Job)> = null;
+}
+
+function allocate(allocator: *Allocator) -> (job: *mutable Job)
+    where job depends_on *allocator
+{
+    return allocator->allocate_function(1u64);
+}
+
+function start(allocator: *Allocator, value: *Int32) -> (job: *mutable Job)
+    where job depends_on *allocator
+{
+    var job = allocate(allocator);
+    job->value = value;
+    return job;
+}
+
+function start_in_unknown_memory(allocator: *Allocator, value: *Int32, other: *Int32) -> (job: *mutable Job)
+    where job is_independent
+{
+    var job = allocator->allocate_function(1u64);
+    *job = {};
+    job->value = value;
+    return job;
+}
+
+function start_correctly(allocator: *Allocator, value: *Int32) -> (job: *mutable Job)
+    where job depends_on *allocator, value
+{
+    var job = allocate(allocator);
+    job->value = value;
+    return job;
+}
+
+function read_value(allocator: *Allocator, value: *Int32) -> (result: Optional::<*Int32>)
+    where result depends_on *allocator
+{
+    var job = allocate(allocator);
+    job->value = value;
+    return job->value;
+}
+
+function dangling(allocator: *Allocator) -> (job: *mutable Job)
+    where job depends_on *allocator
+{
+    var x = 1;
+    return start_correctly(allocator, &x);
+}
+)",
+            {
+                "24: 'job' may also point into 'value'. Use 'where job depends_on *allocator, value'.",
+                "33: 'job' may also point into 'value'. Use 'where job depends_on value'.",
+                "49: 'result' may also point into 'value'. Use 'where result depends_on *allocator, value'.",
+                "56: Returning a pointer to local variable 'x', which is destroyed when the function returns.",
+            }
+        );
+    }
+
+    // Validates `input_text` with a module 'handle' that has the declarations of a C header.
+    static std::pmr::vector<Diagnostic> validate_with_c_module(std::string_view const input_text, Module c_module)
+    {
+        std::optional<Module> core_module = iris::parser::parse_and_convert_to_module(input_text, std::nullopt, {}, {});
+        REQUIRE(core_module.has_value());
+
+        Declaration_database declaration_database = create_declaration_database();
+        add_declarations(declaration_database, c_module);
+        add_declarations(declaration_database, core_module.value());
+        return validate_module(core_module.value(), declaration_database, {});
+    }
+
+    static Type_reference create_handle_type(std::string_view const name)
+    {
+        return create_pointer_type_type_reference({ create_custom_type_reference("handle", name) }, true);
+    }
+
+    TEST_CASE("Lifetimes ignore pointers to C types that are only declared", "[Validation][Lifetimes]")
+    {
+        std::string_view const input = R"(module Test;
+
+import handle as handle;
+
+struct Resources
+{
+    buffer: handle.Buffer = null;
+}
+
+function pick(first: Resources, second: Resources, use_first: Bool) -> (resources: Resources)
+{
+    return use_first ? first : second;
+}
+
+function pick_pointer(first: *Resources, second: *Resources, use_first: Bool) -> (resources: *Resources)
+{
+    return use_first ? first : second;
+}
+)";
+
+        Module c_module{ .name = "handle" };
+        c_module.export_declarations.forward_declarations.push_back({ .name = "Buffer_T", .unique_name = "Buffer_T" });
+        c_module.export_declarations.alias_type_declarations.push_back({ .name = "Buffer", .unique_name = "Buffer", .type = { create_optional_type_reference({ create_handle_type("Buffer_T") }) } });
+
+        std::pmr::vector<Diagnostic> const diagnostics = validate_with_c_module(input, c_module);
+        REQUIRE(diagnostics.size() == 1);
+        CHECK(diagnostics[0].range.start.line == 15);
+
+        // A type that is defined somewhere can have local variables.
+        Declaration_database declaration_database = create_declaration_database();
+        add_declarations(declaration_database, c_module);
+        CHECK(!Pointer_type_cache{declaration_database}.holds_pointer(create_handle_type("Buffer_T")));
+
+        Module defining_module{ .name = "other" };
+        defining_module.export_declarations.struct_declarations.push_back({ .name = "Buffer_T", .unique_name = "Buffer_T" });
+        add_declarations(declaration_database, defining_module);
+        CHECK(Pointer_type_cache{declaration_database}.holds_pointer(create_handle_type("Buffer_T")));
+    }
+
+    TEST_CASE("Lifetimes use the dependencies of C functions", "[Validation][Lifetimes]")
+    {
+        std::string_view const input = R"(module Test;
+
+import handle as handle;
+
+function find(text: *Int32, pattern: *Int32) -> (found: *Int32)
+    where found is_independent
+{
+    return handle.find(text, pattern);
+}
+
+function trusted(text: *Int32, pattern: *Int32) -> (found: *Int32)
+    where found is_independent
+{
+    return handle.trusted(text, pattern);
+}
+)";
+
+        Type_reference const pointer = create_pointer_type_type_reference({ create_integer_type_type_reference(32, true) }, false);
+
+        Module c_module{ .name = "handle" };
+        for (std::string_view const name : { "find", "trusted" })
+        {
+            c_module.export_declarations.function_declarations.push_back(
+                {
+                    .name = std::pmr::string{name},
+                    .unique_name = std::pmr::string{name},
+                    .type = { .input_parameter_types = { pointer, pointer }, .output_parameter_types = { pointer }, .is_variadic = false },
+                    // C allows parameters without a name.
+                    .input_parameter_names = { "", "" },
+                    .output_parameter_names = { "result" },
+                    .linkage = Linkage::External,
+                    .lifetime_checking = Lifetime_checking::Trusted,
+                }
+            );
+        }
+
+        std::vector<C_function_lifetime> const lifetimes{ { .function_name = "find", .parameter_indices = { 0 } } };
+        CHECK(!apply_c_function_lifetimes(c_module, lifetimes).has_value());
+
+        std::pmr::vector<Diagnostic> const diagnostics = validate_with_c_module(input, c_module);
+        REQUIRE(diagnostics.size() == 1);
+        CHECK(diagnostics[0].message == "'found' may also point into 'text'. Use 'where found depends_on text'.");
+
+        std::vector<C_function_lifetime> const unknown_function{ { .function_name = "missing", .parameter_indices = { 0 } } };
+        CHECK(apply_c_function_lifetimes(c_module, unknown_function) == "The header does not declare the function 'missing' in 'lifetimes'.");
+
+        std::vector<C_function_lifetime> const unknown_parameter{ { .function_name = "find", .parameter_indices = { 2 } } };
+        CHECK(apply_c_function_lifetimes(c_module, unknown_parameter) == "The function 'find' in 'lifetimes' has 2 parameters, so 2 is not the index of one.");
+    }
+
+    TEST_CASE("Lifetimes require a clause for an input that is stored through another one", "[Validation][Lifetimes]")
+    {
+        test_lifetimes(R"(module Test;
+
+struct Job
+{
+    value: Optional::<*Int32> = null;
+    next: Optional::<*Int32> = null;
+}
+
+function missing(job: *mutable Job, a: *Int32, b: *Int32) -> ()
+{
+    job->next = job->value;
+    job->value = a;
+    job->next = b;
+}
+
+function incomplete(job: *mutable Job, a: *Int32, b: *Int32) -> ()
+    where *job depends_on a
+{
+    job->value = a;
+    job->next = b;
+}
+
+function complete(job: *mutable Job, a: *Int32, b: *Int32) -> ()
+    where *job depends_on a, b
+{
+    job->value = a;
+    job->next = b;
+}
+
+function forward(job: *mutable Job, a: *Int32, b: *Int32) -> ()
+{
+    complete(job, a, b);
+}
+
+function copy(job: *mutable Job, other: *Job) -> ()
+    where *job depends_on *other
+{
+    *job = *other;
+}
+
+function not_reported(job: *mutable Job, a: *Int32) -> ()
+{
+    unsafe { job->value = a; }
+}
+)",
+            {
+                "12: '*job' may also point into 'a', 'b'. Use 'where *job depends_on a, b'.",
+                "20: '*job' may also point into 'b'. Use 'where *job depends_on a, b'.",
+                "32: '*job' may also point into 'a', 'b'. Use 'where *job depends_on a, b'.",
+            }
+        );
+    }
+
+    TEST_CASE("Lifetimes store the arguments that a callee stores", "[Validation][Lifetimes]")
+    {
+        test_lifetimes(R"(module Test;
+
+struct Job
+{
+    value: Optional::<*Int32> = null;
+}
+
+function set(job: *mutable Job, value: *Int32) -> ()
+    where *job depends_on value
+{
+    job->value = value;
+}
+
+function good(value: *Int32) -> (job: Job)
+{
+    mutable job: Job = {};
+    set(&job, value);
+    return job;
+}
+
+function returned() -> (result: Job)
+{
+    var x = 1;
+    mutable job: Job = {};
+    job.set(&x);
+    return job;
+}
+
+function outlived() -> ()
+{
+    mutable job: Job = {};
+    {
+        var x = 1;
+        set(&job, &x);
+    }
+}
+
+function escaped(job: *mutable Job) -> ()
+{
+    var x = 1;
+    set(job, &x);
+}
+
+function set_if_given(job: Optional::<*mutable Job>, value: *Int32) -> ()
+    where *job depends_on value
+{
+    if job != null
+    {
+        job.value->value = value;
+    }
+}
+
+function not_given() -> ()
+{
+    var x = 1;
+    set_if_given(null, &x);
+}
+)",
+            {
+                "26: Returning a pointer to local variable 'x', which is destroyed when the function returns.",
+                "34: Storing a pointer to local variable 'x' in local variable 'job', which outlives it.",
+                "41: Storing a pointer to local variable 'x' through a pointer to memory that may outlive it.",
+            }
+        );
+    }
+
+    TEST_CASE("Validates clauses of what an input points to", "[Validation][Lifetimes]")
+    {
+        test_lifetimes(R"(module Test;
+
+function unknown(a: *Int32) -> ()
+    where *missing depends_on a
+{
+}
+
+function not_a_pointer(value: Int32, a: *Int32) -> ()
+    where *value depends_on a
+{
+}
+
+function independent(out: *Int32) -> ()
+    where *out is_independent
+{
+}
+
+function duplicate(out: *Int32, a: *Int32, b: *Int32) -> ()
+    where *out depends_on a
+    where *out depends_on b
+{
+}
+
+function unknown_input(out: *Int32) -> ()
+    where *out depends_on missing
+{
+}
+)",
+            {
+                "4: 'missing' is not an input parameter of the function.",
+                "9: 'value' does not hold a pointer, so it cannot have a lifetime dependency.",
+                "14: '*out' cannot be 'is_independent'. Without a clause, the function stores no other input there.",
+                "20: '*out' already has a 'where' clause. An output has a single clause, which lists every input.",
+                "25: 'missing' is not an input parameter of the function.",
+            }
         );
     }
 }
