@@ -159,6 +159,8 @@ function find(values: Array_slice::<Int32>, name: String_view) -> (result: *Int3
 | `where result depends_on *a` | the result points where the pointers stored in `*a` point, so it can outlive `*a` itself |
 | `where result is_independent` | the result points into no input, for example into a global table |
 | `where *out depends_on a` | the function may store a pointer that leads to `a` where the input `out` points |
+| `where a is_invalidated` | every pointer that was obtained from the input `a` is dead after the call |
+| `where *a is_invalidated` | only the memory that was allocated from the input `a` is dead after the call |
 
 `result` is the name of the output parameter. The clause is required when the result holds a pointer and more than one input does. Function pointers do not count. With a single such input the result is assumed to depend on it, and a clause is only needed to say `is_independent`.
 
@@ -182,4 +184,16 @@ function add_job(jobs: *mutable Jobs, graph: *Graph) -> ()
 }
 ```
 
-`where`, `depends_on` and `is_independent` are only keywords in a clause, so they can still be used as names. See [Memory Safety](../memory/memory-safety.md#lifetimes) for what is checked.
+A function that moves or frees what an input holds says so with `is_invalidated`:
+
+```iris
+function push(array: *mutable Dynamic_array, value: Int32) -> ()
+    where array is_invalidated;
+
+function reset(allocator: *mutable Linear_allocator) -> ()
+    where *allocator is_invalidated;
+```
+
+`array` itself can still be used after `push`, but a pointer to one of its elements has to be obtained again. After `reset`, an `Allocator` that was made from the linear allocator can still be used, but the memory that came from it cannot. There is one clause for each input, and the clause is required in a function that passes one of its own inputs to such a function.
+
+`where`, `depends_on`, `is_independent` and `is_invalidated` are only keywords in a clause, so they can still be used as names. See [Memory Safety](../memory/memory-safety.md#lifetimes) for what is checked.

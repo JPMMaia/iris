@@ -676,3 +676,194 @@ function add_job(jobs: *mutable Jobs, graph: *Graph) -> ()
             (Identifier))
           (Function_dependency_input
             (Identifier)))))))
+
+================================================================================
+Invalidation clauses
+================================================================================
+
+module Test;
+
+function insert(array: *mutable Array, element: *Int32, arena: *mutable Arena) -> (result: *Int32)
+    where result depends_on array
+    where array is_invalidated
+    where *arena is_invalidated;
+
+--------------------------------------------------------------------------------
+
+(Module
+  (Module_declaration
+    (Module_name
+      (Identifier_with_dots
+        (Identifier))))
+  (Declaration
+    (Function
+      (Function_declaration
+        (Function_name
+          (Identifier))
+        (Function_input_parameters
+          (Function_parameter
+            (Function_parameter_name
+              (Identifier))
+            (Function_parameter_type
+              (Type
+                (Pointer_type
+                  (Type
+                    (Type_name
+                      (Identifier)))))))
+          (Function_parameter
+            (Function_parameter_name
+              (Identifier))
+            (Function_parameter_type
+              (Type
+                (Pointer_type
+                  (Type
+                    (Type_name
+                      (Identifier)))))))
+          (Function_parameter
+            (Function_parameter_name
+              (Identifier))
+            (Function_parameter_type
+              (Type
+                (Pointer_type
+                  (Type
+                    (Type_name
+                      (Identifier))))))))
+        (Function_output_parameters
+          (Function_parameter
+            (Function_parameter_name
+              (Identifier))
+            (Function_parameter_type
+              (Type
+                (Pointer_type
+                  (Type
+                    (Type_name
+                      (Identifier))))))))
+        (Function_dependency
+          (Function_dependency_output
+            (Identifier))
+          (Function_dependency_input
+            (Identifier)))
+        (Function_invalidation
+          (Function_invalidation_input
+            (Identifier)))
+        (Function_invalidation
+          (Function_invalidation_input
+            (Identifier)))))))
+
+================================================================================
+Invalidation clause in a function constructor
+================================================================================
+
+module Test;
+
+function_constructor push(T: Type)
+{
+    return function (array: *mutable T) -> ()
+        where array is_invalidated
+    {
+    };
+}
+
+--------------------------------------------------------------------------------
+
+(Module
+  (Module_declaration
+    (Module_name
+      (Identifier_with_dots
+        (Identifier))))
+  (Declaration
+    (Function_constructor
+      (Function_constructor_name
+        (Identifier))
+      (Function_constructor_parameters
+        (Function_parameter
+          (Function_parameter_name
+            (Identifier))
+          (Function_parameter_type
+            (Type
+              (Type_name
+                (Identifier))))))
+      (Block
+        (Statement
+          (Expression_return
+            (Generic_expression_or_instantiate
+              (Generic_expression
+                (Expression_function
+                  (Function_input_parameters
+                    (Function_parameter
+                      (Function_parameter_name
+                        (Identifier))
+                      (Function_parameter_type
+                        (Type
+                          (Pointer_type
+                            (Type
+                              (Type_name
+                                (Identifier))))))))
+                  (Function_output_parameters)
+                  (Function_invalidation
+                    (Function_invalidation_input
+                      (Identifier)))
+                  (Block))))))))))
+
+================================================================================
+Invalidation word as an identifier
+================================================================================
+
+module Test;
+
+function is_invalidated(is_invalidated: *mutable Int32) -> ()
+    where is_invalidated is_invalidated
+{
+    var where = is_invalidated;
+    is_invalidated(where);
+}
+
+--------------------------------------------------------------------------------
+
+(Module
+  (Module_declaration
+    (Module_name
+      (Identifier_with_dots
+        (Identifier))))
+  (Declaration
+    (Function
+      (Function_declaration
+        (Function_name
+          (Identifier))
+        (Function_input_parameters
+          (Function_parameter
+            (Function_parameter_name
+              (Identifier))
+            (Function_parameter_type
+              (Type
+                (Pointer_type
+                  (Type
+                    (Type_name
+                      (Identifier))))))))
+        (Function_output_parameters)
+        (Function_invalidation
+          (Function_invalidation_input
+            (Identifier))))
+      (Function_definition
+        (Block
+          (Statement
+            (Expression_variable_declaration
+              (Expression_variable_mutability)
+              (Variable_name
+                (Identifier))
+              (Generic_expression
+                (Expression_variable
+                  (Variable_name
+                    (Identifier))))))
+          (Statement
+            (Expression_call
+              (Generic_expression
+                (Expression_variable
+                  (Variable_name
+                    (Identifier))))
+              (Expression_call_arguments
+                (Generic_expression_or_instantiate
+                  (Generic_expression
+                    (Expression_variable
+                      (Variable_name
+                        (Identifier)))))))))))))

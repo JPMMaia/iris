@@ -590,6 +590,22 @@ namespace iris::binary_serializer
     }
 
     template <>
+    void serialize(Serializer& serializer, Function_invalidation const& value)
+    {
+        serialize(serializer, value.parameter_name);
+        serialize(serializer, value.is_indirection);
+        serialize(serializer, value.source_range);
+    }
+
+    template <>
+    void deserialize(Deserializer& deserializer, Function_invalidation& value)
+    {
+        deserialize(deserializer, value.parameter_name);
+        deserialize(deserializer, value.is_indirection);
+        deserialize(deserializer, value.source_range);
+    }
+
+    template <>
     void serialize(Serializer& serializer, Function_declaration const& value)
     {
         serialize(serializer, value.name);
@@ -607,6 +623,7 @@ namespace iris::binary_serializer
         serialize(serializer, value.output_parameter_source_positions);
         serialize(serializer, value.dependencies);
         serialize(serializer, value.lifetime_checking);
+        serialize(serializer, value.invalidations);
     }
 
     template <>
@@ -627,6 +644,7 @@ namespace iris::binary_serializer
         deserialize(deserializer, value.output_parameter_source_positions);
         deserialize(deserializer, value.dependencies);
         deserialize(deserializer, value.lifetime_checking);
+        deserialize(deserializer, value.invalidations);
     }
 
     template <>

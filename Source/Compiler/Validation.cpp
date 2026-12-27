@@ -3809,6 +3809,84 @@ namespace iris::compiler
         return std::nullopt;
     }
 
+    // Finds what garbage in a value of this type would corrupt: an address, or a length that bounds checks
+    // trust. Returns what to call it in a message. Unlike zero-filling, this includes what may be null.
+    static std::optional<std::string_view> find_address(
+        Declaration_database const& declaration_database,
+        iris::Type_reference const& type,
+        std::uint32_t const depth
+    )
+    {
+        if (depth > 16)
+            return std::nullopt;
+
+        std::optional<iris::Type_reference> const underlying_type = get_underlying_type(declaration_database, type);
+        if (!underlying_type.has_value())
+            return std::nullopt;
+
+        iris::Type_reference const& value = underlying_type.value();
+
+        auto const find_in_types = [&](std::span<iris::Type_reference const> const types) -> std::optional<std::string_view>
+        {
+            for (iris::Type_reference const& element : types)
+            {
+                std::optional<std::string_view> const address = find_address(declaration_database, element, depth + 1);
+                if (address.has_value())
+                    return address;
+            }
+            return std::nullopt;
+        };
+
+        if (iris::is_c_string_type_reference(value))
+            return "C_string";
+        if (iris::is_string_view_type_reference(value))
+            return "String_view";
+        if (is_function_pointer(value))
+            return "function pointer";
+        if (is_pointer(value))
+            return "pointer";
+        if (is_lambda_type(value))
+            return "lambda";
+        if (std::holds_alternative<iris::Array_slice_type>(value.data))
+            return "slice";
+        if (std::holds_alternative<iris::Soa_array_view_type>(value.data))
+            return "Soa_array_view";
+        if (std::holds_alternative<iris::Fixed_capacity_array_type>(value.data))
+            return "Fixed_capacity_array";
+        if (std::holds_alternative<iris::Optional_type>(value.data))
+            return find_in_types(std::get<iris::Optional_type>(value.data).value_type);
+        if (std::holds_alternative<iris::Constant_array_type>(value.data))
+            return find_in_types(std::get<iris::Constant_array_type>(value.data).value_type);
+        if (std::holds_alternative<iris::Soa_array_type>(value.data))
+            return find_in_types(std::get<iris::Soa_array_type>(value.data).value_type);
+
+        if (std::holds_alternative<iris::Custom_type_reference>(value.data))
+        {
+            iris::Custom_type_reference const& custom_type_reference = std::get<iris::Custom_type_reference>(value.data);
+            std::optional<Declaration> const declaration = find_underlying_declaration(declaration_database, custom_type_reference.module_reference.name, custom_type_reference.name);
+            if (!declaration.has_value())
+                return std::nullopt;
+
+            if (std::holds_alternative<iris::Lambda_declaration const*>(declaration->data))
+                return "lambda";
+            if (std::holds_alternative<iris::Struct_declaration const*>(declaration->data))
+                return find_in_types(std::get<iris::Struct_declaration const*>(declaration->data)->member_types);
+            if (std::holds_alternative<iris::Union_declaration const*>(declaration->data))
+                return find_in_types(std::get<iris::Union_declaration const*>(declaration->data)->member_types);
+        }
+
+        if (std::holds_alternative<iris::Type_instance>(value.data))
+        {
+            Declaration_instance_storage const storage = instantiate_type_instance(declaration_database, std::get<iris::Type_instance>(value.data));
+            if (std::holds_alternative<iris::Struct_declaration>(storage.data))
+                return find_in_types(std::get<iris::Struct_declaration>(storage.data).member_types);
+            if (std::holds_alternative<iris::Union_declaration>(storage.data))
+                return find_in_types(std::get<iris::Union_declaration>(storage.data).member_types);
+        }
+
+        return std::nullopt;
+    }
+
     // `[]` zero-fills an array that has a size. The literal doesn't know that size, so this looks at
     // the type it is stored in.
     static bool fills_array_with_null(
@@ -3971,6 +4049,23 @@ namespace iris::compiler
                 }
             }
         }
+        else if (std::holds_alternative<iris::Call_expression>(expression.data))
+        {
+            std::optional<std::pair<std::string_view, iris::Instance_call_expression>> const instance_call = find_builtin_instance_call_expression(parameters.statement, std::get<iris::Call_expression>(expression.data));
+            if (!instance_call.has_value() || instance_call->first != "create_stack_array_uninitialized")
+                return diagnostics;
+
+            std::optional<iris::Type_reference> const slice_type = get_expression_type_from_type_info(parameters.expression_types, parameters.expression_index);
+            if (!slice_type.has_value() || !std::holds_alternative<iris::Array_slice_type>(slice_type->data))
+                return diagnostics;
+
+            for (iris::Type_reference const& element_type : std::get<iris::Array_slice_type>(slice_type->data).element_type)
+            {
+                std::optional<std::string_view> const address = find_address(parameters.declaration_database, element_type, 0);
+                if (address.has_value())
+                    report(expression.source_range, std::format("'create_stack_array_uninitialized' leaves a {} in each element with an unknown address or length. Use an array with values, or do it in an unsafe block.", address.value()));
+            }
+        }
         else if (std::holds_alternative<iris::Instantiate_expression>(expression.data))
         {
             iris::Instantiate_expression const& instantiate_expression = std::get<iris::Instantiate_expression>(expression.data);
@@ -3988,7 +4083,13 @@ namespace iris::compiler
                 instantiate_expression.members.empty() &&
                 (is_pointer(underlying_type.value()) || std::holds_alternative<iris::Constant_array_type>(underlying_type->data));
 
-            if (is_zero_initialized || is_uninitialized || is_zero_filled_by_default)
+            if (is_uninitialized)
+            {
+                std::optional<std::string_view> const address = find_address(parameters.declaration_database, underlying_type.value(), 0);
+                if (address.has_value())
+                    report(expression.source_range, std::format("'uninitialized' leaves a {} with an unknown address or length. Give it a value, or do it in an unsafe block.", address.value()));
+            }
+            else if (is_zero_initialized || is_zero_filled_by_default)
             {
                 std::optional<Non_null_kind> const kind = find_non_null_value(parameters.declaration_database, underlying_type.value(), 0);
                 if (kind.has_value())
@@ -3997,10 +4098,7 @@ namespace iris::compiler
                     std::string_view const value_name = is_c_string ? "C_string" : "pointer";
                     std::string_view const optional_name = is_c_string ? "Optional::<C_string>" : "Optional::<*T>";
 
-                    if (is_uninitialized)
-                        report(expression.source_range, std::format("'uninitialized' leaves a {} with an unknown address. Give it a value, use {}, or do it in an unsafe block.", value_name, optional_name));
-                    else
-                        report(expression.source_range, std::format("'{}' makes a {} null. Give it a value, use {}, or do it in an unsafe block.", is_zero_initialized ? "zero_initialized" : "{}", value_name, optional_name));
+                    report(expression.source_range, std::format("'{}' makes a {} null. Give it a value, use {}, or do it in an unsafe block.", is_zero_initialized ? "zero_initialized" : "{}", value_name, optional_name));
                 }
             }
 

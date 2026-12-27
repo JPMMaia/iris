@@ -829,7 +829,7 @@ namespace iris
     {
         iris::Function_declaration const input = {};
 
-        std::pmr::string const expected = "{\"dependencies\":{\"elements\":[],\"size\":0},\"input_parameter_names\":{\"elements\":[],\"size\":0},\"is_test\":false,\"lifetime_checking\":\"Checked\",\"linkage\":\"External\",\"name\":\"\",\"output_parameter_names\":{\"elements\":[],\"size\":0},\"postconditions\":{\"elements\":[],\"size\":0},\"preconditions\":{\"elements\":[],\"size\":0},\"type\":{\"input_parameter_types\":{\"elements\":[],\"size\":0},\"is_variadic\":false,\"output_parameter_types\":{\"elements\":[],\"size\":0}}}";
+        std::pmr::string const expected = "{\"dependencies\":{\"elements\":[],\"size\":0},\"input_parameter_names\":{\"elements\":[],\"size\":0},\"invalidations\":{\"elements\":[],\"size\":0},\"is_test\":false,\"lifetime_checking\":\"Checked\",\"linkage\":\"External\",\"name\":\"\",\"output_parameter_names\":{\"elements\":[],\"size\":0},\"postconditions\":{\"elements\":[],\"size\":0},\"preconditions\":{\"elements\":[],\"size\":0},\"type\":{\"input_parameter_types\":{\"elements\":[],\"size\":0},\"is_variadic\":false,\"output_parameter_types\":{\"elements\":[],\"size\":0}}}";
 
         std::pmr::string const actual = iris::json::write(input);
 
@@ -1681,6 +1681,7 @@ namespace iris
                             "is_test": false,
                             "preconditions": {{"size": 0, "elements": []}},
                             "dependencies": {{"size": 0, "elements": []}},
+                            "invalidations": {{"size": 0, "elements": []}},
                             "lifetime_checking": "Checked",
                             "postconditions": {{"size": 0, "elements": []}}
                         }}

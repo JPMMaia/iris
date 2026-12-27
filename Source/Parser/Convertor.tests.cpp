@@ -781,6 +781,11 @@ namespace iris::parser
         test_convertor("lifetimes.iris");
     }
 
+    TEST_CASE("Converts invalidation.iris", "[Convertor][Lifetimes]")
+    {
+        test_convertor("invalidation.iris");
+    }
+
     TEST_CASE("Converts memory_safety.iris", "[Convertor][Memory_safety]")
     {
         std::string_view const input_file = "memory_safety.iris";

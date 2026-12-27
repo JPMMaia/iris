@@ -143,6 +143,22 @@ function start(allocator: *Allocator, value: *Int32) -> (job: *mutable Job)
 }
 ```
 
+### Invalidation
+
+A pointer into an array dies when the array moves its elements. A function that does this declares it with [`where array is_invalidated`](../language/functions.md#lifetime-clauses), and its callers may not use a pointer that they obtained before the call:
+
+```iris
+var first = get(&array, 0u64);
+push(&array, 1);
+use(*first);    // error: 'first' may point into 'array', which 'push' invalidated on line 2. Get it again after the call.
+```
+
+The order of the statements matters here, unlike in the rules above. Assigning `first` again after `push` makes it valid, and a branch that returns does not affect what comes after it. In a loop, a pointer from before the loop is dead from the second iteration on.
+
+An argument that was obtained from the invalidated input is an error too, since the function may read it after it moved the elements. When the function does not, as in `remove(list, node)`, declare both: `where list is_invalidated` and `where node is_invalidated`.
+
+The compiler does not check that a function which replaces or frees memory itself has the clause. It is required only when the function calls another one that invalidates its input.
+
 ### C Functions and Handles
 
 The result of a C function points into the parameters that the header marks with Clang's `lifetimebound`, or that the artifact lists under [`lifetimes`](../interop/importing-c.md#result-lifetimes). The results of other C functions are trusted.
@@ -152,8 +168,9 @@ A pointer to a C type that is only declared, such as a Vulkan handle, does not c
 ### What Is Not Checked
 
 - C functions without `lifetimebound` or an entry in `lifetimes`: their results are trusted. What a C function stores is never checked.
-- Memory that is freed or moved while a pointer to it exists, such as the elements of an array that grows.
-- What a function pointer or a lambda stores through its parameters, since their types have no clauses.
+- Memory that is freed or moved by a function without an `is_invalidated` clause.
+- What a function pointer or a lambda stores or invalidates through its parameters, since their types have no clauses.
+- Invalidated pointers that are stored behind another pointer or in a global variable.
 
 Nothing is reported inside an `unsafe` block, but a pointer that was stored in one is still followed after it.
 
@@ -165,10 +182,21 @@ A `*T`, a `*mutable T` and a `C_string` are never null. A pointer that may be nu
 |---|---|
 | `null` where a `*T` is expected: a variable, argument, return value, struct member or default | `Optional::<*T>` |
 | `pointer == null` and `pointer != null` of a `*T`, whose result is always the same | remove it, or make the pointer an `Optional::<*T>` |
-| `zero_initialized` or `uninitialized` of a type that contains a `*T` or a `C_string` | give it a value, or make it an `Optional` |
+| `zero_initialized` of a type that contains a `*T` or a `C_string` | give it a value, or make it an `Optional` |
 | `{}` of a `*T`, or of an array of them, and `[]` for an array of them | give every element a value, or use `Optional::<*T>` elements |
 | instantiating a struct of an unchecked module without giving a value to a `*T` member that defaults to `null` | give the member a value |
 
 A struct member needs a default value, and `null` isn't one for a `*T`. Declare the member as an `Optional::<*T>` when there is nothing else to point it at.
 
 Converting an `Optional::<*T>` to a `*T` without reading `.value` is a type error at every level. Function pointers may be null: check them before calling them.
+
+## Uninitialized Memory
+
+A variable always needs an initial value. `uninitialized {}` and `create_stack_array_uninitialized` leave the memory as it was, which is only a logic error for numbers but corrupts memory for an address or a length. So a checked module rejects both for a type that contains a pointer, a function pointer, a lambda, a `C_string`, a slice, a view or a `Fixed_capacity_array`, also inside an `Optional`, a struct, a union or an array:
+
+| Operation | Use instead |
+|---|---|
+| `uninitialized {}` of such a type | give it a value, or `{}` when it has defaults |
+| `create_stack_array_uninitialized::<T>(length)` of such a type | a `Constant_array` or `Fixed_capacity_array`, or an `unsafe` block when a C function fills it |
+
+`explicit {}` requires a value for every member, even for those with a default.

@@ -17,10 +17,10 @@ This document orders the work. Each phase gets its own detailed plan in `Plans/`
 |---|---|---|
 | Out of bounds | Large | **Mostly covered.** Runtime checks are on by default (`--no-bounds-checks` disables them) for slices, constant arrays, `Fixed_capacity_array`, SoA arrays/views and SIMD lanes (`Expressions.cpp`, `create_bounds_check_instructions`). **Not covered:** indexing a raw pointer (`pointer[i]`) and `offset_pointer` |
 | Heap use-after-free / double free | Large, often the largest in C++ | Not covered |
-| Invalidation (pointer into storage that moved) | Medium | Not covered |
+| Invalidation (pointer into storage that moved) | Medium | Covered since phase 5 for functions with an `is_invalidated` clause, except through function pointers, C functions and pointers stored behind another pointer |
 | Null dereference | Medium | Covered since phase 4: `*T` is never null in a checked module, and C pointers are imported as `Optional::<*T>`. Function pointers are still nullable |
-| Uninitialized reads | Small to medium | **Mostly covered.** Variable declarations need an initializer. Opt-outs exist: `uninitialized` instantiation and `create_stack_array_uninitialized` |
-| Dangling stack pointers | Small | Covered since phase 3, except pointers stored through a parameter of a called function, and C functions |
+| Uninitialized reads | Small to medium | Covered since phase 5 for everything that holds an address or a length. Variable declarations need an initializer. `uninitialized` instantiation and `create_stack_array_uninitialized` are allowed for other types |
+| Dangling stack pointers | Small | Covered since phase 3, except what C functions and function pointers store |
 | Type confusion (union reads, casts) | Small | Not covered |
 | Data races | Varies | Out of scope for this roadmap |
 
@@ -177,8 +177,7 @@ Then the rules, in `checked` modules:
 
 ## Phase 3: Stack lifetimes - Done
 
-**Done in the compiler, the standard library and the Examples.** rts-game is not migrated yet: 890 of
-its functions need a clause.
+**Done in the compiler, the standard library, the Examples and rts-game.**
 
 `Plans/lifetimes.md`: `where result depends_on a, b`, `where result is_independent`, and the
 `Lifetime_analysis` pass.
@@ -214,28 +213,39 @@ what was built. rts-game is not migrated yet. Function pointers stay nullable.
 
 **Payoff:** medium-high. **Effort:** medium (mostly migration).
 
-## Phase 5: Explicit uninitialized memory, and invalidation
+## Phase 5: Explicit uninitialized memory, and invalidation - Done
 
-**Uninitialized memory.** The default is already safe. In `checked` modules:
+**Done in the compiler and the Examples.** rts-game has no `is_invalidated` clauses yet.
+
+**Uninitialized memory.** The default was already safe. In `checked` modules:
 - `uninitialized` instantiation and `create_stack_array_uninitialized` are errors when the type
-  contains pointers. Reading garbage integers is a logic bug; reading garbage pointers is memory
-  corruption. Pointer-free types stay allowed.
-- Verify that `explicit` instantiation requires every member without a default.
+  contains an address, or a length that bounds checks trust. Reading garbage integers is a logic bug;
+  reading garbage pointers is memory corruption. Other types stay allowed.
+- `explicit` instantiation requires every member, even those with a default.
 
 **Invalidation.** A pointer into storage that a mutation moves or frees, such as a dynamic array that
 is resized or cleared:
 
 ```iris
 function push(array: *mutable Dynamic_array, value: Int32) -> ()
-    where invalidates array;
+    where array is_invalidated;
+
+function reset(allocator: *mutable Linear_allocator) -> ()
+    where *allocator is_invalidated;
 ```
 
-- Builds on phase 3's origin tracking: after a call that `invalidates x`, any live value with an
-  origin borrowed from `x` is dead. Using it afterwards is an error.
-- `get(array, i)` already has `result depends_on array` through phase 3, so the analysis knows what
-  borrows from `x`.
-- Precise handling (a pointer re-fetched after `push`) needs the liveness-based checking listed under
-  future work in the lifetimes plan. Consider doing that upgrade here.
+- `where x is_invalidated`: after the call, any value borrowed from `x` is dead, and using it is an
+  error. `x` itself stays valid.
+- `where *x is_invalidated`: only memory obtained through `depends_on *x` is dead, so an `Allocator`
+  made from an arena survives a reset of the arena.
+- Builds on phase 3's origin tracking. Each origin also says how many loads and calls are between the
+  variable and the value, which tells `&array` from `get(&array, i)`, and which member it came from.
+- Functions that call something with the clause are checked a second time, as a graph of blocks that
+  follows the order of the statements. So a pointer that is fetched again after `push` is valid.
+- A function that passes its own input to an invalidating function needs the clause. The function that
+  replaces or frees the memory itself is trusted to declare it (decided).
+- Still open: clauses on function pointer and lambda types and on C functions, and pointers stored
+  behind another pointer. Scope escapes are still lexical (see Precision in the lifetimes plan).
 
 **Payoff:** low (uninitialized) + medium (invalidation). **Effort:** small + medium.
 
@@ -249,7 +259,7 @@ The largest remaining class, and the one real design fork:
 - Fits game code like rts-game well, works across C (handles are plain integers), and needs almost
   no new language machinery.
 - Phases 3 and 5 complete it: a pointer obtained from `get(pool, handle)` `depends_on pool`, and
-  `destroy(pool, handle)` `invalidates pool`, so the pointer can't survive a deletion.
+  `destroy(pool, handle)` has `where pool is_invalidated`, so the pointer can't survive a deletion.
 - Raw `allocate`/`deallocate` stays available in `unchecked` modules (the allocators themselves).
 
 **Option B: ownership.**
@@ -284,9 +294,9 @@ per platform).
 | 1 | 0. Safety levels and `unsafe` blocks | — | Enables everything | Small |
 | 2 | 1. Runtime check switches | — | Control over cost | Small |
 | 3 | 2. Spatial safety (string view, slices, then rules) | 0 | High | Medium |
-| 4 | 3. Stack lifetimes (done, except migrating rts-game) | 0 | Medium (foundation) | Medium-large |
+| 4 | 3. Stack lifetimes (done) | 0 | Medium (foundation) | Medium-large |
 | 5 | 4. Non-null pointers (done, except migrating rts-game) | 0, 1 | Medium-high | Medium |
-| 6 | 5. Uninitialized + invalidation | 0, 3 | Low + medium | Small + medium |
+| 6 | 5. Uninitialized + invalidation (done) | 0, 3 | Low + medium | Small + medium |
 | 7 | 6A. Generational handles | 1, 3, 5 | High | Medium |
 | — | Sanitizer builds | — | Medium (testing) | Small–medium |
 | later | 6B. Ownership | 3, 5 | High | Large |

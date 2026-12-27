@@ -5272,7 +5272,7 @@ export function run() -> ()
         return
         {
             create(create_source_range(16, 20, 16, 39), "'zero_initialized' makes a C_string null. Give it a value, use Optional::<C_string>, or do it in an unsafe block."),
-            create(create_source_range(17, 20, 17, 36), "'uninitialized' leaves a C_string with an unknown address. Give it a value, use Optional::<C_string>, or do it in an unsafe block."),
+            create(create_source_range(17, 20, 17, 36), "'uninitialized' leaves a C_string with an unknown address or length. Give it a value, or do it in an unsafe block."),
         };
     }
 
@@ -5282,6 +5282,81 @@ export function run() -> ()
         test_validate_module(create_c_string_zero_initialized_input("warn", false), {}, create_c_string_zero_initialized_diagnostics(Diagnostic_severity::Warning));
         test_validate_and_compile(create_c_string_zero_initialized_input("unchecked", false));
         test_validate_and_compile(create_c_string_zero_initialized_input("checked", true));
+    }
+
+    // `{0}` is the safety level, and `{1}` and `{2}` surround the body.
+    static std::string create_uninitialized_input(std::string_view const level, std::string_view const begin, std::string_view const end)
+    {
+        return std::format(R"(@memory_safety("{0}")
+module Test;
+
+struct Plain {{ value: Int32 = 0; values: Constant_array::<Float32, 4> = []; }}
+struct Nullable {{ pointer: Optional::<*Int32> = null; }}
+struct Nested {{ inner: Nullable = {{}}; }}
+struct Callback {{ call: function<() -> ()> = null; }}
+type_constructor Generic(T: Type) {{ return struct {{ value: T = {{}}; }}; }}
+
+export function run(length: Uint64) -> ()
+{{ {1}
+    var a: Plain = uninitialized {{}};
+    var b: Generic::<Int32> = uninitialized {{}};
+    var c = create_stack_array_uninitialized::<Plain>(length);
+    var d: Nullable = zero_initialized {{}};
+    var e: Nullable = uninitialized {{}};
+    var f: Nested = uninitialized {{}};
+    var g: Callback = uninitialized {{}};
+    var h: Array_slice::<Int32> = uninitialized {{}};
+    var i: String_view = uninitialized {{}};
+    var j: Generic::<Array_slice::<Int32>> = uninitialized {{}};
+    var k: Constant_array::<Nullable, 2> = uninitialized {{}};
+    var l = create_stack_array_uninitialized::<*Int32>(length);
+    var m = create_stack_array_uninitialized::<Nested>(length);
+{2} }}
+)", level, begin, end);
+    }
+
+    static std::vector<std::string> find_uninitialized_diagnostics(std::string_view const level, std::string_view const begin, std::string_view const end, Diagnostic_severity const severity)
+    {
+        std::string const input = create_uninitialized_input(level, begin, end);
+        REQUIRE(parse_and_collect_parser_diagnostics(input).empty());
+
+        std::vector<std::string> messages;
+        for (iris::compiler::Diagnostic const& diagnostic : validate_module_text(input, {}))
+        {
+            CHECK(diagnostic.severity == severity);
+            messages.push_back(std::format("{}: {}", diagnostic.range.start.line, std::string_view{diagnostic.message}));
+        }
+        return messages;
+    }
+
+    TEST_CASE("Validates uninitialized memory that holds an address", "[Validation][Memory_safety]")
+    {
+        auto const create_message = [](int const line, std::string_view const name) -> std::string
+        {
+            return std::format("{}: 'uninitialized' leaves a {} with an unknown address or length. Give it a value, or do it in an unsafe block.", line, name);
+        };
+        auto const create_array_message = [](int const line, std::string_view const name) -> std::string
+        {
+            return std::format("{}: 'create_stack_array_uninitialized' leaves a {} in each element with an unknown address or length. Use an array with values, or do it in an unsafe block.", line, name);
+        };
+
+        std::vector<std::string> const expected
+        {
+            create_message(16, "pointer"),
+            create_message(17, "pointer"),
+            create_message(18, "function pointer"),
+            create_message(19, "slice"),
+            create_message(20, "String_view"),
+            create_message(21, "slice"),
+            create_message(22, "pointer"),
+            create_array_message(23, "pointer"),
+            create_array_message(24, "pointer"),
+        };
+
+        CHECK(find_uninitialized_diagnostics("checked", "", "", Diagnostic_severity::Error) == expected);
+        CHECK(find_uninitialized_diagnostics("warn", "", "", Diagnostic_severity::Warning) == expected);
+        CHECK(find_uninitialized_diagnostics("unchecked", "", "", Diagnostic_severity::Error).empty());
+        CHECK(find_uninitialized_diagnostics("checked", "unsafe {", "}", Diagnostic_severity::Error).empty());
     }
 
     TEST_CASE("Validates the C_string builtins", "[Validation][C_string]")
@@ -14559,7 +14634,7 @@ export function run(pointer: *Int32) -> ()
             create(create_source_range(29, 13, 29, 28), "A pointer is never null, so this comparison is always true. Use Optional::<*T> for a pointer that may be null."),
             create(create_source_range(30, 21, 30, 23), "'{}' makes a pointer null. Give it a value, use Optional::<*T>, or do it in an unsafe block."),
             create(create_source_range(31, 19, 31, 38), "'zero_initialized' makes a pointer null. Give it a value, use Optional::<*T>, or do it in an unsafe block."),
-            create(create_source_range(32, 19, 32, 35), "'uninitialized' leaves a pointer with an unknown address. Give it a value, use Optional::<*T>, or do it in an unsafe block."),
+            create(create_source_range(32, 19, 32, 35), "'uninitialized' leaves a pointer with an unknown address or length. Give it a value, or do it in an unsafe block."),
             create(create_source_range(33, 42, 33, 44), "'{}' makes a pointer null. Give it a value, use Optional::<*T>, or do it in an unsafe block."),
             create(create_source_range(34, 42, 34, 44), "'[]' fills the array with null pointers. Give every element a value, use Optional::<*T> elements, or do it in an unsafe block."),
             create(create_source_range(35, 42, 35, 54), null_message),

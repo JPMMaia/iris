@@ -1,0 +1,44 @@
+module Invalidation;
+
+struct Array
+{
+    values: Array_slice::<mutable Int32> = {};
+    length: Uint64 = 0u64;
+}
+
+// Moves the values when they do not fit in the memory of the array.
+export function push(array: *mutable Array, value: Int32) -> ()
+    where array is_invalidated;
+
+export function get_pointer(array: *Array, index: Uint64) -> (value: *Int32)
+{
+    return &array->values[index];
+}
+
+struct Linear_allocator
+{
+    memory: Array_slice::<mutable Byte> = {};
+    size_in_bytes: Uint64 = 0u64;
+}
+
+// Everything that was allocated is gone, but the allocator can be used again.
+export function reset(allocator: *mutable Linear_allocator) -> ()
+    where *allocator is_invalidated
+{
+    allocator->size_in_bytes = 0u64;
+}
+
+export function run() -> (result: Int32)
+{
+    mutable array: Array = {};
+    push(&array, 1);
+
+    mutable first = get_pointer(&array, 0u64);
+    var value = *first;
+
+    push(&array, 2);
+    // Reading '*first' here is an error: 'first' may point into 'array', which 'push' invalidated.
+
+    first = get_pointer(&array, 0u64);
+    return value + *first;
+}

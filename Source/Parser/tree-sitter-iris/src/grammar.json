@@ -1373,8 +1373,17 @@
         {
           "type": "REPEAT",
           "content": {
-            "type": "SYMBOL",
-            "name": "Function_dependency"
+            "type": "CHOICE",
+            "members": [
+              {
+                "type": "SYMBOL",
+                "name": "Function_dependency"
+              },
+              {
+                "type": "SYMBOL",
+                "name": "Function_invalidation"
+              }
+            ]
           }
         }
       ]
@@ -1640,6 +1649,44 @@
       ]
     },
     "Function_dependency_input": {
+      "type": "SEQ",
+      "members": [
+        {
+          "type": "CHOICE",
+          "members": [
+            {
+              "type": "STRING",
+              "value": "*"
+            },
+            {
+              "type": "BLANK"
+            }
+          ]
+        },
+        {
+          "type": "SYMBOL",
+          "name": "Identifier"
+        }
+      ]
+    },
+    "Function_invalidation": {
+      "type": "SEQ",
+      "members": [
+        {
+          "type": "STRING",
+          "value": "where"
+        },
+        {
+          "type": "SYMBOL",
+          "name": "Function_invalidation_input"
+        },
+        {
+          "type": "STRING",
+          "value": "is_invalidated"
+        }
+      ]
+    },
+    "Function_invalidation_input": {
       "type": "SEQ",
       "members": [
         {
@@ -3337,8 +3384,17 @@
         {
           "type": "REPEAT",
           "content": {
-            "type": "SYMBOL",
-            "name": "Function_dependency"
+            "type": "CHOICE",
+            "members": [
+              {
+                "type": "SYMBOL",
+                "name": "Function_dependency"
+              },
+              {
+                "type": "SYMBOL",
+                "name": "Function_invalidation"
+              }
+            ]
           }
         },
         {

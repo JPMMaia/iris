@@ -198,6 +198,20 @@ namespace iris
         return !declaration.output_parameter_names.empty() ? find_dependency(declaration, declaration.output_parameter_names[0]) : nullptr;
     }
 
+    Function_invalidation const* find_invalidation(
+        Function_declaration const& declaration,
+        std::string_view const parameter_name,
+        bool const is_indirection
+    )
+    {
+        auto const location = std::find_if(
+            declaration.invalidations.begin(),
+            declaration.invalidations.end(),
+            [&](Function_invalidation const& invalidation) -> bool { return invalidation.parameter_name == parameter_name && (is_indirection || !invalidation.is_indirection); }
+        );
+        return location != declaration.invalidations.end() ? &*location : nullptr;
+    }
+
     void add_result_dependency(Function_declaration& declaration, std::size_t const parameter_index)
     {
         if (declaration.output_parameter_names.empty() || parameter_index >= declaration.input_parameter_names.size())

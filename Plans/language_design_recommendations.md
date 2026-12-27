@@ -243,11 +243,10 @@ over-invalidation. Interface hashing remains worthwhile as a build-*speed* impro
 call sites (`Hash.cpp:601-687`, `Core.cppm:991`) — but it carries an under-invalidation
 risk and belongs in its own plan.
 
-**Still open, and worth filing separately:** `Types.cpp:1585-1596` silently degrades an
-unresolvable `Custom_type_reference` to a zero-field `__hl_opaque_type` instead of raising
-a diagnostic. That is the mechanism that turns a cache bug into silent memory corruption
-rather than a hard error; making it a `Compile_error` would give every *future* staleness
-bug a loud failure.
+**Fixed 2026-12-09:** `Types.cpp` silently degraded an unresolvable `Custom_type_reference`
+to a zero-field `__hl_opaque_type`, which turned a cache bug into silent memory corruption.
+It now throws a `Compile_error` ("Could not find the LLVM type of ..."), so a future
+staleness bug fails loudly.
 
 ---
 
@@ -307,10 +306,10 @@ giving it one:
   array the C ABI coerces to an integer (`Constant_array::<Bool, 4>` returned as `i32`)
   threw `read_from_different_type not implemented`, and `&(*p)[i]` / `&*p` were
   rejected as not addressable ("Compile Address Of Dereferenced Place").
-- **Still open: on SysV targets (`x86_64-pc-linux-gnu`) a large array return is
-  dropped.** `Constant_array::<Bool, 64>` returned by value compiles to `ret void` with
-  no `sret` parameter, and the caller reads an uninitialised temporary. Windows returns
-  the array directly and is correct.
+- **On SysV targets (`x86_64-pc-linux-gnu`) a large array return was dropped — fixed
+  2026-12-09.** `Constant_array::<Bool, 64>` returned by value compiled to `ret void` with
+  no `sret` parameter, and the caller read an uninitialised temporary. It now uses `sret`
+  ("Compile Array Returned By Value x86_64-pc-linux-gnu"). Windows was always correct.
 
 **Recommendation:** define temporary materialisation — a call result used in a
 position requiring an address is materialised into a compiler temporary whose

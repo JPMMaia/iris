@@ -1331,4 +1331,636 @@ function unknown_input(out: *Int32) -> ()
             }
         );
     }
+
+    // ---- Invalidation ----
+
+    // Declares an array that grows and an arena, all on the first line. So the function bodies start at line 2.
+    static void test_invalidation(
+        std::string_view const body,
+        std::vector<std::string> const& expected_diagnostics,
+        Diagnostic_severity const expected_severity = Diagnostic_severity::Error,
+        std::string_view const attribute = ""
+    )
+    {
+        std::string const declarations = std::string{attribute} + "module Test; "
+            "struct Array { values: Array_slice::<mutable Int32> = {}; length: Uint64 = 0u64; } "
+            "function push(array: *mutable Array, value: Int32) -> () where array is_invalidated; "
+            "function get(array: *Array, index: Uint64) -> (element: *mutable Int32); "
+            "function use(value: Int32) -> (); "
+            "lambda Reader() -> (value: Int32); "
+            "lambda Pointer_reader() -> (value: *Int32); "
+            "lambda Action() -> (); "
+            "struct Arena { memory: Array_slice::<mutable Byte> = {}; } "
+            "struct Allocator { arena: Optional::<*mutable Arena> = null; } "
+            "function get_allocator(arena: *mutable Arena) -> (allocator: Allocator); "
+            "function allocate(allocator: *Allocator) -> (value: *mutable Int32) where value depends_on *allocator; "
+            "function reset(arena: *mutable Arena) -> () where *arena is_invalidated; ";
+
+        test_lifetimes(declarations + std::string{body}, expected_diagnostics, expected_severity);
+    }
+
+    TEST_CASE("Invalidation rejects using a borrowed pointer after the call", "[Validation][Lifetimes][Invalidation]")
+    {
+        test_invalidation(R"(
+function element() -> ()
+{
+    mutable array: Array = {};
+    var element = get(&array, 0u64);
+    use(*element);
+    push(&array, 1);
+    use(*element);
+}
+
+function method() -> ()
+{
+    mutable array: Array = {};
+    var element = array.get(0u64);
+    array.push(1);
+    *element = 2;
+}
+
+function alias() -> ()
+{
+    mutable array: Array = {};
+    var pointer = &array;
+    var element = get(&array, 0u64);
+    push(pointer, 1);
+    use(*element);
+}
+
+function copied_slice() -> ()
+{
+    mutable array: Array = {};
+    var values = array.values;
+    var pointer = &array.values[0];
+    push(&array, 1);
+    use(values[0]);
+    use(*pointer);
+}
+
+struct View
+{
+    element: Optional::<*Int32> = null;
+    count: Int32 = 0;
+}
+
+function in_struct() -> ()
+{
+    mutable array: Array = {};
+    mutable view: View = {};
+    view.element = get(&array, 0u64);
+    push(&array, 1);
+    use(view.count);
+    use(*view.element.value);
+}
+
+function capture() -> ()
+{
+    mutable array: Array = {};
+    var element = get(&array, 0u64);
+    var read: Reader = lambda() => *element;
+    push(&array, 1);
+    use(read());
+}
+)",
+            {
+                "8: 'element' may point into 'array', which 'push' invalidated on line 7. Get it again after the call.",
+                "16: 'element' may point into 'array', which 'push' invalidated on line 15. Get it again after the call.",
+                "25: 'element' may point into 'array', which 'push' invalidated on line 24. Get it again after the call.",
+                "34: 'values' may point into 'array', which 'push' invalidated on line 33. Get it again after the call.",
+                "35: 'pointer' may point into 'array', which 'push' invalidated on line 33. Get it again after the call.",
+                "51: 'view' may point into 'array', which 'push' invalidated on line 49. Get it again after the call.",
+                "60: 'read' may point into 'array', which 'push' invalidated on line 59. Get it again after the call.",
+            }
+        );
+    }
+
+    TEST_CASE("Invalidation accepts what does not depend on the input", "[Validation][Lifetimes][Invalidation]")
+    {
+        test_invalidation(R"(
+struct State
+{
+    items: Array = {};
+    names: Array = {};
+    other: Optional::<*mutable Array> = null;
+}
+
+function same_input() -> ()
+{
+    mutable array: Array = {};
+    var pointer = &array;
+    var length = &array.length;
+    push(pointer, 1);
+    push(pointer, 2);
+    push(&array, *get(pointer, 0u64));
+    use(*length as Int32);
+}
+
+function get_again() -> ()
+{
+    mutable array: Array = {};
+    mutable element = get(&array, 0u64);
+    push(&array, 1);
+    element = get(&array, 0u64);
+    use(*element);
+}
+
+function other_input() -> ()
+{
+    mutable array: Array = {};
+    var other: Array = {};
+    var element = get(&other, 0u64);
+    push(&array, 1);
+    use(*element);
+}
+
+function other_member(state: *mutable State) -> ()
+    where state is_invalidated
+{
+    var name = get(&state->names, 0u64);
+    push(&state->items, 1);
+    use(*name);
+
+    mutable local: State = {};
+    var item = get(&local.items, 0u64);
+    push(&local.names, 1);
+    use(*item);
+}
+
+function stored_pointer(state: *mutable State) -> ()
+    where state is_invalidated
+{
+    var other = state->other.value;
+    push(other, 1);
+    push(other, 2);
+}
+
+function assigned_later() -> ()
+{
+    mutable array: Array = {};
+    var value = 1;
+    mutable element: *Int32 = &value;
+    push(&array, 1);
+    use(*element);
+    element = get(&array, 0u64);
+    use(*element);
+}
+
+function before_loop() -> ()
+{
+    mutable array: Array = {};
+    for index in 0 to 3
+    {
+        push(&array, index);
+        var element = get(&array, 0u64);
+        use(*element);
+    }
+}
+)", {});
+    }
+
+    TEST_CASE("Invalidation follows branches, loops and early exits", "[Validation][Lifetimes][Invalidation]")
+    {
+        test_invalidation(R"(
+function branch(condition: Bool) -> ()
+{
+    mutable array: Array = {};
+    var element = get(&array, 0u64);
+    if condition
+    {
+        push(&array, 1);
+    }
+    else
+    {
+        use(*element);
+    }
+    use(*element);
+}
+
+function early_return(condition: Bool) -> ()
+{
+    mutable array: Array = {};
+    var element = get(&array, 0u64);
+    if condition
+    {
+        push(&array, 1);
+        return;
+    }
+    use(*element);
+}
+
+function loop() -> ()
+{
+    mutable array: Array = {};
+    var element = get(&array, 0u64);
+    for index in 0 to 3
+    {
+        use(*element);
+        push(&array, index);
+    }
+}
+
+function loop_with_break(condition: Bool) -> ()
+{
+    mutable array: Array = {};
+    var element = get(&array, 0u64);
+    while condition
+    {
+        use(*element);
+        if condition
+        {
+            push(&array, 1);
+            break;
+        }
+    }
+}
+
+function loop_with_continue(condition: Bool) -> ()
+{
+    mutable array: Array = {};
+    var element = get(&array, 0u64);
+    while condition
+    {
+        use(*element);
+        if condition
+        {
+            push(&array, 1);
+            continue;
+        }
+    }
+}
+
+function switched(value: Int32) -> ()
+{
+    mutable array: Array = {};
+    var element = get(&array, 0u64);
+    switch value
+    {
+        case 0:
+            push(&array, 1);
+        case 1:
+            use(*element);
+            break;
+        case 2:
+            push(&array, 1);
+            break;
+        default:
+            use(*element);
+            return;
+    }
+    use(*element);
+}
+
+function ternary(condition: Bool) -> ()
+{
+    mutable array: Array = {};
+    var element = get(&array, 0u64);
+    mutable last = element;
+    push(&array, 1);
+    last = condition ? get(&array, 0u64) : element;
+}
+)",
+            {
+                "14: 'element' may point into 'array', which 'push' invalidated on line 8. Get it again after the call.",
+                "35: 'element' may point into 'array', which 'push' invalidated on line 36. Get it again after the call.",
+                "61: 'element' may point into 'array', which 'push' invalidated on line 64. Get it again after the call.",
+                "79: 'element' may point into 'array', which 'push' invalidated on line 77. Get it again after the call.",
+                "88: 'element' may point into 'array', which 'push' invalidated on line 77. Get it again after the call.",
+                "97: 'element' may point into 'array', which 'push' invalidated on line 96. Get it again after the call.",
+            }
+        );
+    }
+
+    TEST_CASE("Invalidation follows deferred statements", "[Validation][Lifetimes][Invalidation]")
+    {
+        test_invalidation(R"(
+function deferred_use(condition: Bool) -> ()
+{
+    mutable array: Array = {};
+    var element = get(&array, 0u64);
+    defer use(*element);
+    if condition
+    {
+        return;
+    }
+    push(&array, 1);
+}
+
+function deferred_call() -> ()
+{
+    mutable array: Array = {};
+    var element = get(&array, 0u64);
+    {
+        defer push(&array, 1);
+        use(*element);
+    }
+    use(*element);
+}
+
+function returned(array: *mutable Array) -> (element: *mutable Int32)
+    where array is_invalidated
+{
+    defer
+    {
+        push(array, 1);
+    }
+    return get(array, 0u64);
+}
+)",
+            {
+                "6: 'element' may point into 'array', which 'push' invalidated on line 11. Get it again after the call.",
+                "22: 'element' may point into 'array', which 'push' invalidated on line 19. Get it again after the call.",
+                "32: The returned value may point into 'array', which 'push' invalidated on line 30. Get it again after the call.",
+            }
+        );
+    }
+
+    TEST_CASE("Invalidation follows pipelines", "[Validation][Lifetimes][Invalidation]")
+    {
+        test_invalidation(R"(
+function run() -> ()
+{
+    mutable array: Array = {};
+    pipeline doubled(input: Int32)
+    {
+        map input * 2 => output;
+    }
+
+    for value in doubled(array.values)
+    {
+        push(&array, value);
+    }
+
+    for value in doubled(array.values)
+    {
+        use(value);
+    }
+}
+)",
+            { "10: The range of this loop may point into 'array', which 'push' invalidated on line 12. Get it again after the call." }
+        );
+    }
+
+    TEST_CASE("Invalidation of what an input points to leaves the rest valid", "[Validation][Lifetimes][Invalidation]")
+    {
+        test_invalidation(R"(
+function run() -> ()
+{
+    mutable arena: Arena = {};
+    var allocator = get_allocator(&arena);
+    var first = allocate(&allocator);
+    reset(&arena);
+    var second = allocate(&allocator);
+    use(*second);
+    use(*first);
+}
+
+struct Context
+{
+    arena: Optional::<*mutable Arena> = null;
+    allocator: Allocator = {};
+}
+
+function frame(context: *mutable Context) -> ()
+    where *context is_invalidated
+{
+    var allocator = &context->allocator;
+    var value = allocate(allocator);
+    reset(context->arena.value);
+    use(*allocate(allocator));
+    use(*value);
+}
+)",
+            { "10: 'first' may point into 'arena', which 'reset' invalidated on line 7. Get it again after the call." }
+        );
+    }
+
+    TEST_CASE("Invalidation requires a clause when a function invalidates its own input", "[Validation][Lifetimes][Invalidation]")
+    {
+        test_invalidation(R"(
+struct State
+{
+    items: Array = {};
+    arena: Arena = {};
+}
+
+function push_two(array: *mutable Array) -> ()
+{
+    push(array, 1);
+    push(array, 2);
+}
+
+function add_item(state: *mutable State) -> ()
+{
+    reset(&state->arena);
+    push(&state->items, 1);
+}
+
+function new_frame(state: *mutable State) -> ()
+{
+    reset(&state->arena);
+}
+
+function push_three(array: *mutable Array) -> ()
+    where *array is_invalidated
+{
+    push(array, 1);
+}
+
+function declared(state: *mutable State, array: *mutable Array) -> ()
+    where state is_invalidated
+    where array is_invalidated
+{
+    push(array, 1);
+    reset(&state->arena);
+}
+
+function silenced(array: *mutable Array) -> ()
+{
+    unsafe
+    {
+        push(array, 1);
+    }
+}
+
+function local() -> ()
+{
+    mutable array: Array = {};
+    push(&array, 1);
+}
+)",
+            {
+                "10: 'push' invalidates what was obtained from 'array'. Add 'where array is_invalidated' to this function, so that its callers know.",
+                "16: 'reset' invalidates what was obtained from 'state'. Add 'where state is_invalidated' to this function, so that its callers know.",
+                "22: 'reset' invalidates what was obtained from 'state'. Add 'where *state is_invalidated' to this function, so that its callers know.",
+                "28: 'push' invalidates what was obtained from 'array'. Add 'where array is_invalidated' to this function, so that its callers know.",
+            }
+        );
+    }
+
+    TEST_CASE("Invalidation rejects passing an argument that the call invalidates", "[Validation][Lifetimes][Invalidation]")
+    {
+        test_invalidation(R"(
+function push_from(array: *mutable Array, value: *Int32) -> ()
+    where array is_invalidated;
+
+function remove(array: *mutable Array, element: *Int32) -> ()
+    where array is_invalidated
+    where element is_invalidated;
+
+struct State
+{
+    items: Array = {};
+    other: Array = {};
+}
+
+function run(state: *mutable State) -> ()
+    where state is_invalidated
+{
+    mutable array: Array = {};
+    push_from(&array, get(&array, 0u64));
+    remove(&array, get(&array, 0u64));
+
+    var element = get(&array, 0u64);
+    remove(&array, element);
+    use(*element);
+
+    push_from(&state->items, get(&state->other, 0u64));
+}
+)",
+            {
+                "19: The argument 'value' may point into 'array', which 'push_from' invalidates. Pass a copy, or add 'where value is_invalidated' to 'push_from' if it does not use 'value' afterwards.",
+                "24: 'element' may point into 'array', which 'remove' invalidated on line 23. Get it again after the call.",
+            }
+        );
+    }
+
+    TEST_CASE("Invalidation follows the safety level", "[Validation][Lifetimes][Invalidation]")
+    {
+        std::string_view const body = R"(
+function run() -> ()
+{
+    mutable array: Array = {};
+    var element = get(&array, 0u64);
+    push(&array, 1);
+    unsafe
+    {
+        use(*element);
+    }
+    use(*element);
+}
+)";
+        std::vector<std::string> const expected{ "11: 'element' may point into 'array', which 'push' invalidated on line 6. Get it again after the call." };
+
+        test_invalidation(body, expected);
+        test_invalidation(body, expected, Diagnostic_severity::Warning, "@memory_safety(\"warn\") ");
+        test_invalidation(body, {}, Diagnostic_severity::Error, "@memory_safety(\"unchecked\") ");
+    }
+
+    TEST_CASE("Invalidation does not repeat or hide lifetime diagnostics", "[Validation][Lifetimes][Invalidation]")
+    {
+        test_invalidation(R"(
+function run(condition: Bool) -> (result: *Int32)
+{
+    mutable array: Array = {};
+    var x = 1;
+    var element = get(&array, 0u64);
+    push(&array, 1);
+    var read: Pointer_reader = lambda() => { var y = 1; return &y; };
+    return condition ? &x : &x;
+}
+)",
+            {
+                "8: Returning a pointer to local variable 'y', which is destroyed when the function returns.",
+                "9: Returning a pointer to local variable 'x', which is destroyed when the function returns.",
+            }
+        );
+    }
+
+    TEST_CASE("Invalidation is checked in lambdas and function constructors", "[Validation][Lifetimes][Invalidation]")
+    {
+        test_invalidation(R"(
+function_constructor grow(T: Type)
+{
+    return function (value: *mutable T) -> ()
+        where value is_invalidated
+    {
+    };
+}
+
+function run() -> ()
+{
+    mutable array: Array = {};
+    var element = get(&array, 0u64);
+    grow::<Array>(&array);
+    use(*element);
+
+    var body: Action = lambda() =>
+    {
+        mutable inner: Array = {};
+        var inner_element = get(&inner, 0u64);
+        inner.push(1);
+        use(*inner_element);
+    };
+}
+)",
+            {
+                "15: 'element' may point into 'array', which 'grow' invalidated on line 14. Get it again after the call.",
+                "22: 'inner_element' may point into 'inner', which 'push' invalidated on line 21. Get it again after the call.",
+            }
+        );
+
+        test_invalidation(R"(
+function_constructor push_twice(T: Type)
+{
+    return function (array: *mutable T) -> ()
+    {
+        push(array, 1);
+        push(array, 2);
+    };
+}
+
+function run() -> ()
+{
+    mutable array: Array = {};
+    push_twice::<Array>(&array);
+}
+)",
+            { "6: 'push' invalidates what was obtained from 'array'. Add 'where array is_invalidated' to this function, so that its callers know." }
+        );
+    }
+
+    TEST_CASE("Validates the names in an invalidation clause at every safety level", "[Validation][Lifetimes][Invalidation]")
+    {
+        for (std::string_view const level : { "checked", "unchecked" })
+        {
+            test_lifetimes(std::format(R"(@memory_safety("{}")
+module Test;
+
+function unknown(a: *Int32) -> ()
+    where missing is_invalidated;
+
+function output(a: *Int32) -> (result: *Int32)
+    where result is_invalidated;
+
+function not_a_pointer(value: Int32) -> ()
+    where value is_invalidated;
+
+function duplicate(a: *Int32) -> ()
+    where a is_invalidated
+    where *a is_invalidated;
+
+function good(a: *Int32, b: Array_slice::<Int32>) -> ()
+    where *a is_invalidated
+    where b is_invalidated;
+)", level),
+                {
+                    "5: 'missing' is not an input parameter of the function.",
+                    "8: 'result' is not an input parameter of the function.",
+                    "11: 'value' does not hold a pointer, so the function cannot invalidate what it points to.",
+                    "15: 'a' already has an 'is_invalidated' clause. 'where a is_invalidated' covers '*a' too.",
+                }
+            );
+        }
+    }
 }

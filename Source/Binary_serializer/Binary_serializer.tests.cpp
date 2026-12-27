@@ -294,6 +294,8 @@ namespace iris::binary_serializer
         declaration.dependencies.push_back({ .output_parameter_name = "second", .is_independent = true });
         declaration.dependencies.push_back({ .output_parameter_name = "a", .inputs = { { .parameter_name = "b" } }, .is_output_indirection = true });
         declaration.lifetime_checking = iris::Lifetime_checking::Trusted;
+        declaration.invalidations.push_back({ .parameter_name = "a", .source_range = iris::create_source_range(2, 1, 2, 27) });
+        declaration.invalidations.push_back({ .parameter_name = "b", .is_indirection = true });
 
         std::optional<std::pmr::vector<std::byte>> const data = serialize_module(input, {}, {});
         REQUIRE(data.has_value());
@@ -303,6 +305,7 @@ namespace iris::binary_serializer
 
         CHECK(input == output.value());
         CHECK(output->export_declarations.function_declarations[0].dependencies.size() == 3);
+        CHECK(output->export_declarations.function_declarations[0].invalidations == declaration.invalidations);
     }
 
     TEST_CASE("Test binary serialization of instanced declarations")

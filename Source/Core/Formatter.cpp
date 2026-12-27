@@ -2364,6 +2364,15 @@ namespace iris
             add_indentation(buffer, outside_indentation + 4);
             add_format_function_dependency(buffer, dependency);
         }
+
+        for (Function_invalidation const& invalidation : function_declaration.invalidations)
+        {
+            add_new_line(buffer);
+            add_indentation(buffer, outside_indentation + 4);
+            add_text(buffer, invalidation.is_indirection ? "where *" : "where ");
+            add_text(buffer, invalidation.parameter_name);
+            add_text(buffer, " is_invalidated");
+        }
     }
 
     void add_format_function_definition(

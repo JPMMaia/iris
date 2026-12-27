@@ -52,6 +52,14 @@ namespace iris
     // Returns the 'where' clause of the value that the function returns, or null.
     export Function_dependency const* find_result_dependency(Function_declaration const& declaration);
 
+    // Returns the 'where array is_invalidated' clause of an input parameter, or null. 'array' also covers
+    // '*array', so with is_indirection either one is returned.
+    export Function_invalidation const* find_invalidation(
+        Function_declaration const& declaration,
+        std::string_view parameter_name,
+        bool is_indirection
+    );
+
     // Says that the result of a C function points into some of its parameters. The names of the parameters
     // of a C function vary with the platform, so they are given by index.
     export struct C_function_lifetime

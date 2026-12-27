@@ -47,3 +47,11 @@ export function set_value(holder: *mutable Holder, value: *Int32) -> ()
 {
     holder->value = value;
 }
+
+export function replace_value(holder: *mutable Holder, other: *mutable Holder, value: *Int32) -> ()
+    where *holder depends_on value
+    where holder is_invalidated
+    where *other is_invalidated
+{
+    holder->value = value;
+}

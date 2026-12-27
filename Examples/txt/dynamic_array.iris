@@ -36,6 +36,7 @@ export function_constructor push_back(element_type: Type)
 {
     return function (instance: *mutable Dynamic_array::<element_type>, element: element_type) -> ()
         precondition "instance != null" { instance != null }
+        where instance is_invalidated
     {
         if instance->length == instance->capacity
         {

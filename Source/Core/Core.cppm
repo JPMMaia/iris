@@ -456,6 +456,18 @@ namespace iris
         friend bool operator==(Function_dependency const&, Function_dependency const&) = default;
     };
 
+    // An input whose borrowed pointers are dead after the call: 'where array is_invalidated' for all of them,
+    // or 'where *allocator is_invalidated' for the ones to memory that was allocated from it. The input itself
+    // stays valid.
+    export struct Function_invalidation
+    {
+        std::pmr::string parameter_name;
+        bool is_indirection = false;
+        std::optional<Source_range> source_range;
+
+        friend bool operator==(Function_invalidation const&, Function_invalidation const&) = default;
+    };
+
     // Whether callers can rely on a function's lifetime dependencies. Functions imported from C
     // declare none, so their results are trusted instead.
     export enum class Lifetime_checking
@@ -481,6 +493,7 @@ namespace iris
         std::optional<std::pmr::vector<Source_position>> output_parameter_source_positions;
         std::pmr::vector<Function_dependency> dependencies;
         Lifetime_checking lifetime_checking = Lifetime_checking::Checked;
+        std::pmr::vector<Function_invalidation> invalidations;
 
         friend bool operator==(Function_declaration const&, Function_declaration const&) = default;
     };

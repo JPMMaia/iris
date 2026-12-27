@@ -1409,6 +1409,30 @@ namespace iris::parser
         return output;
     }
 
+    static iris::Function_invalidation node_to_function_invalidation(
+        Parse_tree const& tree,
+        Parse_node const& node,
+        std::pmr::polymorphic_allocator<> const& output_allocator
+    )
+    {
+        iris::Function_invalidation output
+        {
+            .parameter_name = std::pmr::string{output_allocator},
+            .source_range = get_node_source_range(node),
+        };
+
+        std::optional<Parse_node> const input_node = get_child_node(tree, node, "Function_invalidation_input");
+        if (input_node.has_value())
+        {
+            std::optional<Parse_node> const name_node = get_child_node(tree, input_node.value(), "Identifier");
+            if (name_node.has_value())
+                output.parameter_name = create_string(get_node_value(tree, name_node.value()), output_allocator);
+            output.is_indirection = get_node_value(tree, input_node.value()).starts_with('*');
+        }
+
+        return output;
+    }
+
     iris::Function_declaration node_to_function_declaration(
         Module_info const& module_info,
         Parse_tree const& tree,
@@ -1496,6 +1520,12 @@ namespace iris::parser
         output.dependencies.reserve(dependency_nodes.size());
         for (Parse_node const& dependency_node : dependency_nodes)
             output.dependencies.push_back(node_to_function_dependency(tree, dependency_node, output_allocator, temporaries_allocator));
+
+        std::pmr::vector<Parse_node> const invalidation_nodes = get_child_nodes(tree, node, "Function_invalidation", temporaries_allocator);
+        output.invalidations = std::pmr::vector<iris::Function_invalidation>{output_allocator};
+        output.invalidations.reserve(invalidation_nodes.size());
+        for (Parse_node const& invalidation_node : invalidation_nodes)
+            output.invalidations.push_back(node_to_function_invalidation(tree, invalidation_node, output_allocator));
         
         return output;
     }

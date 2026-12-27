@@ -965,6 +965,24 @@ namespace iris::json
     }
 
     EXPORT template <>
+    JSON to_json(Function_invalidation const& value)
+    {
+        JSON data;
+        data["parameter_name"] = to_json(value.parameter_name);
+        data["is_indirection"] = to_json(value.is_indirection);
+        if (value.source_range.has_value()) data["source_range"] = to_json(value.source_range);
+        return data;
+    }
+
+    EXPORT template <>
+    void from_json(JSON const& data, Function_invalidation& value)
+    {
+        from_json(data.at("parameter_name"), value.parameter_name);
+        from_json(data.at("is_indirection"), value.is_indirection);
+        if (data.contains("source_range")) from_json(data.at("source_range"), value.source_range);
+    }
+
+    EXPORT template <>
     JSON to_json(Function_declaration const& value)
     {
         JSON data;
@@ -983,6 +1001,7 @@ namespace iris::json
         if (value.output_parameter_source_positions.has_value()) data["output_parameter_source_positions"] = to_json(value.output_parameter_source_positions);
         data["dependencies"] = to_json(value.dependencies);
         data["lifetime_checking"] = to_json(value.lifetime_checking);
+        data["invalidations"] = to_json(value.invalidations);
         return data;
     }
 
@@ -1004,6 +1023,7 @@ namespace iris::json
         if (data.contains("output_parameter_source_positions")) from_json(data.at("output_parameter_source_positions"), value.output_parameter_source_positions);
         if (data.contains("dependencies")) from_json(data.at("dependencies"), value.dependencies);
         from_json(data.at("lifetime_checking"), value.lifetime_checking);
+        if (data.contains("invalidations")) from_json(data.at("invalidations"), value.invalidations);
     }
 
     EXPORT template <>
