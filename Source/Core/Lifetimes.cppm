@@ -19,6 +19,13 @@ namespace iris
 
         bool any_holds_pointer(std::span<Type_reference const> types);
 
+        // Whether a value of the type can point at memory that something else owns. A value whose only pointers
+        // are owned cannot, so it stays valid whatever happens to the inputs of the function that returned it.
+        bool may_borrow(Type_reference const& type);
+
+        // Like is_owned_type, but remembers the answer for each declared type.
+        bool is_owned(Type_reference const& type);
+
     private:
         template <typename Function_t>
         bool find_or_compute(std::string key, Function_t const& compute);
@@ -29,9 +36,14 @@ namespace iris
 
         Declaration_database const& m_declaration_database;
         std::unordered_map<std::string, bool> m_results;
+        std::unordered_map<std::string, bool> m_owned_results;
         // For each forward declared type, whether no module defines it.
         std::unordered_map<std::string, bool> m_opaque_types;
     };
+
+    // Whether a value of this type owns memory, directly or in a member: '*owned T', 'Array_slice::<owned T>',
+    // 'Soa_array_view::<owned T>', and everything that has one inside it. Such a value is moved, never copied.
+    export bool is_owned_type(Declaration_database const& declaration_database, Type_reference const& type);
 
     // Whether the clause lists the parameter. With is_indirection, 'input' also covers '*input': what a
     // value points to lives at least as long as the value.

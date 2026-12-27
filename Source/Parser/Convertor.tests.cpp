@@ -792,6 +792,11 @@ namespace iris::parser
         test_convertor(input_file);
     }
 
+    TEST_CASE("Ownership", "[Convertor]")
+    {
+        std::string_view const input_file = "ownership.iris";
+        test_convertor(input_file);
+    }
 
     TEST_CASE("Parses integer type names", "[Convertor][Type_name]")
     {

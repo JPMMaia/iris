@@ -3495,7 +3495,15 @@
     "named": false
   },
   {
+    "type": "move",
+    "named": false
+  },
+  {
     "type": "mutable",
+    "named": false
+  },
+  {
+    "type": "owned",
     "named": false
   },
   {

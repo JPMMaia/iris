@@ -125,10 +125,13 @@ namespace iris
         friend bool operator==(Decimal_type const& lhs, Decimal_type const& rhs) = default;
     };
 
+    // With is_owned, the slice is the only owner of its memory: 'Array_slice::<owned T>'. It is mutable too, and
+    // it is moved instead of copied. The same applies to Pointer_type and Soa_array_view_type.
     export struct Array_slice_type
     {
         std::pmr::vector<Type_reference> element_type;
         bool is_mutable;
+        bool is_owned = false;
 
         friend bool operator==(Array_slice_type const& lhs, Array_slice_type const& rhs) = default;
     };
@@ -174,6 +177,7 @@ namespace iris
     {
         std::pmr::vector<Type_reference> element_type;
         bool is_mutable;
+        bool is_owned = false;
 
         friend bool operator==(Pointer_type const& lhs, Pointer_type const& rhs) = default;
     };
@@ -229,6 +233,7 @@ namespace iris
     {
         std::pmr::vector<Type_reference> value_type;
         bool is_mutable;
+        bool is_owned = false;
 
         friend bool operator==(Soa_array_view_type const&, Soa_array_view_type const&) = default;
     };
@@ -947,7 +952,8 @@ namespace iris
         Pre_decrement,
         Post_decrement,
         Indirection,
-        Address_of
+        Address_of,
+        Move
     };
 
     export struct Unary_expression

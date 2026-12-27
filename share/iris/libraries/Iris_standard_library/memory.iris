@@ -1,0 +1,34 @@
+module iris.memory;
+
+// Helpers for values that own memory: '*owned T', 'Array_slice::<owned T>', and structs that have one.
+
+// Moves the value out of place, and leaves '{}' behind. 'move' only takes whole variables, so this is how to move
+// something out of a member, an element, a global or memory behind a pointer.
+export function_constructor take(T: Type)
+{
+    return function (place: *mutable T) -> (value: T)
+        where value depends_on *place
+        where place is_invalidated
+    {
+        unsafe
+        {
+            // The place is emptied before anything else can read it, so there is still one owner.
+            var value = *place;
+            *place = {};
+            return move value;
+        }
+    };
+}
+
+// Says that the memory of value is freed, or that something else frees it, so that it is not reported as a leak.
+// It does not free anything. Allocators call it after they freed the memory: 'release(move value)'.
+export function_constructor release(T: Type)
+{
+    return function (value: T) -> ()
+    {
+        unsafe
+        {
+            return;
+        }
+    };
+}

@@ -78,6 +78,83 @@ namespace iris
         return false;
     }
 
+    bool Pointer_type_cache::is_owned(Type_reference const& type)
+    {
+        if (!holds_pointer(type))
+            return false;
+
+        std::string key;
+        if (std::holds_alternative<Custom_type_reference>(type.data))
+        {
+            Custom_type_reference const& custom_type = std::get<Custom_type_reference>(type.data);
+            key = std::format("{}.{}", std::string_view{custom_type.module_reference.name}, std::string_view{custom_type.name});
+        }
+        else if (std::holds_alternative<Type_instance>(type.data))
+        {
+            Type_instance const& type_instance = std::get<Type_instance>(type.data);
+            key = std::format("{}.{}", std::string_view{type_instance.type_constructor.module_reference.name}, std::string_view{mangle_type_instance_name(type_instance)});
+        }
+        else
+        {
+            return is_owned_type(m_declaration_database, type);
+        }
+
+        auto const location = m_owned_results.find(key);
+        if (location != m_owned_results.end())
+            return location->second;
+
+        bool const result = is_owned_type(m_declaration_database, type);
+        m_owned_results.emplace(std::move(key), result);
+        return result;
+    }
+
+    bool Pointer_type_cache::may_borrow(Type_reference const& type)
+    {
+        std::optional<Type_reference> const underlying_type = get_underlying_type(m_declaration_database, type);
+        if (!underlying_type.has_value() || !holds_pointer(underlying_type.value()))
+            return false;
+
+        Type_reference const& value = underlying_type.value();
+
+        auto const any_may_borrow = [&](std::span<Type_reference const> const types) -> bool
+        {
+            return std::any_of(types.begin(), types.end(), [&](Type_reference const& current) -> bool { return may_borrow(current); });
+        };
+
+        // What the owned memory contains may point somewhere else.
+        if (std::holds_alternative<Pointer_type>(value.data))
+            return !std::get<Pointer_type>(value.data).is_owned || any_holds_pointer(std::get<Pointer_type>(value.data).element_type);
+
+        if (std::holds_alternative<Array_slice_type>(value.data))
+            return !std::get<Array_slice_type>(value.data).is_owned || any_holds_pointer(std::get<Array_slice_type>(value.data).element_type);
+
+        if (std::holds_alternative<Soa_array_view_type>(value.data))
+            return !std::get<Soa_array_view_type>(value.data).is_owned || any_holds_pointer(std::get<Soa_array_view_type>(value.data).value_type);
+
+        if (std::holds_alternative<Optional_type>(value.data))
+            return any_may_borrow(std::get<Optional_type>(value.data).value_type);
+
+        // Without this, a type that contains itself by value, which is reported elsewhere, would never end.
+        if (!is_owned_type(m_declaration_database, value))
+            return true;
+
+        if (std::holds_alternative<Custom_type_reference>(value.data))
+        {
+            std::optional<Declaration> const declaration = find_underlying_declaration(m_declaration_database, value);
+            if (declaration.has_value() && std::holds_alternative<Struct_declaration const*>(declaration->data))
+                return any_may_borrow(std::get<Struct_declaration const*>(declaration->data)->member_types);
+        }
+
+        if (std::holds_alternative<Type_instance>(value.data))
+        {
+            Declaration_instance_storage const storage = instantiate_type_instance(m_declaration_database, std::get<Type_instance>(value.data));
+            if (std::holds_alternative<Struct_declaration>(storage.data))
+                return any_may_borrow(std::get<Struct_declaration>(storage.data).member_types);
+        }
+
+        return true;
+    }
+
     bool Pointer_type_cache::any_holds_pointer(std::span<Type_reference const> const types)
     {
         return std::any_of(types.begin(), types.end(), [&](Type_reference const& type) -> bool { return holds_pointer(type); });
@@ -164,6 +241,87 @@ namespace iris
             return any_holds_pointer(std::get<Alias_type_declaration>(storage.data).type);
 
         return false;
+    }
+
+    static bool is_owned_type(Declaration_database const& declaration_database, Type_reference const& type, std::uint32_t const depth)
+    {
+        // A type that contains itself by value is invalid, and is reported elsewhere.
+        if (depth > 16)
+            return false;
+
+        if (std::holds_alternative<Pointer_type>(type.data))
+            return std::get<Pointer_type>(type.data).is_owned;
+
+        if (std::holds_alternative<Fundamental_type>(type.data) || std::holds_alternative<Integer_type>(type.data))
+            return false;
+
+        std::optional<Type_reference> const underlying_type = get_underlying_type(declaration_database, type);
+        if (!underlying_type.has_value())
+            return false;
+
+        Type_reference const& value = underlying_type.value();
+
+        auto const any_is_owned = [&](std::span<Type_reference const> const types) -> bool
+        {
+            return std::any_of(types.begin(), types.end(), [&](Type_reference const& current) -> bool { return is_owned_type(declaration_database, current, depth + 1); });
+        };
+
+        if (std::holds_alternative<Pointer_type>(value.data))
+            return std::get<Pointer_type>(value.data).is_owned;
+
+        if (std::holds_alternative<Array_slice_type>(value.data))
+            return std::get<Array_slice_type>(value.data).is_owned;
+
+        if (std::holds_alternative<Soa_array_view_type>(value.data))
+            return std::get<Soa_array_view_type>(value.data).is_owned;
+
+        if (std::holds_alternative<Optional_type>(value.data))
+            return any_is_owned(std::get<Optional_type>(value.data).value_type);
+
+        if (std::holds_alternative<Constant_array_type>(value.data))
+            return any_is_owned(std::get<Constant_array_type>(value.data).value_type);
+
+        if (std::holds_alternative<Fixed_capacity_array_type>(value.data))
+            return any_is_owned(std::get<Fixed_capacity_array_type>(value.data).value_type);
+
+        if (std::holds_alternative<Soa_array_type>(value.data))
+            return any_is_owned(std::get<Soa_array_type>(value.data).value_type);
+
+        if (std::holds_alternative<Type_instance>(value.data))
+        {
+            Declaration_instance_storage const storage = instantiate_type_instance(declaration_database, std::get<Type_instance>(value.data));
+
+            if (std::holds_alternative<Struct_declaration>(storage.data))
+                return any_is_owned(std::get<Struct_declaration>(storage.data).member_types);
+
+            if (std::holds_alternative<Union_declaration>(storage.data))
+                return any_is_owned(std::get<Union_declaration>(storage.data).member_types);
+
+            if (std::holds_alternative<Alias_type_declaration>(storage.data))
+                return any_is_owned(std::get<Alias_type_declaration>(storage.data).type);
+
+            return false;
+        }
+
+        if (!std::holds_alternative<Custom_type_reference>(value.data))
+            return false;
+
+        std::optional<Declaration> const declaration = find_underlying_declaration(declaration_database, value);
+        if (!declaration.has_value())
+            return false;
+
+        if (std::holds_alternative<Struct_declaration const*>(declaration->data))
+            return any_is_owned(std::get<Struct_declaration const*>(declaration->data)->member_types);
+
+        if (std::holds_alternative<Union_declaration const*>(declaration->data))
+            return any_is_owned(std::get<Union_declaration const*>(declaration->data)->member_types);
+
+        return false;
+    }
+
+    bool is_owned_type(Declaration_database const& declaration_database, Type_reference const& type)
+    {
+        return is_owned_type(declaration_database, type, 0);
     }
 
     bool is_dependency_input(
@@ -299,7 +457,7 @@ namespace iris
                 indices.push_back(index);
         }
 
-        if (dependency == nullptr && indices.size() > 1)
+        if (dependency == nullptr && (indices.size() > 1 || !pointer_types.may_borrow(declaration.type.output_parameter_types[0])))
             return {};
 
         return indices;

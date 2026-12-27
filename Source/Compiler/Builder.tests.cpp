@@ -921,6 +921,45 @@ namespace iris::compiler
         }
     }
 
+    // The example allocates and frees real memory, and counts the blocks that are left.
+    TEST_CASE("Build and run Ownership in test mode", "[Builder][Ownership]")
+    {
+        iris::compiler::Target const target = iris::compiler::get_default_target();
+
+        std::pmr::vector<std::filesystem::path> const repository_paths
+        {
+            g_examples_directory / "Ownership" / "iris_repository.json"
+        };
+
+        std::pmr::vector<std::filesystem::path> const expected_output_paths
+        {
+            std::filesystem::path{"bin"} / get_binary_name("ownership.iris.test", target)
+        };
+
+        std::filesystem::path const build_directory_path = test_builder(
+            "Ownership",
+            {"app/iris_artifact.json"},
+            target,
+            repository_paths,
+            expected_output_paths,
+            std::nullopt,
+            {.is_test_mode = true},
+            {}
+        );
+
+        Test_run_output const result = run_test_executable_and_capture(
+            build_directory_path,
+            target,
+            "ownership.iris.test",
+            "",
+            "ownership_output.txt"
+        );
+
+        INFO(result.output);
+        CHECK(result.output.find("4 tests selected, 4 run, 4 passed, 0 failed (0 crashed), 0 not run") != std::string::npos);
+        CHECK(result.exit_code == 0);
+    }
+
     // Indexing a C struct member annotated with counted_by is checked against its count member.
     TEST_CASE("Build and run Counted_members in test mode", "[Builder][Counted_by]")
     {
@@ -2197,11 +2236,10 @@ namespace iris::compiler
         // Each switch affects generated code but not the parse, and leaves the output extension
         // alone so that the comparisons below are against the very same files. They are turned off
         // one after another, so every build sees a codegen identity it has not seen before.
-        std::array<std::pair<std::string_view, bool iris::compiler::Compilation_options::*>, 3> const runtime_check_switches
+        std::array<std::pair<std::string_view, bool iris::compiler::Compilation_options::*>, 2> const runtime_check_switches
         {
             std::pair{ std::string_view{"enable_bounds_checks"}, &iris::compiler::Compilation_options::enable_bounds_checks },
             std::pair{ std::string_view{"enable_optional_checks"}, &iris::compiler::Compilation_options::enable_optional_checks },
-            std::pair{ std::string_view{"enable_handle_checks"}, &iris::compiler::Compilation_options::enable_handle_checks },
         };
 
         for (auto const& [switch_name, switch_member] : runtime_check_switches)

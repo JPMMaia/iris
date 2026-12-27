@@ -1,0 +1,19 @@
+module Ownership;
+
+struct Choice
+{
+    move: Int32 = 0;
+}
+
+function move() -> ()
+{
+}
+
+function run(pointer: *owned Int32, view: Soa_array_view::<owned Choice>, optional: Optional::<*owned Int32>) -> (result: Array_slice::<owned Int32>)
+{
+    mutable choice: Choice = { move: 1 };
+    choice.move = 2;
+    var a: Array_slice::<owned Int32> = {};
+    var b = move a;
+    return move b;
+}

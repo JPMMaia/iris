@@ -290,6 +290,7 @@ namespace iris::json
             case Unary_operation::Post_decrement: return "Post_decrement";
             case Unary_operation::Indirection: return "Indirection";
             case Unary_operation::Address_of: return "Address_of";
+            case Unary_operation::Move: return "Move";
         default: return "Not";
         }
     }
@@ -307,6 +308,7 @@ namespace iris::json
         if (value == "Post_decrement") { output = Unary_operation::Post_decrement; return; }
         if (value == "Indirection") { output = Unary_operation::Indirection; return; }
         if (value == "Address_of") { output = Unary_operation::Address_of; return; }
+        if (value == "Move") { output = Unary_operation::Move; return; }
         output = Unary_operation::Not;
     }
 
@@ -412,6 +414,7 @@ namespace iris::json
         JSON data;
         data["element_type"] = to_json(value.element_type);
         data["is_mutable"] = to_json(value.is_mutable);
+        data["is_owned"] = to_json(value.is_owned);
         return data;
     }
 
@@ -420,6 +423,7 @@ namespace iris::json
     {
         if (data.contains("element_type")) from_json(data.at("element_type"), value.element_type);
         from_json(data.at("is_mutable"), value.is_mutable);
+        from_json(data.at("is_owned"), value.is_owned);
     }
 
     EXPORT template <>
@@ -506,6 +510,7 @@ namespace iris::json
         JSON data;
         data["element_type"] = to_json(value.element_type);
         data["is_mutable"] = to_json(value.is_mutable);
+        data["is_owned"] = to_json(value.is_owned);
         return data;
     }
 
@@ -514,6 +519,7 @@ namespace iris::json
     {
         if (data.contains("element_type")) from_json(data.at("element_type"), value.element_type);
         from_json(data.at("is_mutable"), value.is_mutable);
+        from_json(data.at("is_owned"), value.is_owned);
     }
 
     EXPORT template <>
@@ -616,6 +622,7 @@ namespace iris::json
         JSON data;
         data["value_type"] = to_json(value.value_type);
         data["is_mutable"] = to_json(value.is_mutable);
+        data["is_owned"] = to_json(value.is_owned);
         return data;
     }
 
@@ -624,6 +631,7 @@ namespace iris::json
     {
         if (data.contains("value_type")) from_json(data.at("value_type"), value.value_type);
         from_json(data.at("is_mutable"), value.is_mutable);
+        from_json(data.at("is_owned"), value.is_owned);
     }
 
     EXPORT template <>

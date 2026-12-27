@@ -1719,6 +1719,8 @@ namespace iris
                 return "*";
             case Unary_operation::Address_of:
                 return "&";
+            case Unary_operation::Move:
+                return "move ";
             default:
                 return "<unknown>";
         }
@@ -1954,7 +1956,9 @@ namespace iris
             Array_slice_type const& value = std::get<Array_slice_type>(type.data);
             add_text(buffer, "Array_slice::<");
 
-            if (value.is_mutable)
+            if (value.is_owned)
+                add_text(buffer, "owned ");
+            else if (value.is_mutable)
                 add_text(buffer, "mutable ");
 
             add_format_type_name(buffer, value.element_type, options);
@@ -2084,7 +2088,9 @@ namespace iris
             Pointer_type const& value = std::get<Pointer_type>(type.data);
             add_text(buffer, "*");
 
-            if (value.is_mutable)
+            if (value.is_owned)
+                add_text(buffer, "owned ");
+            else if (value.is_mutable)
                 add_text(buffer, "mutable ");
 
             add_format_type_name(buffer, value.element_type, options);
@@ -2103,7 +2109,9 @@ namespace iris
             Soa_array_view_type const& value = std::get<Soa_array_view_type>(type.data);
             add_text(buffer, "Soa_array_view::<");
 
-            if (value.is_mutable)
+            if (value.is_owned)
+                add_text(buffer, "owned ");
+            else if (value.is_mutable)
                 add_text(buffer, "mutable ");
 
             add_format_type_name(buffer, value.value_type, options);

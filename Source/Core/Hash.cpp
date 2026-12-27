@@ -131,6 +131,8 @@ namespace iris
             }
 
             update_hash(state, &data.is_mutable, sizeof(data.is_mutable));
+            if (data.is_owned)
+                update_hash(state, &data.is_owned, sizeof(data.is_owned));
         }
         else if (std::holds_alternative<iris::Builtin_type_reference>(type_reference.data))
         {
@@ -220,6 +222,8 @@ namespace iris
             }
 
             update_hash(state, &data.is_mutable, sizeof(data.is_mutable));
+            if (data.is_owned)
+                update_hash(state, &data.is_owned, sizeof(data.is_owned));
         }
         else if (std::holds_alternative<iris::Soa_array_type>(type_reference.data))
         {
@@ -242,6 +246,8 @@ namespace iris
             }
 
             update_hash(state, &data.is_mutable, sizeof(data.is_mutable));
+            if (data.is_owned)
+                update_hash(state, &data.is_owned, sizeof(data.is_owned));
         }
         else if (std::holds_alternative<iris::Type_instance>(type_reference.data))
         {

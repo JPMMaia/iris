@@ -1,0 +1,113 @@
+module ownership;
+
+import iris.memory as memory;
+import iris.slice as slice;
+import ownership.allocator as allocator;
+
+// A struct with an owned member owns memory too, so it is moved and never copied.
+struct Numbers
+{
+    values: Array_slice::<owned Int32> = {};
+    count: Uint64 = 0u64;
+}
+
+function create_numbers(capacity: Uint64) -> (numbers: Numbers)
+{
+    var values = allocator.create_array::<Int32>(capacity);
+    return { values: move values, count: 0u64 };
+}
+
+function destroy_numbers(numbers: *mutable Numbers) -> ()
+    where numbers is_invalidated
+{
+    allocator.destroy_array::<Int32>(memory.take(&numbers->values));
+    numbers->count = 0u64;
+}
+
+// Pointers into the numbers die when they are moved to a larger block.
+function push(numbers: *mutable Numbers, value: Int32) -> ()
+    where numbers is_invalidated
+{
+    if numbers->count == numbers->values.length
+    {
+        var larger = allocator.create_array::<Int32>(2u64 * numbers->count + 1u64);
+        slice.copy::<Int32>(larger, numbers->values);
+
+        allocator.destroy_array::<Int32>(memory.take(&numbers->values));
+        numbers->values = move larger;
+    }
+
+    numbers->values[numbers->count] = value;
+    numbers->count += 1u64;
+}
+
+// Borrows the slice: the caller still owns it.
+function sum(values: Array_slice::<Int32>) -> (result: Int32)
+{
+    mutable result = 0;
+    for index in 0u64 to values.length
+    {
+        result += values[index];
+    }
+    return result;
+}
+
+@test
+function test_an_owned_slice_is_borrowed_and_then_destroyed() -> ()
+{
+    var values = allocator.create_array::<Int32>(3u64);
+    values[0u64] = 1;
+    values[2u64] = 4;
+    check(sum(values) == 5);
+
+    allocator.destroy_array::<Int32>(move values);
+    check(allocator.live_count == 0);
+}
+
+@test
+function test_a_move_hands_over_the_memory() -> ()
+{
+    var first = allocator.create_array::<Int32>(1u64);
+    first[0u64] = 7;
+
+    var second = move first;
+    defer allocator.destroy_array::<Int32>(move second);
+    check(second[0u64] == 7);
+    check(allocator.live_count == 1);
+}
+
+@test
+function test_a_struct_owns_what_its_members_own() -> ()
+{
+    mutable numbers = create_numbers(1u64);
+    push(&numbers, 1);
+    push(&numbers, 2);
+    push(&numbers, 3);
+
+    mutable other = move numbers;
+    check(other.count == 3u64);
+    check(sum(other.values.view(0u64, other.count)) == 6);
+
+    destroy_numbers(&other);
+    check(allocator.live_count == 0);
+}
+
+@test
+function test_take_leaves_an_empty_value() -> ()
+{
+    mutable numbers = create_numbers(4u64);
+    var values = memory.take(&numbers.values);
+    check(numbers.values.length == 0u64);
+    check(values.length == 4u64);
+
+    // Destroying an empty slice does nothing.
+    destroy_numbers(&numbers);
+    allocator.destroy_array::<Int32>(move values);
+    check(allocator.live_count == 0);
+}
+
+@unique_name("main")
+export function main() -> (result: Int32)
+{
+    return 0;
+}

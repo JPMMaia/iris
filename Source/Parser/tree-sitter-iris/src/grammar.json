@@ -326,8 +326,17 @@
             "type": "CHOICE",
             "members": [
               {
-                "type": "STRING",
-                "value": "mutable"
+                "type": "CHOICE",
+                "members": [
+                  {
+                    "type": "STRING",
+                    "value": "mutable"
+                  },
+                  {
+                    "type": "STRING",
+                    "value": "owned"
+                  }
+                ]
               },
               {
                 "type": "BLANK"
@@ -356,8 +365,17 @@
           "type": "CHOICE",
           "members": [
             {
-              "type": "STRING",
-              "value": "mutable"
+              "type": "CHOICE",
+              "members": [
+                {
+                  "type": "STRING",
+                  "value": "mutable"
+                },
+                {
+                  "type": "STRING",
+                  "value": "owned"
+                }
+              ]
             },
             {
               "type": "BLANK"
@@ -597,8 +615,17 @@
           "type": "CHOICE",
           "members": [
             {
-              "type": "STRING",
-              "value": "mutable"
+              "type": "CHOICE",
+              "members": [
+                {
+                  "type": "STRING",
+                  "value": "mutable"
+                },
+                {
+                  "type": "STRING",
+                  "value": "owned"
+                }
+              ]
             },
             {
               "type": "BLANK"
@@ -4195,6 +4222,10 @@
         {
           "type": "STRING",
           "value": "*"
+        },
+        {
+          "type": "STRING",
+          "value": "move"
         }
       ]
     },

@@ -776,12 +776,13 @@ namespace iris::parser
         else if (type_choice == "Pointer_type")
         {
             std::optional<Parse_node> const mutable_node = get_child_node(tree, child, "mutable");
-            bool const is_mutable = mutable_node.has_value();
+            bool const is_owned = get_child_node(tree, child, "owned").has_value();
             
             iris::Pointer_type output =
             {
                 .element_type = std::pmr::vector<iris::Type_reference>{output_allocator},
-                .is_mutable = is_mutable,
+                .is_mutable = mutable_node.has_value() || is_owned,
+                .is_owned = is_owned,
             };
 
             std::optional<Parse_node> const type_node = get_child_node(tree, child, "Type");
@@ -808,7 +809,8 @@ namespace iris::parser
             iris::Array_slice_type output = {};
 
             std::optional<Parse_node> const mutable_node = get_child_node(tree, child, "mutable");
-            output.is_mutable = mutable_node.has_value();
+            output.is_owned = get_child_node(tree, child, "owned").has_value();
+            output.is_mutable = mutable_node.has_value() || output.is_owned;
 
             std::optional<Parse_node> const element_type_node = get_child_node(tree, child, "Type");
             if (element_type_node.has_value())
@@ -987,7 +989,8 @@ namespace iris::parser
             iris::Soa_array_view_type output = {};
 
             std::optional<Parse_node> const mutable_node = get_child_node(tree, child, "mutable");
-            output.is_mutable = mutable_node.has_value();
+            output.is_owned = get_child_node(tree, child, "owned").has_value();
+            output.is_mutable = mutable_node.has_value() || output.is_owned;
 
             std::optional<Parse_node> const value_type_node = get_child_node(tree, child, "Type");
             if (value_type_node.has_value())
@@ -2299,6 +2302,7 @@ namespace iris::parser
         if (operation == "--") return iris::Unary_operation::Pre_decrement;
         if (operation == "*") return iris::Unary_operation::Indirection;
         if (operation == "&") return iris::Unary_operation::Address_of;
+        if (operation == "move") return iris::Unary_operation::Move;
 
         return iris::Unary_operation::Not;
     }

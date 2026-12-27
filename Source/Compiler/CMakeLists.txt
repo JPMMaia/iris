@@ -182,6 +182,7 @@ if(BUILD_TESTING)
    target_sources(Iris_validation_tests PRIVATE
       "main.tests.cpp"
       "Lifetime_analysis.tests.cpp"
+      "Ownership.tests.cpp"
       "Validation.tests.cpp"
       "Validation_code_generation.tests.cpp"
    )

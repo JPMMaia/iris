@@ -8,6 +8,7 @@ import iris.compiler.lifetime_analysis;
 import iris.core;
 import iris.core.declarations;
 import iris.core.formatter;
+import iris.core.lifetimes;
 import iris.core.types;
 
 namespace iris::compiler
@@ -666,6 +667,27 @@ namespace iris::compiler
         return diagnostics;
     }
 
+    // Whether a pointer to the source can be used as a pointer to the destination without turning a borrowed
+    // pointer into an owned one, or the other way around, in the memory that both point to.
+    static bool has_same_ownership(
+        Declaration_database const& declaration_database,
+        iris::Type_reference const& destination,
+        iris::Type_reference const& source
+    )
+    {
+        auto const is_pointer_or_view = [](iris::Type_reference const& type) -> bool
+        {
+            return std::holds_alternative<iris::Pointer_type>(type.data) || std::holds_alternative<iris::Array_slice_type>(type.data) || std::holds_alternative<iris::Soa_array_view_type>(type.data) || std::holds_alternative<iris::Optional_type>(type.data);
+        };
+
+        std::optional<iris::Type_reference> const destination_type = get_underlying_type(declaration_database, destination);
+        std::optional<iris::Type_reference> const source_type = get_underlying_type(declaration_database, source);
+        if (!destination_type.has_value() || !source_type.has_value() || !is_pointer_or_view(destination_type.value()) || !is_pointer_or_view(source_type.value()))
+            return true;
+
+        return is_owned_type(declaration_database, destination_type.value()) == is_owned_type(declaration_database, source_type.value());
+    }
+
     bool can_assign_type(
         Declaration_database const& declaration_database,
         std::optional<iris::Type_reference> const& destination,
@@ -746,10 +768,17 @@ namespace iris::compiler
             if (destination_pointer_type.is_mutable && !source_pointer_type.is_mutable)
                 return false;
 
+            // An owned pointer converts to a borrowed one, but not the other way around.
+            if (destination_pointer_type.is_owned && !source_pointer_type.is_owned)
+                return false;
+
             if (destination_pointer_type.element_type.empty())
                 return true;
 
             if (source_pointer_type.element_type.empty())
+                return false;
+
+            if (!has_same_ownership(declaration_database, destination_pointer_type.element_type[0], source_pointer_type.element_type[0]))
                 return false;
 
             if (is_c_string_element_conversion(declaration_database, destination_pointer_type.element_type[0], source_pointer_type.element_type[0]))
@@ -765,6 +794,10 @@ namespace iris::compiler
         {
             iris::Array_slice_type const& destination_array_slice_type = std::get<iris::Array_slice_type>(destination_type.data);
 
+            // Only another owned slice can become an owned slice. The memory of an array is not allocated.
+            if (destination_array_slice_type.is_owned && !(std::holds_alternative<iris::Array_slice_type>(source_type.data) && std::get<iris::Array_slice_type>(source_type.data).is_owned))
+                return false;
+
             if (std::holds_alternative<iris::Array_slice_type>(source_type.data))
             {
                 iris::Array_slice_type const& source_array_slice_type = std::get<iris::Array_slice_type>(source_type.data);
@@ -776,6 +809,9 @@ namespace iris::compiler
                     return true;
 
                 if (destination_array_slice_type.element_type.empty() || source_array_slice_type.element_type.empty())
+                    return false;
+
+                if (!has_same_ownership(declaration_database, destination_array_slice_type.element_type[0], source_array_slice_type.element_type[0]))
                     return false;
 
                 if (destination_array_slice_type.is_mutable && is_c_string_element_conversion(declaration_database, destination_array_slice_type.element_type[0], source_array_slice_type.element_type[0]))
@@ -793,6 +829,9 @@ namespace iris::compiler
                 if (destination_array_slice_type.element_type.empty() || constant_array_type.value_type.empty())
                     return false;
 
+                if (!has_same_ownership(declaration_database, destination_array_slice_type.element_type[0], constant_array_type.value_type[0]))
+                    return false;
+
                 if (destination_array_slice_type.is_mutable && is_c_string_element_conversion(declaration_database, destination_array_slice_type.element_type[0], constant_array_type.value_type[0]))
                     return false;
 
@@ -803,6 +842,9 @@ namespace iris::compiler
                 iris::Fixed_capacity_array_type const& fixed_capacity_array_type = std::get<iris::Fixed_capacity_array_type>(source_type.data);
 
                 if (destination_array_slice_type.element_type.empty() || fixed_capacity_array_type.value_type.empty())
+                    return false;
+
+                if (!has_same_ownership(declaration_database, destination_array_slice_type.element_type[0], fixed_capacity_array_type.value_type[0]))
                     return false;
 
                 if (destination_array_slice_type.is_mutable && is_c_string_element_conversion(declaration_database, destination_array_slice_type.element_type[0], fixed_capacity_array_type.value_type[0]))
@@ -838,6 +880,9 @@ namespace iris::compiler
             iris::Soa_array_view_type const& source_soa_array_view_type = std::get<iris::Soa_array_view_type>(source_type.data);
 
             if (destination_soa_array_view_type.is_mutable && !source_soa_array_view_type.is_mutable)
+                return false;
+
+            if (destination_soa_array_view_type.is_owned && !source_soa_array_view_type.is_owned)
                 return false;
 
             if (destination_soa_array_view_type.value_type.empty() && source_soa_array_view_type.value_type.empty())
@@ -2303,6 +2348,20 @@ namespace iris::compiler
             {
                 all_names.insert(member_name);
             }
+
+            // Nothing says which member of a union is the active one, so nothing can say who owns the memory.
+            if (is_owned_type(declaration_database, declaration.member_types[member_index]))
+            {
+                std::optional<iris::compiler::Diagnostic> diagnostic = create_memory_safety_diagnostic(
+                    core_module,
+                    Scope{},
+                    declaration_database,
+                    create_source_range_from_source_position(member_source_position, member_name.size()),
+                    std::format("The union member '{}.{}' cannot own memory. Use a type without 'owned'.", declaration.name, member_name)
+                );
+                if (diagnostic.has_value())
+                    diagnostics.push_back(std::move(diagnostic.value()));
+            }
         }
 
         return diagnostics;
@@ -3321,6 +3380,10 @@ namespace iris::compiler
         Validate_expression_parameters const& parameters
     );
 
+    static std::pmr::vector<iris::compiler::Diagnostic> validate_ownership(
+        Validate_expression_parameters const& parameters
+    );
+
     std::optional<std::pair<std::string_view, iris::Instance_call_expression>> find_builtin_instance_call_expression(
         iris::Statement const& statement,
         iris::Call_expression const& expression
@@ -3556,6 +3619,9 @@ namespace iris::compiler
 
         std::pmr::vector<iris::compiler::Diagnostic> null_diagnostics = validate_null_safety(parameters);
         diagnostics.insert(diagnostics.end(), std::make_move_iterator(null_diagnostics.begin()), std::make_move_iterator(null_diagnostics.end()));
+
+        std::pmr::vector<iris::compiler::Diagnostic> ownership_diagnostics = validate_ownership(parameters);
+        diagnostics.insert(diagnostics.end(), std::make_move_iterator(ownership_diagnostics.begin()), std::make_move_iterator(ownership_diagnostics.end()));
 
         std::pmr::vector<iris::compiler::Diagnostic> safety_diagnostics = validate_spatial_safety(parameters);
         diagnostics.insert(diagnostics.end(), std::make_move_iterator(safety_diagnostics.begin()), std::make_move_iterator(safety_diagnostics.end()));
@@ -3972,6 +4038,320 @@ namespace iris::compiler
 
         std::size_t const member_index = static_cast<std::size_t>(std::distance(struct_declaration.member_names.begin(), member_location));
         return member_index < struct_declaration.member_counted_by.size() && struct_declaration.member_counted_by[member_index].has_value();
+    }
+
+    std::optional<iris::Function_pointer_type> get_function_pointer_type_from_callable(
+        Validate_expression_parameters const& parameters,
+        iris::Call_expression const& expression,
+        std::optional<iris::Type_reference> const& callable_type_optional
+    );
+
+    iris::Function_constructor const* find_function_constructor_using_call_expression(
+        std::string_view const current_module_name,
+        Declaration_database const& declaration_database,
+        Scope const& scope,
+        iris::Statement const& statement,
+        iris::Call_expression const& expression
+    );
+
+    // Whether the expression names something that still holds its value afterwards, such as a variable or a
+    // member. Using it as a value copies it. The result of a call, a literal and `move x` are not places.
+    static bool is_place(iris::Statement const& statement, std::size_t const expression_index)
+    {
+        if (expression_index >= statement.expressions.size())
+            return false;
+
+        iris::Expression const& expression = statement.expressions[expression_index];
+
+        if (std::holds_alternative<iris::Variable_expression>(expression.data) || std::holds_alternative<iris::Dereference_and_access_expression>(expression.data))
+            return true;
+
+        if (std::holds_alternative<iris::Parenthesis_expression>(expression.data))
+            return is_place(statement, std::get<iris::Parenthesis_expression>(expression.data).expression.expression_index);
+
+        if (std::holds_alternative<iris::Cast_expression>(expression.data))
+            return is_place(statement, std::get<iris::Cast_expression>(expression.data).source.expression_index);
+
+        if (std::holds_alternative<iris::Access_expression>(expression.data))
+            return is_place(statement, std::get<iris::Access_expression>(expression.data).expression.expression_index);
+
+        // The elements of a view are not in the view itself.
+        if (std::holds_alternative<iris::Access_array_expression>(expression.data))
+            return true;
+
+        return std::holds_alternative<iris::Unary_expression>(expression.data) && std::get<iris::Unary_expression>(expression.data).operation == iris::Unary_operation::Indirection;
+    }
+
+    // Finds the places that are copied when a value is stored in something of the destination type, which owns
+    // memory. An arm of a ternary and an element of an array literal are stored too.
+    static void find_owned_copies(
+        Declaration_database const& declaration_database,
+        std::optional<iris::Type_reference> const& destination_type,
+        iris::Statement const& statement,
+        std::size_t const expression_index,
+        std::vector<iris::Expression const*>& output
+    )
+    {
+        if (!destination_type.has_value() || expression_index >= statement.expressions.size())
+            return;
+
+        iris::Expression const& expression = statement.expressions[expression_index];
+
+        if (std::holds_alternative<iris::Parenthesis_expression>(expression.data))
+        {
+            find_owned_copies(declaration_database, destination_type, statement, std::get<iris::Parenthesis_expression>(expression.data).expression.expression_index, output);
+        }
+        else if (std::holds_alternative<iris::Ternary_condition_expression>(expression.data))
+        {
+            iris::Ternary_condition_expression const& ternary = std::get<iris::Ternary_condition_expression>(expression.data);
+            find_owned_copies(declaration_database, destination_type, ternary.then_statement, 0, output);
+            find_owned_copies(declaration_database, destination_type, ternary.else_statement, 0, output);
+        }
+        else if (std::holds_alternative<iris::Constant_array_expression>(expression.data))
+        {
+            std::optional<iris::Type_reference> const element_type = get_array_literal_element_type(declaration_database, destination_type);
+            for (iris::Statement const& element : std::get<iris::Constant_array_expression>(expression.data).array_data)
+                find_owned_copies(declaration_database, element_type, element, 0, output);
+        }
+        else if (is_place(statement, expression_index) && is_owned_type(declaration_database, destination_type.value()))
+        {
+            output.push_back(&expression);
+        }
+    }
+
+    // A value that owns memory has a single owner, so it is moved and never copied.
+    static std::pmr::vector<iris::compiler::Diagnostic> validate_ownership(
+        Validate_expression_parameters const& parameters
+    )
+    {
+        iris::Expression const& expression = parameters.statement.expressions[parameters.expression_index];
+        Declaration_database const& declaration_database = parameters.declaration_database;
+
+        // Expressions that the compiler generates have no source range.
+        if (!expression.source_range.has_value())
+            return {};
+
+        std::pmr::vector<iris::compiler::Diagnostic> diagnostics{parameters.temporaries_allocator};
+
+        auto const report = [&](std::optional<iris::Source_range> const& source_range, std::string_view const message) -> void
+        {
+            std::optional<iris::compiler::Diagnostic> diagnostic = create_memory_safety_diagnostic(
+                parameters.core_module,
+                parameters.scope,
+                declaration_database,
+                source_range.has_value() ? source_range : expression.source_range,
+                message
+            );
+            if (diagnostic.has_value())
+                diagnostics.push_back(std::move(diagnostic.value()));
+        };
+
+        auto const get_type = [&](iris::Expression_index const index) -> std::optional<iris::Type_reference>
+        {
+            return get_expression_type_from_type_info(parameters.expression_types, index);
+        };
+
+        auto const check_statement_value = [&](std::optional<iris::Type_reference> const& destination_type, iris::Statement const& statement, std::size_t const index) -> void
+        {
+            // Nothing can free what a call returned once only a borrow of it is left.
+            if (&statement == &parameters.statement && destination_type.has_value() && std::holds_alternative<iris::Call_expression>(statement.expressions[index].data))
+            {
+                std::optional<iris::Type_reference> const type = get_type({ index });
+                if (type.has_value() && is_owned_type(declaration_database, type.value()) && !is_owned_type(declaration_database, destination_type.value()))
+                {
+                    report(statement.expressions[index].source_range, "This call returns memory that the caller owns, and it is only borrowed here, so it is never freed. Store it in a variable that owns it first.");
+                    return;
+                }
+            }
+
+            std::vector<iris::Expression const*> copies;
+            find_owned_copies(declaration_database, destination_type, statement, index, copies);
+            for (iris::Expression const* const copy : copies)
+            {
+                if (std::holds_alternative<iris::Variable_expression>(copy->data))
+                {
+                    std::string_view const name = std::get<iris::Variable_expression>(copy->data).name;
+                    if (find_variable_from_scope(parameters.scope, name) != nullptr)
+                    {
+                        report(copy->source_range, std::format("'{0}' owns memory, so it cannot be copied. Use 'move {0}' to hand it over, or store it in a type without 'owned' to borrow it.", name));
+                        continue;
+                    }
+                }
+
+                report(copy->source_range, "This value owns memory, so it cannot be copied. Use 'take(&place)' from 'iris.memory' to move it out, or store it in a type without 'owned' to borrow it.");
+            }
+        };
+
+        auto const check_value = [&](std::optional<iris::Type_reference> const& destination_type, iris::Expression_index const source) -> void
+        {
+            check_statement_value(destination_type, parameters.statement, source.expression_index);
+        };
+
+        if (std::holds_alternative<iris::Variable_declaration_expression>(expression.data))
+        {
+            iris::Expression_index const value = std::get<iris::Variable_declaration_expression>(expression.data).right_hand_side;
+            check_value(get_type(value), value);
+        }
+        else if (std::holds_alternative<iris::Variable_declaration_with_type_expression>(expression.data))
+        {
+            iris::Variable_declaration_with_type_expression const& declaration = std::get<iris::Variable_declaration_with_type_expression>(expression.data);
+            check_value(iris::get_variable_declaration_with_type_expression_type(parameters.statement, declaration), declaration.right_hand_side);
+        }
+        else if (std::holds_alternative<iris::Assignment_expression>(expression.data))
+        {
+            iris::Assignment_expression const& assignment = std::get<iris::Assignment_expression>(expression.data);
+            if (!assignment.additional_operation.has_value())
+                check_value(get_type(assignment.left_hand_side), assignment.right_hand_side);
+        }
+        else if (std::holds_alternative<iris::Return_expression>(expression.data))
+        {
+            iris::Return_expression const& return_expression = std::get<iris::Return_expression>(expression.data);
+            if (return_expression.expression.has_value() && parameters.function_declaration != nullptr && !parameters.function_declaration->type.output_parameter_types.empty())
+                check_value(parameters.function_declaration->type.output_parameter_types[0], return_expression.expression.value());
+        }
+        else if (std::holds_alternative<iris::Instantiate_expression>(expression.data))
+        {
+            iris::Instantiate_expression const& instantiate_expression = std::get<iris::Instantiate_expression>(expression.data);
+            bool const may_copy = std::any_of(instantiate_expression.members.begin(), instantiate_expression.members.end(), [&](iris::Instantiate_member_value_pair const& pair) -> bool { return !std::holds_alternative<iris::Constant_expression>(parameters.statement.expressions[pair.value.expression_index].data); });
+            std::optional<iris::Type_reference> const type = get_type({ parameters.expression_index });
+            if (!may_copy || !type.has_value() || !is_owned_type(declaration_database, type.value()))
+                return diagnostics;
+
+            std::pmr::vector<iris::Declaration_instance_storage> temporary_storage{parameters.temporaries_allocator};
+            std::optional<Declaration> const declaration = find_declaration_to_instantiate(declaration_database, type.value(), temporary_storage);
+            if (!declaration.has_value())
+                return diagnostics;
+
+            for (Declaration_member_info const& member_info : get_declaration_member_infos(declaration.value(), parameters.temporaries_allocator))
+            {
+                for (iris::Instantiate_member_value_pair const& pair : instantiate_expression.members)
+                {
+                    if (pair.member_name == member_info.member_name)
+                        check_value(member_info.member_type, pair.value);
+                }
+            }
+        }
+        else if (std::holds_alternative<iris::Lambda_expression>(expression.data))
+        {
+            iris::Lambda_expression const& lambda_expression = std::get<iris::Lambda_expression>(expression.data);
+            for (std::pmr::string const& capture : get_lambda_captures(lambda_expression, parameters.scope))
+            {
+                Variable const* const variable = find_variable_from_scope(parameters.scope, capture);
+                if (variable != nullptr && is_owned_type(declaration_database, variable->type))
+                    report(expression.source_range, std::format("A lambda copies what it captures, and '{0}' owns memory. Capture a pointer or a slice that borrows from '{0}' instead.", std::string_view{capture}));
+            }
+
+            std::optional<iris::Lambda_type> const lambda_type = resolve_lambda_type(declaration_database, get_type({ parameters.expression_index }));
+            bool const is_inline_body = !lambda_expression.body.expressions.empty() && !std::holds_alternative<iris::Block_expression>(lambda_expression.body.expressions[0].data);
+            if (is_inline_body && lambda_type.has_value() && !lambda_type->output_parameter_types.empty())
+                check_statement_value(lambda_type->output_parameter_types[0], lambda_expression.body, 0);
+        }
+        else if (std::holds_alternative<iris::Cast_expression>(expression.data))
+        {
+            iris::Cast_expression const& cast_expression = std::get<iris::Cast_expression>(expression.data);
+            std::optional<iris::Type_reference> const source_type = get_type(cast_expression.source);
+            if (is_owned_type(declaration_database, cast_expression.destination_type) && source_type.has_value() && !is_owned_type(declaration_database, source_type.value()))
+                report(expression.source_range, "This cast makes an owner out of a pointer that does not own its memory. Do it in an unsafe block.");
+        }
+        else if (std::holds_alternative<iris::Call_expression>(expression.data))
+        {
+            iris::Call_expression const& call_expression = std::get<iris::Call_expression>(expression.data);
+
+            if (std::optional<std::pair<std::string_view, iris::Instance_call_expression>> const instance_call = find_builtin_instance_call_expression(parameters.statement, call_expression))
+            {
+                std::optional<iris::Type_reference> const type = get_type({ parameters.expression_index });
+                if (instance_call->first == "reinterpret_as" && type.has_value() && is_owned_type(declaration_database, type.value()))
+                    report(expression.source_range, "'reinterpret_as' to a type that owns memory makes a new owner. Do it in an unsafe block.");
+                return diagnostics;
+            }
+
+            // Almost no call has an argument that owns memory.
+            bool const has_owned_argument = std::any_of(
+                call_expression.arguments.begin(),
+                call_expression.arguments.end(),
+                [&](iris::Expression_index const argument) -> bool
+                {
+                    iris::Expression const& argument_expression = parameters.statement.expressions[argument.expression_index];
+                    bool const may_be_lost = is_place(parameters.statement, argument.expression_index) || std::holds_alternative<iris::Call_expression>(argument_expression.data) || std::holds_alternative<iris::Ternary_condition_expression>(argument_expression.data) || std::holds_alternative<iris::Constant_array_expression>(argument_expression.data) || std::holds_alternative<iris::Parenthesis_expression>(argument_expression.data);
+                    std::optional<iris::Type_reference> const type = may_be_lost ? get_type(argument) : std::nullopt;
+                    return type.has_value() && is_owned_type(declaration_database, type.value());
+                }
+            );
+
+            Function_constructor const* const function_constructor = find_function_constructor_using_call_expression(parameters.core_module.name, declaration_database, parameters.scope, parameters.statement, call_expression);
+            bool const has_owned_parameter = function_constructor != nullptr && visit_expressions(function_constructor->statements, [&](iris::Expression const& current, iris::Statement const&) -> bool
+            {
+                if (!std::holds_alternative<iris::Function_expression>(current.data))
+                    return false;
+
+                std::pmr::vector<iris::Type_reference> const& types = std::get<iris::Function_expression>(current.data).declaration.type.input_parameter_types;
+                return std::any_of(types.begin(), types.end(), [&](iris::Type_reference const& type) -> bool { return is_owned_type(declaration_database, type); });
+            });
+            if (!has_owned_parameter && !has_owned_argument)
+                return diagnostics;
+
+            std::optional<iris::Type_reference> const callable_type = get_type(call_expression.expression);
+            if (callable_type.has_value() && is_builtin_type_reference(callable_type.value()))
+            {
+                std::string_view const name = std::get<iris::Builtin_type_reference>(callable_type->data).value;
+                if (name == "fixed_capacity_array_push" || name == "create_optional")
+                {
+                    for (iris::Expression_index const argument : call_expression.arguments)
+                        check_value(get_type(argument), argument);
+                }
+                return diagnostics;
+            }
+
+            // The arguments of a deduced call are not checked against the parameters elsewhere, and a borrowed
+            // slice must not become an owned one.
+            std::vector<iris::Type_reference> parameter_types;
+            if (function_constructor != nullptr)
+            {
+                std::optional<Deduced_instance_call> const deduced_call = deduce_instance_call_arguments(declaration_database, parameters.core_module.name, parameters.scope, parameters.statement, call_expression, parameters.temporaries_allocator);
+                if (!deduced_call.has_value())
+                    return diagnostics;
+
+                iris::Instance_call_key const key
+                {
+                    .module_name = deduced_call->custom_type_reference.module_reference.name,
+                    .function_constructor_name = deduced_call->custom_type_reference.name,
+                    .arguments = deduced_call->arguments,
+                };
+                Function_expression const instance = create_instance_call_expression_value(deduced_call->function_constructor, deduced_call->arguments, key);
+                parameter_types.assign(instance.declaration.type.input_parameter_types.begin(), instance.declaration.type.input_parameter_types.end());
+            }
+            else if (std::optional<iris::Lambda_type> const lambda_type = resolve_lambda_type(declaration_database, callable_type); lambda_type.has_value())
+            {
+                parameter_types.assign(lambda_type->input_parameter_types.begin(), lambda_type->input_parameter_types.end());
+            }
+            else if (std::optional<iris::Function_pointer_type> const function_type = get_function_pointer_type_from_callable(parameters, call_expression, callable_type); function_type.has_value())
+            {
+                parameter_types.assign(function_type->type.input_parameter_types.begin(), function_type->type.input_parameter_types.end());
+            }
+
+            std::optional<Implicit_argument> const receiver = get_implicit_first_call_argument(parameters.statement, call_expression, parameters.scope, declaration_database);
+            std::size_t const first_parameter = receiver.has_value() ? 1 : 0;
+            for (std::size_t index = 0; index < call_expression.arguments.size() && first_parameter + index < parameter_types.size(); ++index)
+            {
+                iris::Expression_index const argument = call_expression.arguments[index];
+                iris::Type_reference const& parameter_type = parameter_types[first_parameter + index];
+
+                // Other calls check whether the argument converts to the type of the parameter.
+                if (function_constructor != nullptr && is_owned_type(declaration_database, parameter_type))
+                {
+                    std::optional<iris::Type_reference> const argument_type = get_type(argument);
+                    if (argument_type.has_value() && !is_owned_type(declaration_database, argument_type.value()) && !is_null_pointer_type(argument_type.value()))
+                    {
+                        report(parameters.statement.expressions[argument.expression_index].source_range, std::format("Argument {} must own its memory, but '{}' does not.", first_parameter + index, iris::format_type_reference(parameters.core_module.dependencies, argument_type, parameters.temporaries_allocator, parameters.temporaries_allocator)));
+                        continue;
+                    }
+                }
+
+                check_value(parameter_type, argument);
+            }
+        }
+
+        return diagnostics;
     }
 
     // Null safety rules (Plans/non_null_pointers.md): a *T is never null. They report through
@@ -8303,6 +8683,19 @@ namespace iris::compiler
             new_scope.variables.push_back(
                 create_variable(parameter_name, parameter_type, false, false, source_range)
             );
+
+            if (is_owned_type(parameters.declaration_database, parameter_type))
+            {
+                std::optional<iris::compiler::Diagnostic> diagnostic = create_memory_safety_diagnostic(
+                    parameters.core_module,
+                    parameters.scope,
+                    parameters.declaration_database,
+                    parameter_type.source_range.has_value() ? parameter_type.source_range : name_source_range,
+                    std::format("A pipeline copies its elements, and '{}' owns memory. Loop over the indices and use the elements in place instead.", parameter_name)
+                );
+                if (diagnostic.has_value())
+                    return { std::move(diagnostic.value()) };
+            }
         }
 
         bool has_map = false;
@@ -8388,6 +8781,21 @@ namespace iris::compiler
                             "Pipeline map expression must produce a value."
                         )
                     };
+                }
+
+                std::vector<iris::Expression const*> copies;
+                find_owned_copies(parameters.declaration_database, stage_type, stage.expression, 0, copies);
+                if (!copies.empty())
+                {
+                    std::optional<iris::compiler::Diagnostic> diagnostic = create_memory_safety_diagnostic(
+                        parameters.core_module,
+                        parameters.scope,
+                        parameters.declaration_database,
+                        get_statement_source_range(stage.expression),
+                        "A pipeline copies the value of a map stage, and this one owns memory."
+                    );
+                    if (diagnostic.has_value())
+                        return { std::move(diagnostic.value()) };
                 }
 
                 if (!stage.binding_name.has_value())
@@ -9730,6 +10138,32 @@ namespace iris::compiler
         return false;
     }
 
+    // `move x` ends the use of a whole variable. The compiler cannot follow what is left of a variable, or of
+    // memory behind a pointer, after a part of it was moved.
+    static std::pmr::vector<iris::compiler::Diagnostic> validate_move_operand(
+        Validate_expression_parameters const& parameters,
+        iris::Expression_index const operand,
+        std::optional<iris::Source_range> const& source_range
+    )
+    {
+        iris::Expression const* expression = &parameters.statement.expressions[operand.expression_index];
+        while (std::holds_alternative<iris::Parenthesis_expression>(expression->data))
+            expression = &parameters.statement.expressions[std::get<iris::Parenthesis_expression>(expression->data).expression.expression_index];
+
+        if (std::holds_alternative<iris::Variable_expression>(expression->data) &&
+            find_variable_from_scope(parameters.scope, std::get<iris::Variable_expression>(expression->data).name) != nullptr)
+            return {};
+
+        return
+        {
+            create_error_diagnostic(
+                parameters.core_module.source_file_path,
+                source_range,
+                "'move' takes a local variable or a parameter. To move something out of a member, an element, a global or memory behind a pointer, use 'take(&place)' from 'iris.memory'."
+            )
+        };
+    }
+
     std::pmr::vector<iris::compiler::Diagnostic> validate_unary_expression(
         Validate_expression_parameters const& parameters,
         iris::Unary_expression const& expression,
@@ -9746,6 +10180,9 @@ namespace iris::compiler
             return {}; // TODO error
         
         iris::Type_reference const& type = type_optional.value();
+
+        if (expression.operation == Unary_operation::Move)
+            return validate_move_operand(parameters, expression.expression, source_range);
 
         if (is_simd_type_reference(type) || is_simd_mask_type_reference(type))
         {

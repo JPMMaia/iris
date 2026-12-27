@@ -52,7 +52,7 @@ pointers come from function parameters and C strings, not from allocation.
 2. **Safety levels per module, not scattered `unsafe` blocks.** Low-level modules (allocators, GPU
    uploads, C bindings) can be `unchecked` as a whole and export safe signatures. Game logic is
    `checked`. `unsafe { }` blocks are for the occasional exception inside a checked module.
-3. **Runtime checks over bans.** A bounds-checked slice index or a generation-checked handle is
+3. **Runtime checks over bans.** A bounds-checked slice index is
    safe without `unsafe`. Prefer moving a pattern onto a checked type over forbidding it.
 4. **Every runtime check can be switched off** by a compiler flag, as bounds checks are today.
    Turning a check off trades its guarantee for speed, and that's the user's call per build.
@@ -124,7 +124,6 @@ checks they control exist:
 | `--no-decimal-overflow-checks` | Decimal arithmetic overflow | Yes |
 | `--function-contracts disabled` | Preconditions and postconditions | Yes |
 | `--no-optional-checks` | Forced unwrap (`.value`) of an empty `Optional` | Yes |
-| `--no-handle-checks` | Generation check on pool handle access (phase 6) | Switch only |
 | `--no-runtime-checks` | All of the above | Yes |
 
 - Each switch feeds the codegen cache key and `build_state.json` (`Builder.cpp`), so toggling
@@ -132,7 +131,6 @@ checks they control exist:
 - The `.value` check on an empty `Optional` existed before this phase but was tied to
   `--function-contracts`. It now has its own switch (`Compilation_options::enable_optional_checks`).
   Phase 4 reuses it for unwrapping nullable pointers.
-- `enable_handle_checks` has no consumer yet. Phase 6 adds it to `Expression_parameters`.
 - `--no-runtime-checks` wins over the individual switches and over `iris_presets.json`.
 - Compile-time rules (`checked` modules) are not affected by these switches. They cost nothing at
   runtime.
@@ -249,29 +247,24 @@ function reset(allocator: *mutable Linear_allocator) -> ()
 
 **Payoff:** low (uninitialized) + medium (invalidation). **Effort:** small + medium.
 
-## Phase 6: Heap temporal safety (use-after-free)
+## Phase 6: Heap temporal safety: ownership (done)
 
-The largest remaining class, and the one real design fork:
+`owned` says which value has to free the memory, `move` hands it over, and copies are errors. See
+`Documentation/memory/memory-safety.md` (Ownership) for the rules.
 
-**Option A: generational handles (recommended first).**
-- Standard library pools hand out handles `{index: Uint32, generation: Uint32}`. Each access checks
-  the generation and aborts on a stale handle. `--no-handle-checks` disables the check.
-- Fits game code like rts-game well, works across C (handles are plain integers), and needs almost
-  no new language machinery.
-- Phases 3 and 5 complete it: a pointer obtained from `get(pool, handle)` `depends_on pool`, and
-  `destroy(pool, handle)` has `where pool is_invalidated`, so the pointer can't survive a deletion.
-- Raw `allocate`/`deallocate` stays available in `unchecked` modules (the allocators themselves).
-
-**Option B: ownership.**
-- An owning pointer type that is moved, not copied, and is freed automatically (or at a
-  `defer`). Borrows from it are tracked by phase 3.
-- Rust-like and the most thorough, but intrusive: move semantics touch assignment, function
-  parameters, struct members and generics.
-
-**Decision deferred.** Revisit with the user before phase 6 starts. The current recommendation is
-option A first, then B depending on how much `checked` code still needs raw allocation.
-
-**Payoff:** high. **Effort:** option A medium, option B large.
+- `*owned T`, `Array_slice::<owned T>` and `Soa_array_view::<owned T>`, and everything that contains one.
+  Nothing is freed automatically, and the generated code is the same as without `owned` and `move`:
+  `remove_moves` drops `move` before the other passes.
+- The copy rule is in `validate_ownership` (`Validation.cpp`). Function constructors are checked per
+  instance, so generic code needs no trait bounds.
+- The rest is in phase 5's flow graph (`Lifetime_analysis.cpp`): use after `move`, borrows that outlive a
+  move, and leaks. Functions with an owned variable or a `move` get the second check.
+- `iris.memory` has `take(&place)`, which moves out of a place and leaves `{}`, and `release(move value)`,
+  which says that the memory was freed.
+- A function that takes something out of its input needs `where input is_invalidated` (decided).
+- Generational handles were considered, and dropped (decided).
+- Still open: owned C functions (`ownership_returns` and similar attributes), owned lambda captures, and
+  borrowed pointers that are stored behind another pointer.
 
 ## Parallel track: sanitizer builds
 
@@ -297,12 +290,11 @@ per platform).
 | 4 | 3. Stack lifetimes (done) | 0 | Medium (foundation) | Medium-large |
 | 5 | 4. Non-null pointers (done, except migrating rts-game) | 0, 1 | Medium-high | Medium |
 | 6 | 5. Uninitialized + invalidation (done) | 0, 3 | Low + medium | Small + medium |
-| 7 | 6A. Generational handles | 1, 3, 5 | High | Medium |
+| 7 | 6. Ownership (done) | 3, 5 | High | Large |
 | — | Sanitizer builds | — | Medium (testing) | Small–medium |
-| later | 6B. Ownership | 3, 5 | High | Large |
 
 ---
 
 ## Open decisions
 
-1. **Phase 6 (deferred until that phase starts).** Generational handles, ownership, or both.
+None.

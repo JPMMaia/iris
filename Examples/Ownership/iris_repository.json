@@ -1,0 +1,9 @@
+{
+    "name": "Ownership",
+    "artifacts": [
+        {
+            "name": "ownership",
+            "location": "app/iris_artifact.json"
+        }
+    ]
+}

@@ -1307,7 +1307,7 @@ namespace iris
             else if (std::holds_alternative<Pointer_type>(type.data))
             {
                 Pointer_type const& pointer_type = std::get<Pointer_type>(type.data);
-                output += pointer_type.is_mutable ? "mutable_pointer_to_" : "pointer_to_";
+                output += pointer_type.is_owned ? "owned_pointer_to_" : pointer_type.is_mutable ? "mutable_pointer_to_" : "pointer_to_";
 
                 if (pointer_type.element_type.empty())
                     output += "void";
@@ -1319,13 +1319,43 @@ namespace iris
                 Array_slice_type const& array_slice_type = std::get<Array_slice_type>(type.data);
                 output += "Array_slice_";
 
-                if (array_slice_type.is_mutable)
+                if (array_slice_type.is_owned)
+                    output += "owned_";
+                else if (array_slice_type.is_mutable)
                     output += "mutable_";
 
                 if (array_slice_type.element_type.empty())
                     output += "void";
                 else
                     append_mangled_type_name(output, array_slice_type.element_type.front());
+            }
+            else if (std::holds_alternative<Soa_array_view_type>(type.data))
+            {
+                Soa_array_view_type const& view_type = std::get<Soa_array_view_type>(type.data);
+                output += "Soa_array_view_";
+
+                if (view_type.is_owned)
+                    output += "owned_";
+                else if (view_type.is_mutable)
+                    output += "mutable_";
+
+                if (view_type.value_type.empty())
+                    output += "void";
+                else
+                    append_mangled_type_name(output, view_type.value_type.front());
+            }
+            else if (std::holds_alternative<Soa_array_type>(type.data))
+            {
+                Soa_array_type const& soa_array_type = std::get<Soa_array_type>(type.data);
+                output += "Soa_array_";
+
+                if (soa_array_type.value_type.empty())
+                    output += "void";
+                else
+                    append_mangled_type_name(output, soa_array_type.value_type.front());
+
+                output += '_';
+                output += std::to_string(soa_array_type.size);
             }
             else if (std::holds_alternative<Constant_array_type>(type.data))
             {

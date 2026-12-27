@@ -13,6 +13,8 @@ An `Array_slice::<T>` is a **non-owning view** into a contiguous region of memor
 | `Array_slice::<T>` | Read-only view of `T` elements |
 | `Array_slice::<mutable T>` | Read-write view of `T` elements |
 
+`Array_slice::<owned T>` is a mutable slice that owns its elements. It is moved instead of copied, and converts to the other two: see [Ownership](memory-safety.md#ownership).
+
 ## Accessing a Slice
 
 ```iris

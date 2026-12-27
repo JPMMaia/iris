@@ -98,6 +98,7 @@ namespace iris::binary_serializer
     {
         serialize(serializer, value.element_type);
         serialize(serializer, value.is_mutable);
+        serialize(serializer, value.is_owned);
     }
 
     template <>
@@ -105,6 +106,7 @@ namespace iris::binary_serializer
     {
         deserialize(deserializer, value.element_type);
         deserialize(deserializer, value.is_mutable);
+        deserialize(deserializer, value.is_owned);
     }
 
     template <>
@@ -180,6 +182,7 @@ namespace iris::binary_serializer
     {
         serialize(serializer, value.element_type);
         serialize(serializer, value.is_mutable);
+        serialize(serializer, value.is_owned);
     }
 
     template <>
@@ -187,6 +190,7 @@ namespace iris::binary_serializer
     {
         deserialize(deserializer, value.element_type);
         deserialize(deserializer, value.is_mutable);
+        deserialize(deserializer, value.is_owned);
     }
 
     template <>
@@ -276,6 +280,7 @@ namespace iris::binary_serializer
     {
         serialize(serializer, value.value_type);
         serialize(serializer, value.is_mutable);
+        serialize(serializer, value.is_owned);
     }
 
     template <>
@@ -283,6 +288,7 @@ namespace iris::binary_serializer
     {
         deserialize(deserializer, value.value_type);
         deserialize(deserializer, value.is_mutable);
+        deserialize(deserializer, value.is_owned);
     }
 
     template <>

@@ -15,6 +15,8 @@ Iris uses explicit pointers with C-like semantics. Pointer types are not hidden 
 | `*C_char` | Pointer to characters, which are not known to be null-terminated |
 | `C_string` | A null-terminated C string that is never null, such as `"text"c`. It converts to `*C_char`. See [String Literals](../language/variables-and-types.md#string-literals) |
 
+`*owned T` is a `*mutable T` that owns the memory it points to. It is moved instead of copied: see [Ownership](memory-safety.md#ownership).
+
 ## Address-Of (`&`)
 
 Take the address of a variable, array element, or struct field with `&`:

@@ -2383,9 +2383,16 @@ namespace iris::compiler
 
     static Type_info get_sub_view_type_info(iris::Type_reference const& receiver_type)
     {
+        // A view of an owned slice borrows from it.
+        iris::Type_reference type = receiver_type;
+        if (std::holds_alternative<iris::Array_slice_type>(type.data))
+            std::get<iris::Array_slice_type>(type.data).is_owned = false;
+        else if (std::holds_alternative<iris::Soa_array_view_type>(type.data))
+            std::get<iris::Soa_array_view_type>(type.data).is_owned = false;
+
         return Type_info
         {
-            .type = receiver_type,
+            .type = std::move(type),
             .is_mutable = false,
         };
     }
@@ -3559,6 +3566,7 @@ namespace iris::compiler
         // Two pointers to the same type, one of which may be mutable, meet as the non-mutable one.
         iris::Type_reference common = first_underlying_value.value();
         std::get<iris::Pointer_type>(common.data).is_mutable = false;
+        std::get<iris::Pointer_type>(common.data).is_owned = false;
         if (std::get<iris::Pointer_type>(common.data).element_type != std::get<iris::Pointer_type>(second_underlying_value->data).element_type)
             return std::nullopt;
 
@@ -3608,6 +3616,7 @@ namespace iris::compiler
                 // The underlying type, since then_type may be an alias whose data is not a Pointer_type.
                 Type_reference common = then_underlying_type.value();
                 std::get<Pointer_type>(common.data).is_mutable = false;
+                std::get<Pointer_type>(common.data).is_owned = false;
                 return common;
             }
         }
@@ -4470,6 +4479,7 @@ namespace iris::compiler
             case iris::Unary_operation::Post_increment:
             case iris::Unary_operation::Pre_decrement:
             case iris::Unary_operation::Post_decrement:
+            case iris::Unary_operation::Move:
             {
                 std::optional<iris::Type_reference> type = get_expression_type(module_name, nullptr, scope, statement, statement.expressions[data.expression.expression_index], std::nullopt, declaration_database);
                 if (!type.has_value())

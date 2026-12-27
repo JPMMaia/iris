@@ -174,6 +174,71 @@ A pointer to a C type that is only declared, such as a Vulkan handle, does not c
 
 Nothing is reported inside an `unsafe` block, but a pointer that was stored in one is still followed after it.
 
+## Ownership
+
+Memory that was allocated has to be freed exactly once. A type marked with `owned` says who does it:
+
+| Type | Meaning |
+|---|---|
+| `*owned T`, `Array_slice::<owned T>`, `Soa_array_view::<owned T>` | the only owner of the memory. It can be written to, like `mutable` |
+| `*T`, `*mutable T`, `Array_slice::<T>`, ... | borrows memory that something else owns |
+
+A struct, an array or an `Optional` that contains an owned value is owned too. `owned` does not change the layout or the generated code, and nothing is freed automatically: call the function that frees the memory, often in a `defer`.
+
+An owned value cannot be copied, since two owners would free the memory twice. It is handed over with `move`, or borrowed:
+
+```iris
+var a = create_array::<Int32>(10u64);    // returns an Array_slice::<owned Int32>
+var b = a;                               // error: 'a' owns memory, so it cannot be copied
+var c = move a;
+read(a);                                 // error: 'a' was moved
+read(c);                                 // 'read' takes an Array_slice::<Int32>, so it borrows
+var view: Array_slice::<Int32> = c;      // borrows too
+destroy_array::<Int32>(move c);          // takes an Array_slice::<owned Int32>
+read(view);                              // error: 'view' may point into 'c', which was moved
+```
+
+- `move` is needed whenever a variable gives up its value, also in `return move c;`. The result of a call has no other owner, so it needs no `move`.
+- A moved variable can be used again after it is assigned a new value. When only some paths move it, it counts as moved after them.
+- `move` works on every type, so generic code can write `move element` for any `T`. The variable cannot be used afterwards, whatever its type.
+- `defer destroy_array::<Int32>(move c);` moves `c` when the scope ends, so `c` can be used until then.
+- `move` takes a local variable or a parameter. For a member, an element, a global, or memory behind a pointer, use `take` from the standard library module `iris.memory`. It moves the value out and leaves `{}` behind:
+
+```iris
+import iris.memory as memory;
+
+function destroy_numbers(numbers: *mutable Numbers) -> ()
+    where numbers is_invalidated
+{
+    destroy_array::<Int32>(memory.take(&numbers->values));
+}
+```
+
+`take` invalidates the place, so a function that takes something out of its input needs an [`is_invalidated`](#invalidation) clause, and its callers cannot use a pointer into the old memory.
+
+A checked module also rejects:
+
+| Operation | Use instead |
+|---|---|
+| a borrowed pointer or slice where an owned one is expected | the owned value; or, where the memory is allocated, `reinterpret_as` in an unsafe block |
+| a lambda that captures an owned value | capture a pointer or a slice that borrows from it |
+| an owned union member | a struct |
+| a pipeline over owned elements | loop over the indices |
+
+Memory that is never freed is reported too: an owned variable has to be moved on every path that leaves its scope, and cannot be assigned while it still owns memory. For structs, arrays and optionals, it is enough that the function moves or invalidates the variable somewhere.
+
+The function that frees the memory is the last owner. It calls `release` from `iris.memory`, which does nothing at runtime, to say so:
+
+```iris
+function destroy_block(value: *owned Block) -> ()
+{
+    free(value);
+    memory.release(move value);
+}
+```
+
+Not checked: C functions that copy or free memory, such as `memmove` on owned elements, and borrowed pointers that are stored behind another pointer or in a global variable.
+
 ## Null Pointers
 
 A `*T`, a `*mutable T` and a `C_string` are never null. A pointer that may be null is an [`Optional::<*T>`](../language/optional-type.md), which is the same bytes. A checked module rejects the operations that would break that:

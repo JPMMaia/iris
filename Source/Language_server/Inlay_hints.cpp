@@ -578,12 +578,12 @@ namespace iris::language_server
                 }
             );
 
-            if (pointer_type.is_mutable)
+            if (pointer_type.is_mutable || pointer_type.is_owned)
             {
                 parts.push_back(
                     lsp::InlayHintLabelPart
                     {
-                        .value = "mutable ",
+                        .value = pointer_type.is_owned ? "owned " : "mutable ",
                     }
                 );
             }

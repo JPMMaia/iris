@@ -7,14 +7,39 @@ import iris.compiler.implicit_function_pass;
 import iris.compiler.instantiate_pass;
 import iris.compiler.lambda_pass;
 import iris.compiler.pipeline_pass;
+import iris.core;
+import iris.core.types;
 
 namespace iris::compiler
 {
+    // `move x` only matters to validation, and generates the same code as `x`.
+    template <typename Value_t>
+    static void remove_moves(Value_t& value)
+    {
+        auto const remove_move = [](iris::Expression const& expression, iris::Statement const& statement) -> bool
+        {
+            if (std::holds_alternative<iris::Unary_expression>(expression.data))
+            {
+                iris::Unary_expression const& unary_expression = std::get<iris::Unary_expression>(expression.data);
+                if (unary_expression.operation == iris::Unary_operation::Move)
+                {
+                    // `value` is not const, and neither is anything in it.
+                    auto data = statement.expressions[unary_expression.expression.expression_index].data;
+                    const_cast<iris::Expression&>(expression).data = std::move(data);
+                }
+            }
+            return false;
+        };
+        visit_expressions(value, remove_move);
+    }
+
     void run_all_passes_on_module(
         iris::Module& core_module,
         All_passes_parameters const& parameters
     )
     {
+        remove_moves(core_module.definitions);
+
         // Pipelines expand into ordinary loops first, so that every later pass sees plain code.
         run_pipeline_pass_on_module(core_module, parameters.declaration_database);
 
@@ -44,6 +69,8 @@ namespace iris::compiler
         All_passes_parameters const& parameters
     )
     {
+        remove_moves(function_definition);
+
         // Pipelines expand into ordinary loops first, so that every later pass sees plain code.
         run_pipeline_pass_on_function(module_name, function_declaration, function_definition, parameters.declaration_database);
 

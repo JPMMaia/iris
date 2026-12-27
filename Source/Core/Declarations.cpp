@@ -478,10 +478,12 @@ namespace iris
                 return type_reference;
 
             std::optional<Type_reference> const underlying_element_type = get_underlying_type(declaration_database, data.element_type[0], visited);
-            if (!underlying_element_type.has_value())
-                return create_pointer_type_type_reference({}, data.is_mutable);
 
-            return create_pointer_type_type_reference({underlying_element_type.value()}, data.is_mutable);
+            Pointer_type output{ .element_type = {}, .is_mutable = data.is_mutable, .is_owned = data.is_owned };
+            if (underlying_element_type.has_value())
+                output.element_type.push_back(underlying_element_type.value());
+
+            return Type_reference{ .data = std::move(output) };
         }
         else
         {
