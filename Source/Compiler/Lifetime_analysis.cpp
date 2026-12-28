@@ -1283,6 +1283,50 @@ namespace iris::compiler
                 return find_underlying_declaration(m_declaration_database, module_name.value(), name);
             }
 
+            // What a constant such as `var destroy_ints = destroy::<Int32>;` names. Other declarations are returned as they are.
+            std::optional<Declaration> find_constant_function(std::optional<Declaration> declaration) const
+            {
+                constexpr std::size_t maximum_constants = 16;
+                for (std::size_t count = 0; declaration.has_value() && std::holds_alternative<iris::Global_variable_declaration const*>(declaration->data); ++count)
+                {
+                    iris::Global_variable_declaration const& constant = *std::get<iris::Global_variable_declaration const*>(declaration->data);
+                    std::span<iris::Expression const> const expressions = constant.initial_value.expressions;
+                    if (count == maximum_constants || constant.global_type != iris::Global_variable_type::Constant || expressions.empty())
+                        return std::nullopt;
+
+                    std::size_t index = 0;
+                    if (std::holds_alternative<iris::Instance_call_expression>(expressions[index].data))
+                        index = std::get<iris::Instance_call_expression>(expressions[index].data).left_hand_side.expression_index;
+
+                    std::pmr::string const module_name = declaration->module_name;
+                    iris::Expression const& value = expressions[index];
+                    if (std::holds_alternative<iris::Variable_expression>(value.data))
+                    {
+                        declaration = find_underlying_declaration(m_declaration_database, module_name, std::get<iris::Variable_expression>(value.data).name);
+                    }
+                    else if (std::holds_alternative<iris::Access_expression>(value.data))
+                    {
+                        iris::Access_expression const& access_expression = std::get<iris::Access_expression>(value.data);
+                        iris::Expression const& base = expressions[access_expression.expression.expression_index];
+                        if (!std::holds_alternative<iris::Variable_expression>(base.data))
+                            return std::nullopt;
+
+                        declaration = find_underlying_declaration_using_import_alias(
+                            m_declaration_database,
+                            module_name,
+                            std::get<iris::Variable_expression>(base.data).name,
+                            access_expression.member_name
+                        );
+                    }
+                    else
+                    {
+                        return std::nullopt;
+                    }
+                }
+
+                return declaration;
+            }
+
             // Null when the callee is a function pointer or a lambda.
             iris::Function_declaration const* find_callee_declaration(
                 Statement_context& context,
@@ -1331,6 +1375,9 @@ namespace iris::compiler
                     iris::Dereference_and_access_expression const& access_expression = std::get<iris::Dereference_and_access_expression>(callee.data);
                     declaration = find_method(context, scope, access_expression.expression.expression_index, true, access_expression.member_name);
                 }
+
+                if (declaration.has_value())
+                    declaration = find_constant_function(declaration.value());
 
                 if (!declaration.has_value())
                     return nullptr;

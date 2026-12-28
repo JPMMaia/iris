@@ -1877,6 +1877,38 @@ function run(condition: Bool) -> (result: *Int32)
         );
     }
 
+    TEST_CASE("Invalidation is checked in calls through constants", "[Validation][Lifetimes][Invalidation]")
+    {
+        test_invalidation(R"(
+function_constructor grow(T: Type)
+{
+    return function (value: *mutable T) -> ()
+        where value is_invalidated
+    {
+    };
+}
+
+var grow_array = grow::<Array>;
+var grow_again = grow_array;
+
+function run() -> ()
+{
+    mutable array: Array = {};
+    var first = get(&array, 0u64);
+    grow_array(&array);
+    use(*first);
+    var second = get(&array, 0u64);
+    grow_again(&array);
+    use(*second);
+}
+)",
+            {
+                "18: 'first' may point into 'array', which 'grow_array' invalidated on line 17. Get it again after the call.",
+                "21: 'second' may point into 'array', which 'grow_again' invalidated on line 20. Get it again after the call.",
+            }
+        );
+    }
+
     TEST_CASE("Invalidation is checked in lambdas and function constructors", "[Validation][Lifetimes][Invalidation]")
     {
         test_invalidation(R"(
