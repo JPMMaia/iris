@@ -243,7 +243,7 @@ function reset(allocator: *mutable Linear_allocator) -> ()
 - A function that passes its own input to an invalidating function needs the clause. The function that
   replaces or frees the memory itself is trusted to declare it (decided).
 - Still open: clauses on function pointer and lambda types and on C functions, and pointers stored
-  behind another pointer. Scope escapes are still lexical (see Precision in the lifetimes plan).
+  behind a pointer that does not come from a parameter. Scope escapes are still lexical (see Precision in the lifetimes plan).
 
 **Payoff:** low (uninitialized) + medium (invalidation). **Effort:** small + medium.
 
@@ -263,8 +263,11 @@ function reset(allocator: *mutable Linear_allocator) -> ()
   which says that the memory was freed.
 - A function that takes something out of its input needs `where input is_invalidated` (decided).
 - Generational handles were considered, and dropped (decided).
+- A borrow that is stored behind a parameter has to be valid when the function returns. The flow graph
+  tracks each store by the name of its place (`table->rows`), and assigning the same place replaces it.
+- A place that `take` emptied is not tracked. It holds a valid value, so it is only documented (decided).
 - Still open: owned C functions (`ownership_returns` and similar attributes), owned lambda captures, and
-  borrowed pointers that are stored behind another pointer.
+  borrowed pointers that are stored behind a pointer that does not come from a parameter.
 
 ## Parallel track: sanitizer builds
 

@@ -937,6 +937,479 @@ function run() -> ()
         );
     }
 
+    static std::string lost_message(std::uint32_t const line)
+    {
+        return std::format("{}: This call returns memory that the caller owns, and it is only borrowed here, so it is never freed. Store it in a variable that owns it first.", line);
+    }
+
+    TEST_CASE("Leaks rejects reading a part of a call result that nothing owns", "[Validation][Ownership]")
+    {
+        test_leaks(R"(
+struct Buffer
+{
+    values: Array_slice::<owned Int32> = {};
+    count: Int32 = 0;
+}
+
+struct Holder
+{
+    buffer: Buffer = {};
+}
+
+function create_buffer() -> (value: Buffer);
+function create_holder() -> (value: Holder);
+function create_node() -> (value: *owned Buffer);
+
+function run() -> ()
+{
+    var a = create()[0u64];
+    read(create_buffer().values);
+    read(create().view(0u64, 2u64));
+    var b = *create().data;
+    var c = create_set().names;
+    destroy(move c);
+    var d = create_node()->count;
+    var e = *create_pointer();
+    var f = create_buffer().count;
+    var g = create().length;
+    var h = create_buffer().values[0u64];
+    var i = create_holder().buffer.values[0u64];
+    var j: Array_slice::<Int32> = create_holder().buffer.values;
+    var k = (create())[0u64];
+    destroy(create_set().values);
+    unsafe
+    {
+        var l = create()[0u64];
+        read(create_buffer().values);
+    }
+}
+)",
+            {
+                lost_message(19),
+                lost_message(20),
+                lost_message(21),
+                lost_message(22),
+                lost_message(23),
+                lost_message(25),
+                lost_message(26),
+                lost_message(27),
+                lost_message(28),
+                lost_message(29),
+                lost_message(30),
+                lost_message(31),
+                lost_message(32),
+                lost_message(33),
+            }
+        );
+    }
+
+    TEST_CASE("Leaks accepts the only owned member of a call result", "[Validation][Ownership]")
+    {
+        test_leaks(R"(
+struct Buffer
+{
+    values: Array_slice::<owned Int32> = {};
+    count: Int32 = 0;
+}
+
+struct Holder
+{
+    buffer: Buffer = {};
+}
+
+function create_buffer() -> (value: Buffer);
+function create_holder() -> (value: Holder);
+function create_optional() -> (value: Optional::<*owned Int32>);
+function get_buffer(buffer: *Buffer) -> (value: *Buffer);
+
+function forward() -> (value: Array_slice::<owned Int32>)
+{
+    return create_buffer().values;
+}
+
+function run(buffer: *Buffer) -> ()
+{
+    destroy(create_buffer().values);
+    var a = create_buffer().values;
+    destroy(move a);
+    var b = create_holder().buffer.values;
+    destroy(move b);
+    destroy_pointer(create_optional().value);
+    read(get_buffer(buffer)->values);
+    var c: Buffer = { values: create_buffer().values };
+    destroy((move c).values);
+}
+)", {});
+
+        // The new owner has to free it.
+        test_leaks(R"(
+struct Buffer
+{
+    values: Array_slice::<owned Int32> = {};
+}
+
+function create_buffer() -> (value: Buffer);
+
+function run() -> ()
+{
+    var a = create_buffer().values;
+    var buffer = create_buffer();
+    var b = (move buffer).values;
+    mutable c: Array_slice::<owned Int32> = {};
+    c = create_buffer().values;
+}
+)",
+            {
+                "11: 'a' owns memory that is not freed when its scope ends. Move it to the function that frees it, or to a new owner.",
+                "13: 'b' owns memory that is not freed when its scope ends. Move it to the function that frees it, or to a new owner.",
+                "15: 'c' owns memory that is not freed when its scope ends. Move it to the function that frees it, or to a new owner.",
+            }
+        );
+    }
+
+    // ---- Borrows stored where the caller can find them ----
+
+    static std::string stored_message(std::uint32_t const line, std::string_view const owner, std::uint32_t const move_line)
+    {
+        return std::format("{}: What is stored here may point into '{}', which was moved on line {}, and the caller can still read it. Borrow it from the new owner after the move, or store another value before the function returns.", line, owner, move_line);
+    }
+
+    // The declarations are on one line, so that the text of a test still starts at line 1.
+    static void test_stores(std::string_view const input_text, std::vector<std::string> const& expected_diagnostics)
+    {
+        static constexpr std::string_view declarations =
+            "struct Table { rows: Array_slice::<Int32> = {}; names: Array_slice::<Int32> = {}; count: Int32 = 0; } "
+            "struct Outer { table: Table = {}; other: Optional::<*mutable Table> = null; } "
+            "struct Holder { borrowed: Array_slice::<Int32> = {}; owner: Array_slice::<owned Int32> = {}; } "
+            "struct List { items: Fixed_capacity_array::<Array_slice::<Int32>, 4> = []; } "
+            "function keep(table: *mutable Table, rows: Array_slice::<Int32>) -> () where *table depends_on rows; "
+            "function push(table: *mutable Table, rows: Array_slice::<Int32>) -> () where *table depends_on rows where table is_invalidated; "
+            "function clear(table: *mutable Table) -> () where table is_invalidated; "
+            "function read_table(table: *Table) -> (); ";
+        test_ownership(std::format("{}{}", declarations, input_text), expected_diagnostics);
+    }
+
+    TEST_CASE("Ownership rejects borrows that outlive their owner behind a parameter", "[Validation][Ownership]")
+    {
+        test_stores(R"(
+function fill(table: *mutable Table) -> ()
+{
+    var rows = create();
+    defer destroy(move rows);
+    table->rows = rows;
+}
+
+function read_freed(table: *mutable Table) -> (value: Int32)
+{
+    var rows = create();
+    table->rows = rows;
+    destroy(move rows);
+    return table->rows[0u64];
+}
+
+function by_call(table: *mutable Table) -> ()
+{
+    var rows = create();
+    defer destroy(move rows);
+    keep(table, rows);
+}
+
+function element(tables: Array_slice::<mutable Table>) -> (result: Array_slice::<mutable Table>)
+{
+    var rows = create();
+    defer destroy(move rows);
+    tables[0u64].rows = rows;
+    return tables;
+}
+
+function whole(table: *mutable Table) -> ()
+{
+    var rows = create();
+    *table = { rows: rows };
+    destroy(move rows);
+}
+
+function hand_over(holder: *mutable Holder) -> ()
+{
+    var rows = create();
+    holder->borrowed = rows;
+    holder->owner = move rows;
+}
+
+function pushed(list: *mutable List) -> ()
+{
+    var rows = create();
+    defer destroy(move rows);
+    var view: Array_slice::<Int32> = rows;
+    list->items.push(view);
+}
+
+function nested(outer: *mutable Outer) -> ()
+{
+    var set = create_set();
+    outer->table.rows = set.values;
+    (*outer).table.names = set.names;
+    destroy_set(move set);
+    outer->table.rows = {};
+}
+
+function through_local(outer: *mutable Outer) -> ()
+{
+    var table = &outer->table;
+    var rows = create();
+    table->rows = rows;
+    destroy(move rows);
+}
+)",
+            {
+                stored_message(6, "rows", 5),
+                stored_message(12, "rows", 13),
+                borrowed_message(14, "'table->rows'", "rows", 13),
+                stored_message(21, "rows", 20),
+                stored_message(28, "rows", 27),
+                stored_message(35, "rows", 36),
+                stored_message(42, "rows", 43),
+                stored_message(51, "rows", 49),
+                stored_message(58, "set", 59),
+                stored_message(67, "rows", 68),
+            }
+        );
+    }
+
+    TEST_CASE("Ownership accepts stored borrows that are replaced or stay valid", "[Validation][Ownership]")
+    {
+        test_stores(R"(
+function replaced(table: *mutable Table) -> ()
+{
+    var rows = create();
+    table->rows = rows;
+    read_table(table);
+    destroy(move rows);
+    table->rows = {};
+}
+
+function all_replaced(table: *mutable Table) -> ()
+{
+    var rows = create();
+    table->rows = rows;
+    keep(table, rows);
+    destroy(move rows);
+    *table = {};
+}
+
+function hand_over(holder: *mutable Holder) -> ()
+{
+    var rows = create();
+    holder->owner = move rows;
+    holder->borrowed = holder->owner;
+}
+
+function owned_elements(holders: Array_slice::<mutable Holder>) -> ()
+{
+    for index in 0u64 to holders.length
+    {
+        var rows = create();
+        holders[index].owner = move rows;
+        holders[index].borrowed = holders[index].owner;
+    }
+}
+
+function borrowed(table: *mutable Table, rows: Array_slice::<Int32>) -> ()
+    where *table depends_on rows
+{
+    var temporary = create();
+    defer destroy(move temporary);
+    table->rows = rows;
+    table->count = temporary[0u64];
+}
+
+function local() -> ()
+{
+    mutable table: Table = {};
+    var pointer = &table;
+    var rows = create();
+    defer destroy(move rows);
+    pointer->rows = rows;
+    table.names = rows;
+}
+
+function writes_after_free(table: *mutable Table) -> (length: Uint64)
+{
+    var rows = create();
+    table->rows = rows;
+    destroy(move rows);
+    table->count = 1;
+    var place = &table->rows;
+    var length = table->rows.length;
+    var names = table->names;
+    table->rows = names;
+    read(table->rows);
+    return length;
+}
+
+function cleared(table: *mutable Table) -> ()
+    where table is_invalidated
+{
+    var rows = create();
+    table->rows = rows;
+    destroy(move rows);
+    clear(table);
+}
+
+function destroy_table(table: *owned Table) -> ()
+{
+    var rows = create();
+    table->rows = rows;
+    destroy(move rows);
+    memory.release(move table);
+}
+
+function trusted(table: *mutable Table) -> ()
+{
+    var rows = create();
+    defer destroy(move rows);
+    unsafe
+    {
+        // The caller does not read it.
+        table->rows = rows;
+    }
+}
+
+function selected(table: *mutable Table, rows: Array_slice::<Int32>) -> ()
+    where *table depends_on rows
+{
+    var temporary = create();
+    mutable view: Array_slice::<Int32> = temporary;
+    read(view);
+    view = rows;
+    table->rows = view;
+    destroy(move temporary);
+}
+)", {});
+    }
+
+    TEST_CASE("Ownership follows stored borrows through branches and loops", "[Validation][Ownership]")
+    {
+        test_stores(R"(
+function one_path(table: *mutable Table) -> ()
+{
+    var rows = create();
+    table->rows = rows;
+    if condition()
+    {
+        table->rows = {};
+    }
+    destroy(move rows);
+}
+
+function every_path(table: *mutable Table) -> ()
+{
+    var rows = create();
+    table->rows = rows;
+    if condition()
+    {
+        table->rows = {};
+    }
+    else
+    {
+        *table = {};
+    }
+    destroy(move rows);
+}
+
+function early_return(table: *mutable Table) -> ()
+{
+    var rows = create();
+    defer destroy(move rows);
+    table->rows = rows;
+    if condition()
+    {
+        return;
+    }
+    table->rows = {};
+}
+
+function other_element(tables: Array_slice::<mutable Table>) -> ()
+{
+    for index in 0u64 to tables.length
+    {
+        var table = &tables[index];
+        var rows = create();
+        table->rows = rows;
+        if condition()
+        {
+            table->rows = {};
+        }
+        destroy(move rows);
+    }
+}
+
+function each_element(tables: Array_slice::<mutable Table>) -> ()
+{
+    for index in 0u64 to tables.length
+    {
+        var table = &tables[index];
+        var rows = create();
+        table->rows = rows;
+        destroy(move rows);
+        table->rows = {};
+    }
+}
+
+function other_table(outer: *mutable Outer, table: *mutable Table) -> ()
+    where *outer depends_on table
+{
+    var rows = create();
+    mutable current = table;
+    current->rows = rows;
+    current = &outer->table;
+    current->rows = {};
+    destroy(move rows);
+}
+
+function pushed_twice(table: *mutable Table, rows: Array_slice::<Int32>) -> ()
+    where *table depends_on rows
+    where table is_invalidated
+{
+    var temporary = create();
+    push(table, temporary);
+    destroy(move temporary);
+    push(table, rows);
+}
+)",
+            {
+                stored_message(5, "rows", 10),
+                stored_message(32, "rows", 31),
+                stored_message(46, "rows", 51),
+                stored_message(72, "rows", 75),
+                stored_message(83, "temporary", 84),
+            }
+        );
+    }
+
+    TEST_CASE("Invalidation rejects stored pointers that outlive the call", "[Validation][Ownership]")
+    {
+        test_stores(R"(
+function run(out: *mutable Table, table: *mutable Table) -> ()
+    where *out depends_on *table
+    where table is_invalidated
+{
+    out->rows = table->rows.view(0u64, 1u64);
+    clear(table);
+}
+
+function again(out: *mutable Table, table: *mutable Table) -> ()
+    where *out depends_on *table
+    where table is_invalidated
+{
+    clear(table);
+    out->rows = table->rows.view(0u64, 1u64);
+}
+)",
+            { "6: What is stored here may point into 'table', which 'clear' invalidated on line 7, and the caller can still read it. Get it again after the call, or store another value before the function returns." }
+        );
+    }
+
     // ---- Levels ----
 
     TEST_CASE("Ownership follows the safety level", "[Validation][Ownership]")

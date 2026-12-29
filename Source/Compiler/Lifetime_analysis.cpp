@@ -175,7 +175,13 @@ namespace iris::compiler
             // The variable now owns the memory that was just assigned to it.
             Own,
             // The scope of the variable ends.
-            Leave
+            Leave,
+            // Stores a value in a place that is not a whole variable: `table->rows = value`.
+            Store_in_place,
+            // Reads what is stored in a place behind a pointer: `table->rows`.
+            Read_place,
+            // The function returns, after its deferred statements.
+            Exit
         };
 
         struct Flow_event
@@ -186,7 +192,7 @@ namespace iris::compiler
             // Assign and Store.
             Node value = g_empty_node;
             // Invalidate: index in Lifetime_checker::m_invalidating_calls. Move: index in m_moves. Own: index in
-            // m_owned_values.
+            // m_owned_values. Store_in_place: index in m_place_stores. Read_place: index in m_place_reads.
             std::uint32_t call = 0;
             bool is_unsafe = false;
             std::optional<iris::Source_range> source_range;
@@ -225,8 +231,46 @@ namespace iris::compiler
             std::optional<std::uint32_t> variable;
             // Whether the clause is 'where *a is_invalidated'.
             bool is_indirection = false;
+            // Whether the function also has a 'where *a depends_on b' clause.
+            bool is_stored_to = false;
             std::string parameter_name;
             std::optional<iris::Source_range> source_range;
+        };
+
+        // Names a place by how it is reached from a variable. The steps are ".name" for a member, "*" for what a
+        // pointer points to, "#" for an element of a slice, "@" for an element of an array, and "?" for a part
+        // that is not known. `table->rows` is `table` with "*" and ".rows".
+        struct Place
+        {
+            // Index in Lifetime_checker::m_variables. Nothing when the place has no name, as in `get()->rows`.
+            std::optional<std::uint32_t> root;
+            std::vector<std::string> steps;
+        };
+
+        // A statement that stores a value where a pointer points. The caller may still find it there when the
+        // function returns.
+        struct Place_store
+        {
+            Place place;
+            // Where the store writes. Empty when it is not behind a pointer.
+            Node pointer = g_empty_node;
+            Node value = g_empty_node;
+            // The variable that the value was read from, if it is a pointer or a view and owns nothing.
+            std::optional<std::uint32_t> source_variable;
+            // Holds the value while the place has the same name. Index in Lifetime_checker::m_variables.
+            std::uint32_t variable = 0;
+            // Holds the value after the name started to mean another place, as `node->rows` does when `node` is
+            // assigned. Nothing can replace the value then.
+            std::uint32_t renamed_variable = 0;
+            bool is_unsafe = false;
+            std::optional<iris::Source_range> source_range;
+        };
+
+        struct Place_read
+        {
+            Place place;
+            // Whether the value that is read holds a pointer.
+            bool holds_pointer = false;
         };
 
         struct Invalidating_call
@@ -396,6 +440,7 @@ namespace iris::compiler
 
                 walk_statements(definition.statements, scope);
                 leave_variables(0, scope, std::nullopt);
+                add_flow_event({ .kind = Flow_event_kind::Exit }, scope);
                 solve();
                 report();
             }
@@ -440,6 +485,7 @@ namespace iris::compiler
                     if (m_return_type.has_value())
                         add_return_sink(context, scope, 0, body.expressions[0].source_range);
                 }
+                add_flow_event({ .kind = Flow_event_kind::Exit }, scope);
 
                 solve();
                 report();
@@ -746,6 +792,10 @@ namespace iris::compiler
 
                 if (std::holds_alternative<iris::Parenthesis_expression>(expression.data))
                     return has_owned_memory(context, std::get<iris::Parenthesis_expression>(expression.data).expression.expression_index);
+
+                // `create_buffer().values` and `(move buffer).values`. `buffer.values` is a copy.
+                if (std::holds_alternative<iris::Access_expression>(expression.data))
+                    return has_owned_memory(context, std::get<iris::Access_expression>(expression.data).expression.expression_index);
 
                 if (std::holds_alternative<iris::Instantiate_expression>(expression.data))
                 {
@@ -1496,13 +1546,27 @@ namespace iris::compiler
             // 'where *out depends_on a' clauses say.
             void process_call_stores(Statement_context& context, Scope& scope, std::size_t const index)
             {
+                for (Call_store const& store : get_call_stores(context, scope, index))
+                    store_through_pointer(store.pointer, store.value, scope, context.get_expression(index).source_range);
+            }
+
+            struct Call_store
+            {
+                Argument output;
+                Node pointer = g_empty_node;
+                Node value = g_empty_node;
+            };
+
+            std::vector<Call_store> get_call_stores(Statement_context& context, Scope& scope, std::size_t const index)
+            {
+                std::vector<Call_store> stores;
                 iris::Expression const& expression = context.get_expression(index);
                 iris::Call_expression const& call_expression = std::get<iris::Call_expression>(expression.data);
 
                 std::vector<Argument> const arguments = get_arguments(context, scope, call_expression);
                 iris::Function_declaration const* const declaration = find_callee_declaration(context, scope, call_expression, arguments.size());
                 if (declaration == nullptr)
-                    return;
+                    return stores;
 
                 m_needs_order |= !m_tracks_invalidation && !declaration->invalidations.empty();
 
@@ -1539,9 +1603,14 @@ namespace iris::compiler
                     }
 
                     Node const pointer = get_parameter_value(dependency.output_parameter_name);
-                    if (pointer != g_empty_node)
-                        store_through_pointer(pointer, value, scope, expression.source_range);
+                    if (pointer == g_empty_node)
+                        continue;
+
+                    auto const output_location = std::find(declaration->input_parameter_names.begin(), declaration->input_parameter_names.end(), dependency.output_parameter_name);
+                    std::size_t const output_index = static_cast<std::size_t>(std::distance(declaration->input_parameter_names.begin(), output_location));
+                    stores.push_back({ .output = arguments[output_index], .pointer = pointer, .value = value });
                 }
+                return stores;
             }
 
             // The result of a function pointer or a lambda may point into any argument, and into what the
@@ -2043,7 +2112,8 @@ namespace iris::compiler
                 {
                     record_expression(context, scope, root);
 
-                    if (std::holds_alternative<iris::Call_expression>(expression.data) && !scope.is_unsafe)
+                    bool const is_new_value = std::holds_alternative<iris::Call_expression>(expression.data) || std::holds_alternative<iris::Access_expression>(expression.data);
+                    if (is_new_value && !scope.is_unsafe && has_owned_memory(context, root))
                     {
                         std::optional<iris::Type_reference> const type = get_type(context, scope, root);
                         if (type.has_value() && m_pointer_types.is_owned(type.value()))
@@ -2299,6 +2369,149 @@ namespace iris::compiler
                 return temporary;
             }
 
+            // The place that the expression names, or nothing when it does not start at a variable.
+            std::optional<Place> find_place(Statement_context& context, Scope const& scope, std::size_t const index)
+            {
+                iris::Expression const& expression = context.get_expression(index);
+
+                auto const add_steps = [&](iris::Expression_index const base, std::initializer_list<std::string> const steps) -> std::optional<Place>
+                {
+                    std::optional<Place> place = find_place(context, scope, base.expression_index);
+                    if (place.has_value())
+                        place->steps.insert(place->steps.end(), steps.begin(), steps.end());
+                    return place;
+                };
+
+                if (std::holds_alternative<iris::Variable_expression>(expression.data))
+                {
+                    std::optional<std::uint32_t> const variable = find_expression_variable(context, scope, index);
+                    return variable.has_value() ? std::optional<Place>{ Place{ .root = variable } } : std::nullopt;
+                }
+
+                if (std::holds_alternative<iris::Parenthesis_expression>(expression.data))
+                    return find_place(context, scope, std::get<iris::Parenthesis_expression>(expression.data).expression.expression_index);
+
+                if (std::holds_alternative<iris::Access_expression>(expression.data))
+                {
+                    iris::Access_expression const& access_expression = std::get<iris::Access_expression>(expression.data);
+                    return add_steps(access_expression.expression, { std::format(".{}", std::string_view{access_expression.member_name}) });
+                }
+
+                if (std::holds_alternative<iris::Dereference_and_access_expression>(expression.data))
+                {
+                    iris::Dereference_and_access_expression const& access_expression = std::get<iris::Dereference_and_access_expression>(expression.data);
+                    return add_steps(access_expression.expression, { "*", std::format(".{}", std::string_view{access_expression.member_name}) });
+                }
+
+                if (std::holds_alternative<iris::Access_array_expression>(expression.data))
+                {
+                    iris::Expression_index const base = std::get<iris::Access_array_expression>(expression.data).expression;
+                    return add_steps(base, { is_array(get_type(context, scope, base.expression_index)) ? "@" : "#" });
+                }
+
+                if (std::holds_alternative<iris::Unary_expression>(expression.data))
+                {
+                    iris::Unary_expression const& unary_expression = std::get<iris::Unary_expression>(expression.data);
+                    if (unary_expression.operation == iris::Unary_operation::Indirection)
+                        return add_steps(unary_expression.expression, { "*" });
+                }
+
+                return std::nullopt;
+            }
+
+            // The place that a function stores to when it stores where the argument points.
+            std::optional<Place> find_argument_place(Statement_context& context, Scope const& scope, Argument const& argument)
+            {
+                iris::Expression const& expression = context.get_expression(argument.index);
+
+                std::optional<Place> place;
+                if (argument.take_address_of)
+                    place = find_place(context, scope, argument.index);
+                else if (std::holds_alternative<iris::Unary_expression>(expression.data) && std::get<iris::Unary_expression>(expression.data).operation == iris::Unary_operation::Address_of)
+                    place = find_place(context, scope, std::get<iris::Unary_expression>(expression.data).expression.expression_index);
+                else if (place = find_place(context, scope, argument.index); place.has_value())
+                    place->steps.push_back(is_view(get_type(context, scope, argument.index)) ? "#" : "*");
+
+                if (place.has_value())
+                    place->steps.push_back("?");
+                return place;
+            }
+
+            // The pointer that a store to the place writes through, as in store_in_place. Empty when the place is
+            // in a variable.
+            Node find_store_pointer(Statement_context& context, Scope& scope, std::size_t const index)
+            {
+                iris::Expression const& expression = context.get_expression(index);
+
+                if (std::holds_alternative<iris::Variable_expression>(expression.data))
+                    return g_empty_node;
+
+                if (std::holds_alternative<iris::Parenthesis_expression>(expression.data))
+                    return find_store_pointer(context, scope, std::get<iris::Parenthesis_expression>(expression.data).expression.expression_index);
+
+                if (std::holds_alternative<iris::Access_expression>(expression.data))
+                    return find_store_pointer(context, scope, std::get<iris::Access_expression>(expression.data).expression.expression_index);
+
+                if (std::holds_alternative<iris::Access_array_expression>(expression.data))
+                {
+                    std::size_t const base = std::get<iris::Access_array_expression>(expression.data).expression.expression_index;
+                    if (is_array(get_type(context, scope, base)))
+                        return find_store_pointer(context, scope, base);
+                }
+
+                return get_address(context, scope, index);
+            }
+
+            void record_place_store(
+                std::optional<Place> place,
+                Node const pointer,
+                Node const value,
+                std::optional<std::uint32_t> const source_variable,
+                Scope const& scope,
+                std::optional<iris::Source_range> const& source_range
+            )
+            {
+                if (!m_tracks_invalidation || (!place.has_value() && pointer == g_empty_node))
+                    return;
+
+                m_place_stores.push_back(
+                    {
+                        .place = std::move(place).value_or(Place{}),
+                        .pointer = pointer,
+                        .value = value,
+                        .source_variable = source_variable,
+                        .variable = add_temporary("A stored value"),
+                        .renamed_variable = add_temporary("A stored value"),
+                        .is_unsafe = scope.is_unsafe,
+                        .source_range = source_range,
+                    }
+                );
+                add_flow_event({ .kind = Flow_event_kind::Store_in_place, .call = static_cast<std::uint32_t>(m_place_stores.size() - 1) }, scope);
+            }
+
+            void record_place_read(Statement_context& context, Scope& scope, std::size_t const index)
+            {
+                std::optional<Place> place = find_place(context, scope, index);
+                bool const is_behind_pointer = place.has_value() && std::any_of(place->steps.begin(), place->steps.end(), is_pointer_step);
+                if (!is_behind_pointer)
+                    return;
+
+                m_place_reads.push_back({ .place = std::move(place.value()), .holds_pointer = holds_pointer(context, scope, index) });
+                add_flow_event({ .kind = Flow_event_kind::Read_place, .call = static_cast<std::uint32_t>(m_place_reads.size() - 1), .source_range = context.get_expression(index).source_range }, scope);
+            }
+
+            // The variable whose value on each path is what the expression holds. An owner is left out, since
+            // what it holds is borrowed from the owner itself, and so is anything that is not just a pointer.
+            std::optional<std::uint32_t> find_source_variable(Statement_context& context, Scope const& scope, std::size_t const index)
+            {
+                std::optional<std::uint32_t> const variable = find_expression_variable(context, scope, index);
+                if (!variable.has_value() || m_variables[variable.value()].owner_kind != Owner_kind::None)
+                    return std::nullopt;
+
+                std::optional<iris::Type_reference> const type = get_underlying(m_variables[variable.value()].type);
+                return type.has_value() && (is_pointer(type.value()) || is_view(type)) ? variable : std::nullopt;
+            }
+
             // Records an expression that names a place without reading the pointers in it, such as the left side
             // of an assignment. Returns the variable that the place is in, if it is not behind a pointer.
             std::optional<std::uint32_t> record_place(Statement_context& context, Scope& scope, std::size_t const index)
@@ -2338,7 +2551,7 @@ namespace iris::compiler
                 }
                 else
                 {
-                    record_expression(context, scope, index);
+                    record_expression(context, scope, index, false);
                 }
                 return std::nullopt;
             }
@@ -2353,7 +2566,9 @@ namespace iris::compiler
             }
 
             // Records what an expression reads, assigns and calls, in the order that it is evaluated.
-            void record_expression(Statement_context& context, Scope& scope, std::size_t const index)
+            // `is_read` is not set when only the address of the expression is used, or when the place around it was
+            // recorded as read.
+            void record_expression(Statement_context& context, Scope& scope, std::size_t const index, bool const is_read = true)
             {
                 if (!m_tracks_invalidation || index >= context.statement.expressions.size())
                     return;
@@ -2372,22 +2587,37 @@ namespace iris::compiler
                     iris::Access_expression const& access_expression = std::get<iris::Access_expression>(expression.data);
                     // `view.length` does not read where `view` points.
                     if (!is_module_alias(context, scope, access_expression.expression.expression_index) && !holds_pointer(context, scope, index))
+                    {
                         record_touch(record_place(context, scope, access_expression.expression.expression_index), scope, expression.source_range);
+                    }
                     else
-                        record(access_expression.expression);
+                    {
+                        if (is_read)
+                            record_place_read(context, scope, index);
+                        record_expression(context, scope, access_expression.expression.expression_index, false);
+                    }
                 }
                 else if (std::holds_alternative<iris::Access_array_expression>(expression.data))
                 {
                     iris::Access_array_expression const& access_expression = std::get<iris::Access_array_expression>(expression.data);
-                    if (!holds_pointer(context, scope, index) && is_array(get_type(context, scope, access_expression.expression.expression_index)))
+                    bool const is_array_element = is_array(get_type(context, scope, access_expression.expression.expression_index));
+                    if (!holds_pointer(context, scope, index) && is_array_element)
+                    {
                         record_touch(record_place(context, scope, access_expression.expression.expression_index), scope, expression.source_range);
+                    }
                     else
-                        record(access_expression.expression);
+                    {
+                        if (is_read)
+                            record_place_read(context, scope, index);
+                        record_expression(context, scope, access_expression.expression.expression_index, !is_read && !is_array_element);
+                    }
                     record(access_expression.index);
                 }
                 else if (std::holds_alternative<iris::Dereference_and_access_expression>(expression.data))
                 {
-                    record(std::get<iris::Dereference_and_access_expression>(expression.data).expression);
+                    if (is_read)
+                        record_place_read(context, scope, index);
+                    record_expression(context, scope, std::get<iris::Dereference_and_access_expression>(expression.data).expression.expression_index, !is_read);
                 }
                 else if (std::holds_alternative<iris::Assignment_expression>(expression.data))
                 {
@@ -2400,7 +2630,11 @@ namespace iris::compiler
                 else if (std::holds_alternative<iris::Unary_expression>(expression.data))
                 {
                     iris::Expression_index const operand = std::get<iris::Unary_expression>(expression.data).expression;
-                    record(operand);
+                    iris::Unary_operation const operation = std::get<iris::Unary_expression>(expression.data).operation;
+                    if (operation == iris::Unary_operation::Indirection && is_read)
+                        record_place_read(context, scope, index);
+                    bool const is_operand_read = operation == iris::Unary_operation::Indirection ? !is_read : operation != iris::Unary_operation::Address_of;
+                    record_expression(context, scope, operand.expression_index, is_operand_read);
 
                     std::optional<std::uint32_t> const variable = is_move(expression) ? find_expression_variable(context, scope, operand.expression_index) : std::nullopt;
                     if (variable.has_value())
@@ -2421,7 +2655,7 @@ namespace iris::compiler
                 }
                 else if (std::holds_alternative<iris::Parenthesis_expression>(expression.data))
                 {
-                    record(std::get<iris::Parenthesis_expression>(expression.data).expression);
+                    record_expression(context, scope, std::get<iris::Parenthesis_expression>(expression.data).expression.expression_index, is_read);
                 }
                 else if (std::holds_alternative<iris::Cast_expression>(expression.data))
                 {
@@ -2525,11 +2759,20 @@ namespace iris::compiler
 
                 std::optional<std::uint32_t> const variable = record_place(context, scope, destination);
                 record_expression(context, scope, assignment.right_hand_side.expression_index);
-                if (!variable.has_value() || !holds_pointer(context, scope, destination))
+                if (!m_tracks_invalidation || !holds_pointer(context, scope, destination))
                     return;
 
                 Node const value = compute_quietly([&]() -> Node { return get_converted_value(context, scope, assignment.right_hand_side.expression_index, get_type(context, scope, destination)); });
                 bool const is_whole_variable = find_expression_variable(context, scope, destination).has_value();
+                if (!is_whole_variable)
+                {
+                    Node const pointer = compute_quietly([&]() -> Node { return find_store_pointer(context, scope, destination); });
+                    std::optional<std::uint32_t> const source_variable = find_source_variable(context, scope, assignment.right_hand_side.expression_index);
+                    record_place_store(find_place(context, scope, destination), pointer, value, source_variable, scope, context.get_expression(destination).source_range);
+                }
+                if (!variable.has_value())
+                    return;
+
                 add_flow_event({ .kind = is_whole_variable ? Flow_event_kind::Assign : Flow_event_kind::Store, .variable = variable.value(), .value = value, .source_range = context.get_expression(destination).source_range }, scope);
                 if (is_whole_variable && has_owned_memory(context, assignment.right_hand_side.expression_index))
                     own_memory(variable.value(), scope, context.get_expression(destination).source_range);
@@ -2559,6 +2802,7 @@ namespace iris::compiler
                         record_use(returned_value, scope, expression.source_range);
                 }
                 leave_variables(0, scope, expression.source_range);
+                add_flow_event({ .kind = Flow_event_kind::Exit, .source_range = expression.source_range }, scope);
 
                 m_current_block = create_flow_block();
             }
@@ -2666,21 +2910,80 @@ namespace iris::compiler
                 for (auto const& [operand, argument_index] : operands)
                     record_use(operand, scope, context.get_expression(argument_index).source_range);
 
-                if (declaration == nullptr || declaration->invalidations.empty())
+                if (is_builtin)
+                    record_builtin_store(context, scope, index);
+
+                if (declaration == nullptr)
                     return;
 
-                Invalidating_call call{ .function_name = std::move(function_name), .is_unsafe = scope.is_unsafe, .source_range = expression.source_range };
-                for (std::size_t argument_index = 0; argument_index < arguments.size() && argument_index < declaration->input_parameter_names.size(); ++argument_index)
+                if (!declaration->invalidations.empty())
+                    record_invalidations(context, scope, *declaration, arguments, std::move(function_name), expression.source_range);
+
+                // What the function stores is still there after it invalidated what was there before.
+                if (m_tracks_invalidation && !declaration->dependencies.empty())
+                {
+                    std::vector<Call_store> stores;
+                    compute_quietly([&]() -> Node { stores = get_call_stores(context, scope, index); return g_empty_node; });
+                    for (Call_store const& store : stores)
+                        record_place_store(find_argument_place(context, scope, store.output), store.pointer, store.value, std::nullopt, scope, expression.source_range);
+                }
+            }
+
+            // `table->names.push(name)`.
+            void record_builtin_store(Statement_context& context, Scope& scope, std::size_t const index)
+            {
+                iris::Call_expression const& call_expression = std::get<iris::Call_expression>(context.get_expression(index).data);
+                std::size_t const callee_index = call_expression.expression.expression_index;
+                if (!m_tracks_invalidation || call_expression.arguments.empty() || find_builtin_name(context, scope, callee_index) != "fixed_capacity_array_push")
+                    return;
+
+                iris::Expression const& callee = context.get_expression(callee_index);
+                bool const is_through_pointer = std::holds_alternative<iris::Dereference_and_access_expression>(callee.data);
+                if (!is_through_pointer && !std::holds_alternative<iris::Access_expression>(callee.data))
+                    return;
+
+                std::size_t const receiver = is_through_pointer ?
+                    std::get<iris::Dereference_and_access_expression>(callee.data).expression.expression_index :
+                    std::get<iris::Access_expression>(callee.data).expression.expression_index;
+                std::size_t const argument = call_expression.arguments[0].expression_index;
+                std::optional<iris::Type_reference> const type = get_type(context, scope, argument);
+                if (!type.has_value() || !m_pointer_types.holds_pointer(type.value()))
+                    return;
+
+                Node const value = compute_quietly([&]() -> Node { return get_converted_value(context, scope, argument, type); });
+                Node const pointer = compute_quietly([&]() -> Node { return is_through_pointer ? get_value(context, scope, receiver) : find_store_pointer(context, scope, receiver); });
+                std::optional<Place> place = find_place(context, scope, receiver);
+                if (place.has_value())
+                {
+                    if (is_through_pointer)
+                        place->steps.push_back("*");
+                    place->steps.push_back("@");
+                }
+                record_place_store(std::move(place), pointer, value, find_source_variable(context, scope, argument), scope, context.get_expression(argument).source_range);
+            }
+
+            void record_invalidations(
+                Statement_context& context,
+                Scope& scope,
+                iris::Function_declaration const& declaration,
+                std::span<Argument const> const arguments,
+                std::string function_name,
+                std::optional<iris::Source_range> const& source_range
+            )
+            {
+                Invalidating_call call{ .function_name = std::move(function_name), .is_unsafe = scope.is_unsafe, .source_range = source_range };
+                for (std::size_t argument_index = 0; argument_index < arguments.size() && argument_index < declaration.input_parameter_names.size(); ++argument_index)
                 {
                     Argument const& argument = arguments[argument_index];
-                    std::string_view const parameter_name = declaration->input_parameter_names[argument_index];
-                    iris::Function_invalidation const* const invalidation = find_invalidation(*declaration, parameter_name, true);
+                    std::string_view const parameter_name = declaration.input_parameter_names[argument_index];
+                    iris::Function_invalidation const* const invalidation = find_invalidation(declaration, parameter_name, true);
 
                     Flow_argument flow_argument
                     {
-                        .value = compute_quietly([&]() -> Node { return get_argument_value(context, scope, argument, declaration->type.input_parameter_types[argument_index]); }),
+                        .value = compute_quietly([&]() -> Node { return get_argument_value(context, scope, argument, declaration.type.input_parameter_types[argument_index]); }),
                         .variable = argument.take_address_of ? std::nullopt : find_expression_variable(context, scope, argument.index),
                         .is_indirection = invalidation != nullptr && invalidation->is_indirection,
+                        .is_stored_to = find_dependency(declaration, parameter_name, true) != nullptr,
                         .parameter_name = std::string{parameter_name},
                         .source_range = context.get_expression(argument.index).source_range,
                     };
@@ -2697,6 +3000,99 @@ namespace iris::compiler
             static bool is_parameter_origin(Origin const& origin)
             {
                 return origin.kind == Origin_kind::Parameter || origin.kind == Origin_kind::Parameter_contents;
+            }
+
+            // ---- Values stored behind pointers ----
+
+            static bool is_pointer_step(std::string_view const step)
+            {
+                return step == "*" || step == "#";
+            }
+
+            // Whether the caller can find what the function stored there.
+            static bool is_visible_to_caller(Origin const& pointer)
+            {
+                return is_parameter_origin(pointer) && !pointer.is_allocated && !pointer.is_taken;
+            }
+
+            bool is_visible_to_caller(Place_store const& store) const
+            {
+                return std::any_of(m_nodes[store.pointer].begin(), m_nodes[store.pointer].end(), [](Origin const& pointer) -> bool { return is_visible_to_caller(pointer); });
+            }
+
+            // The steps that lead from `outer` to `inner`, or nothing when `inner` is not in it.
+            static std::optional<std::span<std::string const>> find_inner_steps(Place const& outer, Place const& inner)
+            {
+                if (!outer.root.has_value() || outer.root != inner.root || outer.steps.size() > inner.steps.size() || !std::equal(outer.steps.begin(), outer.steps.end(), inner.steps.begin()))
+                    return std::nullopt;
+                return std::span<std::string const>{ inner.steps }.subspan(outer.steps.size());
+            }
+
+            // The name of the place now means another one, but the value is still where it was stored.
+            static void rename_place(Place_store const& store, Flow_state& state)
+            {
+                auto const location = state.find(store.variable);
+                if (location == state.end())
+                    return;
+
+                Flow_state renamed;
+                renamed.emplace(store.renamed_variable, std::move(location->second));
+                state.erase(location);
+                merge(state, renamed);
+            }
+
+            void rename_places(std::uint32_t const root, Flow_state& state) const
+            {
+                for (Place_store const& store : m_place_stores)
+                {
+                    if (store.place.root == root)
+                        rename_place(store, state);
+                }
+            }
+
+            void store_in_place(std::uint32_t const store_index, Flow_state& state) const
+            {
+                Place_store const& store = m_place_stores[store_index];
+
+                // Another element, or an unknown part, keeps what was stored there before.
+                bool const replaces_value = store.place.root.has_value() && std::none_of(store.place.steps.begin(), store.place.steps.end(), [](std::string_view const step) -> bool { return step == "#" || step == "@" || step == "?"; });
+                bool const is_part = !store.place.steps.empty() && store.place.steps.back() == "?";
+
+                std::set<Node> values{ store.value };
+                if (store.source_variable.has_value())
+                {
+                    auto const location = state.find(store.source_variable.value());
+                    if (location != state.end() && !location->second.values.empty())
+                        values = location->second.values;
+                }
+
+                for (Place_store const& other : m_place_stores)
+                {
+                    std::optional<std::span<std::string const>> const steps = is_part ? std::nullopt : find_inner_steps(store.place, other.place);
+                    if (!steps.has_value())
+                        continue;
+
+                    if (std::any_of(steps->begin(), steps->end(), is_pointer_step))
+                        rename_place(other, state);
+                    else if (replaces_value)
+                        state.erase(other.variable);
+                }
+
+                if (store.pointer != g_empty_node)
+                    state[store.variable].values.insert(values.begin(), values.end());
+            }
+
+            // Whether the function invalidates the memory that the store writes to. Such a function takes care of
+            // the pointers that are stored there.
+            bool is_store_target(Place_store const& store, std::span<Origin const> const targets) const
+            {
+                return std::any_of(targets.begin(), targets.end(), [&](Origin const& target) -> bool
+                {
+                    return is_parameter_origin(target) && std::any_of(m_nodes[store.pointer].begin(), m_nodes[store.pointer].end(), [&](Origin const& pointer) -> bool
+                    {
+                        return is_visible_to_caller(pointer) && pointer.variable == target.variable && (target.field == 0 || target.field == pointer.field);
+                    });
+                });
             }
 
             // What the argument points to. Memory from an allocator is found by its own origin, so the allocator
@@ -2788,9 +3184,32 @@ namespace iris::compiler
                     }
                 }
 
+                std::set<std::uint32_t> kept_variables;
+                for (Place_store const& store : m_place_stores)
+                {
+                    for (std::size_t index = 0; index < targets.size(); ++index)
+                    {
+                        if (call.invalidated[index].is_indirection || !is_store_target(store, targets[index]))
+                            continue;
+
+                        // A function that stores something there, such as `push`, keeps the rest. Others, such as
+                        // `clear` and `take`, leave nothing.
+                        if (call.invalidated[index].is_stored_to)
+                        {
+                            kept_variables.insert(store.variable);
+                            kept_variables.insert(store.renamed_variable);
+                        }
+                        else
+                        {
+                            state.erase(store.variable);
+                            state.erase(store.renamed_variable);
+                        }
+                    }
+                }
+
                 for (auto& [variable, variable_state] : state)
                 {
-                    if (variable_state.dead.has_value())
+                    if (variable_state.dead.has_value() || kept_variables.contains(variable))
                         continue;
 
                     std::vector<Node> const values{ variable_state.values.begin(), variable_state.values.end() };
@@ -2844,7 +3263,19 @@ namespace iris::compiler
                     }
                 }
 
+                // The caller no longer has the memory of a parameter that was moved.
+                for (Place_store const& store : m_place_stores)
+                {
+                    bool const is_moved = is_visible_to_caller(store) && std::all_of(m_nodes[store.pointer].begin(), m_nodes[store.pointer].end(), [&](Origin const& pointer) -> bool { return !is_visible_to_caller(pointer) || pointer.variable == moved_variable; });
+                    if (is_moved)
+                    {
+                        state.erase(store.variable);
+                        state.erase(store.renamed_variable);
+                    }
+                }
+
                 m_released_variables.insert(moved_variable);
+                rename_places(moved_variable, state);
                 state.insert_or_assign(moved_variable, Variable_state{ .moved = move_index });
             }
 
@@ -2891,7 +3322,12 @@ namespace iris::compiler
 
                     if (event.kind == Flow_event_kind::Assign)
                     {
+                        rename_places(event.variable, state);
                         state.insert_or_assign(event.variable, Variable_state{ .values = { event.value } });
+                    }
+                    else if (event.kind == Flow_event_kind::Store_in_place)
+                    {
+                        store_in_place(event.call, state);
                     }
                     else if (event.kind == Flow_event_kind::Store)
                     {
@@ -2926,6 +3362,79 @@ namespace iris::compiler
                 if (target.field == 0)
                     return std::format("'{}'", variable.name);
                 return std::format("'{}{}{}'", variable.name, is_parameter_origin(target) ? "->" : ".", m_fields[target.field]);
+            }
+
+            // "table->rows". The elements of an array and of a slice are written as "table->rows[...]".
+            std::string format_place(Place const& place) const
+            {
+                std::string output = place.root.has_value() ? m_variables[place.root.value()].name : std::string{};
+                for (std::size_t index = 0; index < place.steps.size(); ++index)
+                {
+                    std::string const& step = place.steps[index];
+                    if (step == "#" || step == "@")
+                    {
+                        output += "[...]";
+                    }
+                    else if (step == "*" && index + 1 < place.steps.size() && place.steps[index + 1].starts_with('.'))
+                    {
+                        output += std::format("->{}", std::string_view{place.steps[index + 1]}.substr(1));
+                        index += 1;
+                    }
+                    else if (step == "*")
+                    {
+                        bool const is_last = index + 1 == place.steps.size();
+                        output = is_last ? std::format("*{}", output) : std::format("(*{})", output);
+                    }
+                    else if (step != "?")
+                    {
+                        output += step;
+                    }
+                }
+                return output;
+            }
+
+            std::string format_dead_value(std::string_view const name, Dead_value const& dead) const
+            {
+                if (dead.is_move)
+                {
+                    Move const& move = m_moves[dead.call];
+                    return std::format(
+                        "{} may point into '{}', which was moved on line {}. Borrow it again from the new owner.",
+                        name,
+                        m_variables[move.variable].name,
+                        move.source_range.has_value() ? move.source_range->start.line : 0
+                    );
+                }
+
+                Invalidating_call const& call = m_invalidating_calls[dead.call];
+                return std::format(
+                    "{} may point into {}, which {} invalidated on line {}. Get it again after the call.",
+                    name,
+                    format_target(dead.target),
+                    call.function_name,
+                    call.source_range.has_value() ? call.source_range->start.line : 0
+                );
+            }
+
+            std::string format_dead_store(Dead_value const& dead) const
+            {
+                if (dead.is_move)
+                {
+                    Move const& move = m_moves[dead.call];
+                    return std::format(
+                        "What is stored here may point into '{}', which was moved on line {}, and the caller can still read it. Borrow it from the new owner after the move, or store another value before the function returns.",
+                        m_variables[move.variable].name,
+                        move.source_range.has_value() ? move.source_range->start.line : 0
+                    );
+                }
+
+                Invalidating_call const& call = m_invalidating_calls[dead.call];
+                return std::format(
+                    "What is stored here may point into {}, which {} invalidated on line {}, and the caller can still read it. Get it again after the call, or store another value before the function returns.",
+                    format_target(dead.target),
+                    call.function_name,
+                    call.source_range.has_value() ? call.source_range->start.line : 0
+                );
             }
 
             void report_invalidated_values()
@@ -3006,8 +3515,48 @@ namespace iris::compiler
 
                 auto const report_event = [&](Flow_event const& event, Flow_state const& state) -> void
                 {
+                    // Whether a store is reported depends on where it is, and not on where the function returns.
+                    if (event.kind == Flow_event_kind::Exit)
+                    {
+                        for (Place_store const& store : m_place_stores)
+                        {
+                            if (store.is_unsafe || !is_visible_to_caller(store))
+                                continue;
+
+                            for (std::uint32_t const variable : { store.variable, store.renamed_variable })
+                            {
+                                auto const location = state.find(variable);
+                                if (location != state.end() && location->second.dead.has_value())
+                                {
+                                    add_message(store.source_range, format_dead_store(location->second.dead.value()));
+                                    break;
+                                }
+                            }
+                        }
+                        return;
+                    }
+
                     if (event.is_unsafe)
                         return;
+
+                    if (event.kind == Flow_event_kind::Read_place)
+                    {
+                        Place_read const& read = m_place_reads[event.call];
+                        for (Place_store const& store : m_place_stores)
+                        {
+                            std::optional<std::span<std::string const>> const steps = find_inner_steps(store.place, read.place);
+                            if (!steps.has_value() || (!read.holds_pointer && std::none_of(steps->begin(), steps->end(), is_pointer_step)) || !is_visible_to_caller(store))
+                                continue;
+
+                            auto const location = state.find(store.variable);
+                            if (location != state.end() && location->second.dead.has_value())
+                            {
+                                add_message(event.source_range, format_dead_value(std::format("'{}'", format_place(store.place)), location->second.dead.value()));
+                                return;
+                            }
+                        }
+                        return;
+                    }
 
                     if (event.kind == Flow_event_kind::Leave || (event.kind == Flow_event_kind::Assign && m_variables[event.variable].owner_kind == Owner_kind::Direct))
                     {
@@ -3043,33 +3592,7 @@ namespace iris::compiler
                         if (event.kind == Flow_event_kind::Touch || !location->second.dead.has_value())
                             return;
 
-                        Dead_value const& dead = location->second.dead.value();
-                        if (dead.is_move)
-                        {
-                            Move const& move = m_moves[dead.call];
-                            add_message(
-                                event.source_range,
-                                std::format(
-                                    "{} may point into '{}', which was moved on line {}. Borrow it again from the new owner.",
-                                    variable.name.empty() ? variable.description : std::format("'{}'", variable.name),
-                                    m_variables[move.variable].name,
-                                    move.source_range.has_value() ? move.source_range->start.line : 0
-                                )
-                            );
-                            return;
-                        }
-
-                        Invalidating_call const& call = m_invalidating_calls[dead.call];
-                        add_message(
-                            event.source_range,
-                            std::format(
-                                "{} may point into {}, which {} invalidated on line {}. Get it again after the call.",
-                                variable.name.empty() ? variable.description : std::format("'{}'", variable.name),
-                                format_target(dead.target),
-                                call.function_name,
-                                call.source_range.has_value() ? call.source_range->start.line : 0
-                            )
-                        );
+                        add_message(event.source_range, format_dead_value(variable.name.empty() ? variable.description : std::format("'{}'", variable.name), location->second.dead.value()));
                     }
                     else if (event.kind == Flow_event_kind::Invalidate)
                     {
@@ -3463,6 +3986,8 @@ namespace iris::compiler
             std::vector<Breakable> m_breakables;
             std::vector<Invalidating_call> m_invalidating_calls;
             std::vector<Move> m_moves;
+            std::vector<Place_store> m_place_stores;
+            std::vector<Place_read> m_place_reads;
             // Where a variable was given memory that it owns.
             std::vector<std::optional<iris::Source_range>> m_owned_values;
             // The variables that were moved, or that a call may have freed, while following the flow graph.

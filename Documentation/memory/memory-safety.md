@@ -170,7 +170,7 @@ A pointer to a C type that is only declared, such as a Vulkan handle, does not c
 - C functions without `lifetimebound` or an entry in `lifetimes`: their results are trusted. What a C function stores is never checked.
 - Memory that is freed or moved by a function without an `is_invalidated` clause.
 - What a function pointer or a lambda stores or invalidates through its parameters, since their types have no clauses.
-- Invalidated pointers that are stored behind another pointer or in a global variable.
+- Invalidated pointers that are stored in a global variable, or behind a pointer that does not come from a parameter.
 
 Nothing is reported inside an `unsafe` block, but a pointer that was stored in one is still followed after it.
 
@@ -227,6 +227,36 @@ A checked module also rejects:
 
 Memory that is never freed is reported too: an owned variable has to be moved on every path that leaves its scope, and cannot be assigned while it still owns memory. For structs, arrays and optionals, it is enough that the function moves or invalidates the variable somewhere.
 
+The result of a call has to be stored before a part of it is used, since nothing could free the rest:
+
+```iris
+var first = create_array::<Int32>(10u64)[0u64];    // error: nothing frees the array
+print(concatenate(a, b).data);                     // error: nothing frees the string
+var values = create_buffer().values;               // 'values' is the new owner
+```
+
+The last line is only valid when `values` is the only member of the buffer that owns memory, and when it is handed to an owner.
+
+A borrow that is stored behind a parameter must still be valid when the function returns, after its deferred statements, because the caller can read it:
+
+```iris
+function fill(table: *mutable Table) -> ()
+{
+    var rows = create_array::<Int32>(4u64);
+    defer destroy_array::<Int32>(move rows);
+    table->rows = rows;                      // error: the caller is left with freed rows
+}
+```
+
+Store another value there before the function returns, as in `table->rows = {};`, or give the caller the memory. To store both the owner and a borrow, move first, and then borrow from the new owner:
+
+```iris
+holder->owner = move rows;
+holder->borrowed = holder->owner;
+```
+
+An assignment only replaces what was stored under the same name, and `tables[index]` may be another element each time. To store something in an element and replace it later, use a pointer to the element: `var table = &tables[index];`. What a call stores, as its `depends_on` clause says, is replaced by assigning the whole value, as in `*table = {};`, or by passing it to a function that invalidates it and stores nothing there, such as `clear`.
+
 The function that frees the memory is the last owner. It calls `release` from `iris.memory`, which does nothing at runtime, to say so:
 
 ```iris
@@ -237,7 +267,11 @@ function destroy_block(value: *owned Block) -> ()
 }
 ```
 
-Not checked: C functions that copy or free memory, such as `memmove` on owned elements, and borrowed pointers that are stored behind another pointer or in a global variable.
+Not checked:
+
+- C functions that copy or free memory, such as `memmove` on owned elements.
+- Borrowed pointers that are stored in a global variable, or behind a pointer that does not come from a parameter.
+- A place that is read after `take` emptied it. It holds `{}`, which is a valid value, so this does not corrupt memory, but the program may stop at a bounds check or do the wrong thing. Passing `&loaded` to a function after `memory.take(&loaded.buffer)` is not reported either. Take the whole struct, or pass the function only the member that it needs.
 
 ## Null Pointers
 
