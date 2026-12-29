@@ -13204,6 +13204,40 @@ attributes #0 = { convergent "no-trapping-math"="true" "stack-protector-buffer-s
     test_create_llvm_module(input_file, module_name_to_file_path_map, expected_llvm_ir);
   }
 
+  // Only slices, views, strings and arrays have the built-in method.
+  TEST_CASE("Compile calls to functions named view", "[LLVM_IR]")
+  {
+    std::pmr::unordered_map<std::pmr::string, std::filesystem::path> const module_name_to_file_path_map
+    {
+      { "Function_named_view_dependency", parse_and_get_file_path(g_test_source_files_path / "function_named_view_dependency.iris") },
+      { "Function_named_view_with_bounds_dependency", parse_and_get_file_path(g_test_source_files_path / "function_named_view_with_bounds_dependency.iris") },
+    };
+
+    std::string const llvm_ir = create_llvm_ir_body("function_named_view.iris", module_name_to_file_path_map);
+
+    auto const count_in_function = [&](std::string_view const function_name, std::string_view const text) -> std::size_t
+    {
+      std::optional<std::string> const definition = get_function_definition(llvm_ir, function_name);
+      REQUIRE(definition.has_value());
+      INFO(definition.value());
+
+      std::size_t count = 0;
+      for (std::size_t location = definition->find(text); location != std::string::npos; location = definition->find(text, location + 1))
+        count += 1;
+      return count;
+    };
+
+    CHECK(count_in_function("Function_named_view_call_imported", "call i32 @Function_named_view_dependency_view()") == 1);
+    CHECK(count_in_function("Function_named_view_call_imported_with_bounds", "call i64 @Function_named_view_with_bounds_dependency_view(i64 noundef 1, i64 noundef 2)") == 1);
+    CHECK(count_in_function("Function_named_view_call_member", "call i32 %") == 1);
+
+    // The receiver is evaluated once.
+    CHECK(count_in_function("Function_named_view_call_member_of_result", "@Function_named_view_make_table(") == 1);
+    CHECK(count_in_function("Function_named_view_call_member_of_result", "call i32 %") == 1);
+
+    CHECK(count_in_function("Function_named_view_view_of_alias", "Generic_array_slice") > 0);
+  }
+
   TEST_CASE("Compile Function Contracts Imported", "[LLVM_IR]")
   {
     char const* const input_file = "function_contracts_imported.iris";

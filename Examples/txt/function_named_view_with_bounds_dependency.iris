@@ -1,0 +1,7 @@
+module Function_named_view_with_bounds_dependency;
+
+// The parameters look like the ones of the built-in method.
+export function view(start: Uint64, end: Uint64) -> (value: Uint64)
+{
+    return end - start;
+}

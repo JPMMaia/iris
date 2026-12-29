@@ -4871,6 +4871,43 @@ namespace iris::compiler
         return std::holds_alternative<Constant_array_type>(type.data) || std::holds_alternative<Fixed_capacity_array_type>(type.data);
     }
 
+    // Whether `receiver.view()` is the built-in method. A module or a struct may have its own `view`.
+    static bool has_builtin_view_method(
+        Expression_index const receiver,
+        Statement const& statement,
+        Expression_parameters const& parameters
+    )
+    {
+        Scope const scope = create_type_analysis_scope(parameters);
+        std::optional<Type_reference> const receiver_type = get_expression_type(
+            parameters.core_module.name,
+            parameters.function_declaration.has_value() ? parameters.function_declaration.value() : nullptr,
+            scope,
+            statement,
+            statement.expressions[receiver.expression_index],
+            std::nullopt,
+            parameters.declaration_database
+        );
+        if (!receiver_type.has_value())
+            return false;
+
+        std::optional<Type_reference> const underlying_type = get_underlying_type(parameters.declaration_database, receiver_type.value());
+        if (!underlying_type.has_value())
+            return false;
+
+        if (std::holds_alternative<Soa_array_view_type>(underlying_type->data) ||
+            std::holds_alternative<Array_slice_type>(underlying_type->data) ||
+            is_string_view_type_reference(underlying_type.value()) ||
+            is_viewable_array_type(underlying_type.value()))
+            return true;
+
+        std::optional<Type_reference> const underlying_array_type = get_underlying_type(
+            parameters.declaration_database,
+            resolve_array_alias(parameters.declaration_database, receiver_type.value())
+        );
+        return underlying_array_type.has_value() && std::holds_alternative<Soa_array_type>(underlying_array_type->data);
+    }
+
     // reinterpret_slice::<U>(source): the same memory as an Array_slice::<U>. The data pointer is kept,
     // and the length is the source's length times size(T) / size(U). U's size must divide T's and U's
     // alignment must not exceed T's, so the result is correct for every source. Validation has already
@@ -5072,7 +5109,7 @@ namespace iris::compiler
         {
             iris::Access_expression const& access_expression = std::get<iris::Access_expression>(left_hand_side.data);
 
-            if (access_expression.member_name == "view")
+            if (access_expression.member_name == "view" && has_builtin_view_method(access_expression.expression, statement, parameters))
             {
                 Value_and_type const receiver_value = create_expression_value(access_expression.expression.expression_index, statement, parameters);
                 std::optional<Type_reference> const underlying_view_receiver_type =

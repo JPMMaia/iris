@@ -1,0 +1,6 @@
+module Function_named_view_dependency;
+
+export function view() -> (value: Int32)
+{
+    return 3;
+}

@@ -1,0 +1,48 @@
+module Function_named_view;
+
+import Function_named_view_dependency as shapes;
+import Function_named_view_with_bounds_dependency as ranges;
+
+function three() -> (value: Int32)
+{
+    return 3;
+}
+
+struct Table
+{
+    view: function<() -> (value: Int32)> = three;
+}
+
+using Numbers = Constant_array::<Int32, 4>;
+
+function make_table() -> (table: Table)
+{
+    return {};
+}
+
+export function call_imported() -> (value: Int32)
+{
+    return shapes.view();
+}
+
+export function call_imported_with_bounds() -> (value: Uint64)
+{
+    return ranges.view(1u64, 2u64);
+}
+
+export function call_member() -> (value: Int32)
+{
+    var table: Table = {};
+    return table.view();
+}
+
+export function call_member_of_result() -> (value: Int32)
+{
+    return make_table().view();
+}
+
+export function view_of_alias() -> (length: Uint64)
+{
+    var numbers: Numbers = [1, 2, 3, 4];
+    return numbers.view(1u64, 3u64).length;
+}
