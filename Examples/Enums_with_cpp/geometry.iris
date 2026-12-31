@@ -1,0 +1,6 @@
+module my_library.geometry;
+
+export struct Box
+{
+    width: Float32 = 0.0f32;
+}

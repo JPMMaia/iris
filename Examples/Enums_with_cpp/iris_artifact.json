@@ -1,0 +1,44 @@
+{
+    "name": "enums_with_cpp",
+    "version": "0.1.0",
+    "type": "executable",
+    "dependencies": [],
+    "sources": [
+        {
+            "type": "import_c_header",
+            "headers": [
+                {
+                    "name": "c_interface",
+                    "header": "c_interface.h",
+                    "dependencies": [
+                        "my_library.shapes",
+                        "my_library.geometry"
+                    ]
+                }
+            ]
+        },
+        {
+            "type": "export_c_header",
+            "include": [
+                "./shapes.iris",
+                "./geometry.iris"
+            ]
+        },
+        {
+            "type": "c++",
+            "include": [
+                "./**/*.cpp"
+            ]
+        },
+        {
+            "type": "iris",
+            "include": [
+                "./**/*.iris"
+            ]
+        }
+    ],
+    "executable": {
+        "source": "main.iris",
+        "entry_point": "main"
+    }
+}

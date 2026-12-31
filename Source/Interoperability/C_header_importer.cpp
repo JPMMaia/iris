@@ -16,6 +16,7 @@ import iris.core.declarations;
 import iris.core.expressions;
 import iris.core.lifetimes;
 import iris.core.types;
+import iris.parser.convertor;
 import iris.parser.type_name_parser;
 
 namespace iris::c
@@ -947,6 +948,19 @@ namespace iris::c
             &values
         );
 
+        // The exporter puts the name of the enum before the name of each value.
+        if (metadata.has_value())
+        {
+            std::pmr::string const prefix = std::pmr::string{enum_type_name} + "_";
+            for (iris::Enum_value& value : values)
+            {
+                if (value.name.starts_with(prefix))
+                    value.name.erase(0, prefix.size());
+            }
+
+            declarations.iris_enum_names.insert(declaration_name);
+        }
+
         Header_source_location const cursor_location = get_cursor_source_location(
             cursor
         );
@@ -1693,152 +1707,66 @@ namespace iris::c
         return std::pmr::string{ std::format("anonymous_{}", anonymous_member_count) };
     }
 
-    // Parses the Iris signature carried in a lambda's `data=` metadata, for example
-    // `(a: Int32, b: Int32) -> (result: Int32)`. The C struct underneath it is only the ABI: it
-    // cannot say whether an `int32_t` was written as `Int32` or `C_int`, so the signature is read
-    // from the metadata rather than reconstructed from the fields.
-    static std::optional<iris::Type_reference> parse_lambda_parameter_type(
+    // Reads the Iris signature carried in a lambda's `data=` metadata, for example
+    // `(a: Int32, box: my_library.shapes.Box) -> (result: Int32)`. The C struct underneath it is only
+    // the ABI: it cannot say whether an `int32_t` was written as `Int32` or `C_int`, so the signature is
+    // read from the metadata rather than reconstructed from the fields.
+    //
+    // The Iris parser reads it as part of a small module, which imports every module that a type names.
+    static std::optional<iris::Lambda_declaration> parse_lambda_signature(
         std::string_view const module_name,
-        std::string_view type_name
-    )
-    {
-        if (type_name.starts_with("*"))
-        {
-            type_name.remove_prefix(1);
-
-            bool const is_mutable = type_name.starts_with("mutable ");
-            if (is_mutable)
-                type_name.remove_prefix(8);
-
-            std::optional<iris::Type_reference> const element_type = parse_lambda_parameter_type(module_name, type_name);
-
-            std::pmr::vector<iris::Type_reference> element_types;
-            if (element_type.has_value())
-                element_types.push_back(element_type.value());
-
-            return iris::create_pointer_type_type_reference(std::move(element_types), is_mutable);
-        }
-
-        return iris::parser::parse_type_name(module_name, type_name, {});
-    }
-
-    struct Lambda_signature
-    {
-        std::pmr::vector<std::pmr::string> input_parameter_names;
-        std::pmr::vector<iris::Type_reference> input_parameter_types;
-        std::pmr::vector<std::pmr::string> output_parameter_names;
-        std::pmr::vector<iris::Type_reference> output_parameter_types;
-    };
-
-    static std::string_view trim(std::string_view value)
-    {
-        while (!value.empty() && std::isspace(static_cast<unsigned char>(value.front())))
-            value.remove_prefix(1);
-
-        while (!value.empty() && std::isspace(static_cast<unsigned char>(value.back())))
-            value.remove_suffix(1);
-
-        return value;
-    }
-
-    // Reads one `(name: Type, ...)` list starting at `index`, which must be at its `(`, and leaves
-    // `index` just past the matching `)`.
-    static bool parse_lambda_parameter_list(
-        std::string_view const module_name,
-        std::string_view const signature,
-        std::size_t& index,
-        std::pmr::vector<std::pmr::string>& parameter_names,
-        std::pmr::vector<iris::Type_reference>& parameter_types
-    )
-    {
-        if (index >= signature.size() || signature[index] != '(')
-            return false;
-
-        index += 1;
-
-        std::size_t depth = 0;
-        std::size_t parameter_start = index;
-
-        auto const add_parameter = [&](std::string_view const parameter) -> bool
-        {
-            std::string_view const trimmed = trim(parameter);
-            if (trimmed.empty())
-                return true;
-
-            std::size_t const separator = trimmed.find(':');
-            if (separator == std::string_view::npos)
-                return false;
-
-            std::optional<iris::Type_reference> const parameter_type = parse_lambda_parameter_type(module_name, trim(trimmed.substr(separator + 1)));
-            if (!parameter_type.has_value())
-                return false;
-
-            parameter_names.push_back(std::pmr::string{trim(trimmed.substr(0, separator))});
-            parameter_types.push_back(parameter_type.value());
-            return true;
-        };
-
-        while (index < signature.size())
-        {
-            char const character = signature[index];
-
-            if (character == '(')
-            {
-                depth += 1;
-            }
-            else if (character == ')')
-            {
-                if (depth == 0)
-                {
-                    if (!add_parameter(signature.substr(parameter_start, index - parameter_start)))
-                        return false;
-
-                    index += 1;
-                    return true;
-                }
-
-                depth -= 1;
-            }
-            else if (character == ',' && depth == 0)
-            {
-                if (!add_parameter(signature.substr(parameter_start, index - parameter_start)))
-                    return false;
-
-                parameter_start = index + 1;
-            }
-
-            index += 1;
-        }
-
-        return false;
-    }
-
-    static std::optional<Lambda_signature> parse_lambda_signature(
-        std::string_view const module_name,
+        std::string_view const lambda_name,
         std::string_view const signature
     )
     {
-        Lambda_signature result;
+        auto const is_name_character = [](char const character) -> bool
+        {
+            return std::isalnum(static_cast<unsigned char>(character)) || character == '_' || character == '.';
+        };
+
+        std::pmr::vector<std::string_view> imported_modules;
+        std::string text;
 
         std::size_t index = 0;
-        while (index < signature.size() && std::isspace(static_cast<unsigned char>(signature[index])))
-            index += 1;
+        while (index < signature.size())
+        {
+            std::size_t const begin = index;
+            while (index < signature.size() && is_name_character(signature[index]))
+                index += 1;
 
-        if (!parse_lambda_parameter_list(module_name, signature, index, result.input_parameter_names, result.input_parameter_types))
+            std::string_view const name = signature.substr(begin, index - begin);
+            std::size_t const separator = name.rfind('.');
+            if (separator != std::string_view::npos)
+            {
+                std::string_view const imported_module = name.substr(0, separator);
+                auto location = std::find(imported_modules.begin(), imported_modules.end(), imported_module);
+                if (location == imported_modules.end())
+                    location = imported_modules.insert(imported_modules.end(), imported_module);
+
+                text += std::format("imported_module_{}.{}", std::distance(imported_modules.begin(), location), name.substr(separator + 1));
+            }
+            else
+            {
+                text += name;
+            }
+
+            if (index < signature.size())
+            {
+                text += signature[index];
+                index += 1;
+            }
+        }
+
+        std::string source = std::format("module {};\n", module_name);
+        for (std::size_t module_index = 0; module_index < imported_modules.size(); ++module_index)
+            source += std::format("import {} as imported_module_{};\n", imported_modules[module_index], module_index);
+        source += std::format("export lambda {}{};\n", lambda_name, text);
+
+        std::optional<iris::Module> core_module = iris::parser::parse_and_convert_to_module(source, std::nullopt, {}, {});
+        if (!core_module.has_value() || core_module->export_declarations.lambda_declarations.size() != 1)
             return std::nullopt;
 
-        std::string_view const remainder = trim(signature.substr(index));
-        if (!remainder.starts_with("->"))
-            return std::nullopt;
-
-        index = signature.size() - remainder.size() + 2;
-        while (index < signature.size() && std::isspace(static_cast<unsigned char>(signature[index])))
-            index += 1;
-
-        if (!parse_lambda_parameter_list(module_name, signature, index, result.output_parameter_names, result.output_parameter_types))
-            return std::nullopt;
-
-        return result;
+        return std::move(core_module->export_declarations.lambda_declarations[0]);
     }
 
     static std::optional<iris::Lambda_declaration> create_lambda_declaration(
@@ -1849,7 +1777,7 @@ namespace iris::c
         if (!metadata.data.has_value())
             return std::nullopt;
 
-        std::optional<Lambda_signature> signature = parse_lambda_signature(metadata.module_name, metadata.data.value());
+        std::optional<iris::Lambda_declaration> signature = parse_lambda_signature(metadata.module_name, metadata.declaration_name, metadata.data.value());
         if (!signature.has_value())
             return std::nullopt;
 
@@ -2169,7 +2097,20 @@ namespace iris::c
             iris::Union_declaration* union_declaration;
         };
         
-        std::pmr::string const union_name = create_declaration_name(declarations, cursor);
+        std::pmr::string union_name = create_declaration_name(declarations, cursor);
+
+        std::optional<Iris_meta_comment> const metadata = parse_iris_meta_comment(cursor);
+        if (metadata.has_value())
+        {
+            declarations.metadata_by_c_name[union_name] = Imported_declaration_metadata
+            {
+                .module_name = metadata->module_name,
+                .declaration_name = metadata->declaration_name,
+                .kind = metadata->kind
+            };
+
+            union_name = metadata->declaration_name;
+        }
 
         auto const visitor = [](CXCursor current_cursor, CXCursor parent, CXClientData client_data) -> CXChildVisitResult
         {
@@ -2297,9 +2238,8 @@ namespace iris::c
         assert(union_declaration.member_names.size() == union_declaration.member_types.size());
 
         {
-            std::optional<Iris_meta_comment> const meta_comment = parse_iris_meta_comment(cursor);
-            if (meta_comment.has_value())
-                unwrap_optional_pointer_members(union_declaration.member_names, union_declaration.member_types, meta_comment->raw_pointer_members);
+            if (metadata.has_value())
+                unwrap_optional_pointer_members(union_declaration.member_names, union_declaration.member_types, metadata->raw_pointer_members);
         }
 
         return union_declaration;
@@ -3315,7 +3255,9 @@ namespace iris::c
     {
         for (iris::Enum_declaration& declaration : declarations.enum_declarations)
         {
-            transform_enum_values(declaration, remove_prefixes);
+            // An enum that Iris exported has the names it was written with.
+            if (!declarations.iris_enum_names.contains(declaration.name))
+                transform_enum_values(declaration, remove_prefixes);
             transform_name(declaration, remove_prefixes);
         }
 

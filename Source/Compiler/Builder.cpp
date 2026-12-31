@@ -1648,7 +1648,23 @@ namespace iris::compiler
         create_directory_if_it_does_not_exist(output_c_header_path.parent_path());
 
         write_task_output(context, "Generating c header \"{}\"\n", output_c_header_path.generic_string());
-        iris::c::Exported_c_header const c_header = iris::c::export_module_as_c_header(core_module, declaration_database, output_header_paths, include_directory, temporaries_allocator, temporaries_allocator);
+        iris::c::Exported_c_header const c_header = [&]() -> iris::c::Exported_c_header
+        {
+            try
+            {
+                return iris::c::export_module_as_c_header(core_module, declaration_database, output_header_paths, include_directory, temporaries_allocator, temporaries_allocator);
+            }
+            catch (iris::c::Export_error const& error)
+            {
+                std::optional<Source_position> source_position;
+                if (error.source_location.has_value())
+                    source_position = error.source_location->range.start;
+
+                Compile_error compile_error{ error.what(), source_position };
+                compile_error.file_path = core_module.source_file_path;
+                throw compile_error;
+            }
+        }();
         iris::common::write_to_file(output_c_header_path, c_header.content);
 
         write_task_output(context, "Generating c++ header \"{}\"\n", output_cpp_header_path.generic_string());

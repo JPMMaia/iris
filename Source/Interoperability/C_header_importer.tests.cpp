@@ -2472,6 +2472,157 @@ struct maia_runtime_scene_Camera maia_runtime_scene_create_camera(void);
         return *location;
     }
 
+    // Exports `source` to a C header, together with the module it imports, and imports the header back.
+    static iris::Module export_and_import(
+        std::string_view const directory_name,
+        std::string_view const source,
+        std::string_view const imported_source
+    )
+    {
+        std::filesystem::path const root_directory_path = std::filesystem::temp_directory_path() / "c_header_importer" / directory_name;
+        std::filesystem::create_directories(root_directory_path);
+
+        std::optional<iris::Module> const imported_module = iris::parser::parse_and_convert_to_module(imported_source, std::nullopt, {}, {});
+        REQUIRE(imported_module.has_value());
+        std::optional<iris::Module> const core_module = iris::parser::parse_and_convert_to_module(source, std::nullopt, {}, {});
+        REQUIRE(core_module.has_value());
+
+        iris::Declaration_database declaration_database = iris::create_declaration_database();
+        iris::add_declarations(declaration_database, imported_module.value());
+        iris::add_declarations(declaration_database, core_module.value());
+
+        std::filesystem::path const imported_header_path = root_directory_path / "imported.h";
+        Exported_c_header const imported_header = export_module_as_c_header(imported_module.value(), declaration_database, {}, root_directory_path, {}, {});
+        iris::common::write_to_file(imported_header_path, imported_header.content);
+
+        std::filesystem::path const header_path = root_directory_path / "exported.h";
+        Exported_c_header const header = export_module_as_c_header(core_module.value(), declaration_database, { { imported_module->name, imported_header_path } }, root_directory_path, {}, {});
+        iris::common::write_to_file(header_path, header.content);
+
+        std::pmr::vector<std::filesystem::path> include_directories = iris::common::get_default_header_search_directories();
+        include_directories.push_back(iris::common::get_builtin_include_directory());
+        include_directories.push_back(root_directory_path);
+
+        iris::c::Options const options
+        {
+            .include_directories = include_directories,
+            .allow_errors = false,
+        };
+
+        CAPTURE(header.content);
+        std::optional<iris::Module> header_module = iris::c::import_header(core_module->name, header_path, options);
+        REQUIRE(header_module.has_value());
+        return std::move(header_module.value());
+    }
+
+    static constexpr std::string_view g_geometry_source = R"(module my_library.geometry;
+
+export struct Box
+{
+    width: Float32 = 0.0f32;
+    count: Optional::<Int32> = {};
+}
+)";
+
+    TEST_CASE("Enums and unions keep their names when an exported header is imported", "[C_header_importer][Enum]")
+    {
+        iris::Module const header_module = export_and_import("enum_round_trip", R"(module my_library.shapes;
+
+import my_library.geometry as geometry;
+
+export enum Kind
+{
+    Circle = 1,
+    Box,
+    lower_case = Circle + 9,
+    Kind_Circle = -3,
+}
+
+export union Payload
+{
+    radius: Float32;
+    box: geometry.Box;
+}
+
+export struct Holder
+{
+    kind: Kind = Kind.Circle;
+    payload: Payload = {};
+    count: Optional::<Int32> = {};
+}
+
+export function get_kind(holder: *Holder) -> (kind: Kind);
+)", g_geometry_source);
+
+        iris::Enum_declaration const& kind = iris::c::find_enum_declaration(header_module, "Kind");
+
+        std::array<std::pair<std::string_view, std::string_view>, 4> const expected_values
+        {{
+            { "Circle", "1" },
+            { "Box", "2" },
+            { "lower_case", "10" },
+            { "Kind_Circle", "-3" },
+        }};
+
+        REQUIRE(kind.values.size() == expected_values.size());
+        for (std::size_t index = 0; index < expected_values.size(); ++index)
+        {
+            CHECK(kind.values[index].name == expected_values[index].first);
+            REQUIRE(kind.values[index].value.has_value());
+            CHECK(std::get<iris::Constant_expression>(kind.values[index].value->expressions[0].data).data == expected_values[index].second);
+        }
+
+        iris::Union_declaration const& payload = iris::c::find_union_declaration(header_module, "Payload");
+        REQUIRE(payload.member_types.size() == 2);
+        CHECK(payload.member_types[1] == iris::create_custom_type_reference("my_library.geometry", "Box"));
+
+        iris::Struct_declaration const& holder = iris::c::find_struct_declaration(header_module, "Holder");
+        REQUIRE(holder.member_types.size() == 3);
+        CHECK(holder.member_types[0] == iris::create_custom_type_reference("my_library.shapes", "Kind"));
+        CHECK(holder.member_types[1] == iris::create_custom_type_reference("my_library.shapes", "Payload"));
+
+        iris::Function_declaration const& get_kind = iris::c::find_function_declaration(header_module, "get_kind");
+        REQUIRE(get_kind.type.output_parameter_types.size() == 1);
+        CHECK(get_kind.type.output_parameter_types[0] == iris::create_custom_type_reference("my_library.shapes", "Kind"));
+    }
+
+    TEST_CASE("Lambdas keep their types when an exported header is imported", "[C_header_importer][Lambda]")
+    {
+        std::string_view const source = R"(module my_library.shapes;
+
+import my_library.geometry as geometry;
+
+export enum Kind
+{
+    Circle,
+}
+
+export lambda Measure(
+    box: geometry.Box,
+    boxes: *mutable geometry.Box,
+    values: Constant_array::<Float32, 2>,
+    points: Fixed_capacity_array::<Int32, 4>,
+    node: Optional::<*geometry.Box>,
+    slice: Array_slice::<mutable Int32>
+) -> (kind: Kind);
+)";
+
+        iris::Module const header_module = export_and_import("lambda_round_trip", source, g_geometry_source);
+
+        std::optional<iris::Module> const core_module = iris::parser::parse_and_convert_to_module(source, std::nullopt, {}, {});
+        REQUIRE(core_module.has_value());
+        iris::Lambda_declaration const& expected = core_module->export_declarations.lambda_declarations[0];
+
+        auto const& all_lambdas = header_module.export_declarations.lambda_declarations.empty() ? header_module.internal_declarations.lambda_declarations : header_module.export_declarations.lambda_declarations;
+        auto const actual = std::find_if(all_lambdas.begin(), all_lambdas.end(), [](iris::Lambda_declaration const& value) -> bool { return value.name == "Measure"; });
+        REQUIRE(actual != all_lambdas.end());
+
+        CHECK(actual->input_parameter_names == expected.input_parameter_names);
+        CHECK(actual->input_parameter_types == expected.input_parameter_types);
+        CHECK(actual->output_parameter_names == expected.output_parameter_names);
+        CHECK(actual->output_parameter_types == expected.output_parameter_types);
+    }
+
     TEST_CASE("Import C header with IRIS_META lambda comment creates Lambda_declaration", "[C_header_importer][Lambda]")
     {
         std::filesystem::path const root_directory_path = std::filesystem::temp_directory_path() / "c_header_importer" / "lambda_import_with_metadata";

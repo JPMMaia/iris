@@ -1,0 +1,27 @@
+module my_library.shapes;
+
+import my_library.geometry as geometry;
+
+export enum Kind
+{
+    Circle = 1,
+    Box,
+    Both = Circle + Box * 2,
+    Flag = 1 << 5,
+    Negative = -3,
+    Hexadecimal = 0x10,
+}
+
+export union Payload
+{
+    radius: Float32;
+    box: geometry.Box;
+}
+
+export struct Holder
+{
+    kind: Kind = Kind.Circle;
+    maybe_kind: Optional::<Kind> = {};
+}
+
+export lambda Measure(box: geometry.Box, kind: Kind) -> (result: Int32);

@@ -236,6 +236,156 @@ int32_t const* IRIS_NONNULL my_namespace_missing_clause(int32_t const* IRIS_NONN
         test_c_exporter(input, {}, {}, expected);
     }
 
+    TEST_CASE("Export enums", "[C_header_exporter][Enum]")
+    {
+        std::string_view const source = R"RAW(module my.namespace;
+
+enum Internal
+{
+    A,
+    B,
+}
+
+export enum Kind
+{
+    Circle = 1,
+    Box,
+    Both = Circle + Box * 2,
+    Flag = 1 << 4,
+    After_flag,
+    Negative = -3,
+    Inverted = ~(1 | 2),
+    Hexadecimal = 0x10,
+    With_suffix = 7i32,
+}
+
+@unique_name("Named")
+export enum With_unique_name
+{
+    Lowest = -2147483648,
+}
+
+export struct Holder
+{
+    kind: Kind = Kind.Circle;
+    kinds: Array_slice::<Kind> = {};
+    maybe_kind: Optional::<Kind> = {};
+}
+)RAW";
+
+        std::pmr::string const content = export_c_header_content(source, {}, {});
+
+        auto const check_contains = [&](std::string_view const expected) -> void
+        {
+            CAPTURE(expected, content);
+            CHECK(content.find(expected) != std::pmr::string::npos);
+        };
+
+        check_contains(R"RAW(
+/** IRIS_META v=1 module=my.namespace name=Kind kind=enum */
+typedef enum my_namespace_Kind
+{
+    my_namespace_Kind_Circle = 1,
+    my_namespace_Kind_Box = 2,
+    my_namespace_Kind_Both = 5,
+    my_namespace_Kind_Flag = 16,
+    my_namespace_Kind_After_flag = 17,
+    my_namespace_Kind_Negative = -3,
+    my_namespace_Kind_Inverted = -4,
+    my_namespace_Kind_Hexadecimal = 16,
+    my_namespace_Kind_With_suffix = 7,
+} my_namespace_Kind;
+
+struct Array_slice_my_namespace_Kind
+{
+    my_namespace_Kind* IRIS_NULLABLE data IRIS_COUNTED_BY(size);
+    uint64_t size;
+};
+)RAW");
+        check_contains("    my_namespace_Internal_A = 0,\n    my_namespace_Internal_B = 1,\n");
+        check_contains("typedef enum Named\n{\n    Named_Lowest = -2147483647 - 1,\n} Named;\n");
+        check_contains("    my_namespace_Kind kind;\n    struct Array_slice_my_namespace_Kind kinds;\n    struct Optional_my_namespace_Kind maybe_kind;\n");
+
+        // C needs the enum before the struct that contains it.
+        CHECK(content.find("typedef enum my_namespace_Kind") < content.find("struct Optional_my_namespace_Kind"));
+    }
+
+    TEST_CASE("Enum values can use constants of the module and of its imports", "[C_header_exporter][Enum]")
+    {
+        std::string_view const source = R"RAW(module my.namespace;
+
+import my.constants as constants;
+
+var g_first = 10;
+
+export enum Kind
+{
+    First = g_first,
+    Second = constants.g_second + 1,
+}
+)RAW";
+
+        std::string_view const constants = R"RAW(module my.constants;
+
+export var g_second = 20;
+)RAW";
+
+        std::pmr::string const content = export_c_header_content(source, { { "my.constants", constants } }, { { "my.constants", "build/include/my/constants.h" } });
+        CAPTURE(content);
+        CHECK(content.find("    my_namespace_Kind_First = 10,\n    my_namespace_Kind_Second = 21,\n") != std::pmr::string::npos);
+    }
+
+    TEST_CASE("Exporting an enum whose values cannot be evaluated is an error", "[C_header_exporter][Enum]")
+    {
+        std::string_view const source = R"RAW(module my.namespace;
+
+export enum Kind
+{
+    First = 1 / 0,
+}
+)RAW";
+
+        CHECK_THROWS_AS(export_c_header_content(source, {}, {}), iris::c::Export_error);
+    }
+
+    TEST_CASE("Optional and Fixed_capacity_array structs come after the types they contain", "[C_header_exporter][Optional]")
+    {
+        std::string_view const source = R"RAW(module my.namespace;
+
+export struct Holder
+{
+    points: Fixed_capacity_array::<Point, 4> = {};
+}
+
+export struct Point
+{
+    x: Int32 = 0;
+}
+
+export function find() -> (point: Optional::<Holder>);
+)RAW";
+
+        std::pmr::string const content = export_c_header_content(source, {}, {});
+        CAPTURE(content);
+
+        std::array<std::string_view, 5> const expected_order
+        {
+            "\nstruct my_namespace_Point\n",
+            "\nstruct Fixed_capacity_array_my_namespace_Point_4\n",
+            "\nstruct my_namespace_Holder\n",
+            "\nstruct Optional_my_namespace_Holder\n",
+            " my_namespace_find(",
+        };
+
+        std::size_t position = 0;
+        for (std::string_view const text : expected_order)
+        {
+            CAPTURE(text);
+            position = content.find(text, position);
+            REQUIRE(position != std::pmr::string::npos);
+        }
+    }
+
     TEST_CASE("Export Optional type", "[C_header_exporter][Optional]")
     {
         std::string_view const source = R"RAW(module my.namespace;
@@ -249,11 +399,14 @@ export struct My_struct
 )RAW";
 
         std::string_view const expected = R"RAW(
+#ifndef IRIS_DEFINED_Optional_Int32
+#define IRIS_DEFINED_Optional_Int32
 struct Optional_Int32
 {
     int32_t value;
     bool has_value;
 };
+#endif
 
 /** IRIS_META v=1 module=my.namespace name=My_struct kind=struct raw_pointer_members=c */
 struct my_namespace_My_struct
@@ -285,23 +438,32 @@ export struct My_struct
 )RAW";
 
         std::string_view const expected = R"RAW(
+#ifndef IRIS_DEFINED_Fixed_capacity_array_Int32_4
+#define IRIS_DEFINED_Fixed_capacity_array_Int32_4
 struct Fixed_capacity_array_Int32_4
 {
     int32_t values[4];
     uint64_t length;
 };
+#endif
 
+#ifndef IRIS_DEFINED_Optional_Int32
+#define IRIS_DEFINED_Optional_Int32
 struct Optional_Int32
 {
     int32_t value;
     bool has_value;
 };
+#endif
 
+#ifndef IRIS_DEFINED_Fixed_capacity_array_Optional_Int32_2
+#define IRIS_DEFINED_Fixed_capacity_array_Optional_Int32_2
 struct Fixed_capacity_array_Optional_Int32_2
 {
     struct Optional_Int32 values[2];
     uint64_t length;
 };
+#endif
 
 /** IRIS_META v=1 module=my.namespace name=My_struct kind=struct */
 struct my_namespace_My_struct

@@ -167,6 +167,15 @@ namespace iris
         std::string_view const declaration_name
     );
 
+    // The number of each value of an enum, or nullopt if one of them uses an expression that is not
+    // evaluated here (integer constants, operators and casts are).
+    export std::optional<std::pmr::vector<std::int32_t>> evaluate_enum_values(
+        Declaration_database const& database,
+        std::string_view const module_name,
+        Enum_declaration const& declaration,
+        std::pmr::polymorphic_allocator<> const& output_allocator
+    );
+
     export std::optional<Declaration> find_declaration_in_instanced_module_declarations(
         iris::Module_instanced_declarations const& declarations,
         std::string_view const module_name,

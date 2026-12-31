@@ -1,0 +1,50 @@
+module enums_with_cpp;
+
+import my_library.shapes as shapes;
+import c_interface as c_interface;
+
+@test
+function test_enum_values_have_the_same_numbers_in_cpp() -> ()
+{
+    check(c_interface.get_number(shapes.Kind.Circle) == 1);
+    check(c_interface.get_number(shapes.Kind.Box) == 2);
+    check(c_interface.get_number(shapes.Kind.Both) == 5);
+    check(c_interface.get_number(shapes.Kind.Flag) == 32);
+    check(c_interface.get_number(shapes.Kind.Negative) == -3);
+    check(c_interface.get_number(shapes.Kind.Hexadecimal) == 16);
+}
+
+@test
+function test_enum_values_come_back_from_cpp() -> ()
+{
+    var is_box = c_interface.next_kind(shapes.Kind.Circle) == shapes.Kind.Box;
+    check(is_box);
+
+    var is_negative = c_interface.next_kind(shapes.Kind.Flag) == shapes.Kind.Negative;
+    check(is_negative);
+}
+
+@test
+function test_enum_members_come_back_from_cpp() -> ()
+{
+    var holder = c_interface.create_holder(shapes.Kind.Circle);
+
+    var is_circle = holder.kind == shapes.Kind.Circle;
+    check(is_circle);
+
+    var is_box = holder.maybe_kind.value == shapes.Kind.Box;
+    check(is_box);
+}
+
+@test
+function test_union_comes_back_from_cpp() -> ()
+{
+    var payload = c_interface.create_payload(2.0f32);
+    check(payload.box.width == 2.0f32);
+}
+
+@unique_name("main")
+export function main() -> (result: Int32)
+{
+    return 0;
+}

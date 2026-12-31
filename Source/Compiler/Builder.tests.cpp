@@ -926,6 +926,55 @@ namespace iris::compiler
         }
     }
 
+    TEST_CASE("Build and run Enums_with_cpp in test mode", "[Builder][C_header]")
+    {
+        iris::compiler::Target const target = iris::compiler::get_default_target();
+
+        std::pmr::vector<std::filesystem::path> const repository_paths
+        {
+        };
+
+        std::pmr::vector<std::filesystem::path> const expected_output_paths
+        {
+            std::filesystem::path{"bin"} / get_binary_name("enums_with_cpp.iris.test", target)
+        };
+
+        std::filesystem::path const build_directory_path = test_builder(
+            "Enums_with_cpp",
+            {"iris_artifact.json"},
+            target,
+            repository_paths,
+            expected_output_paths,
+            std::nullopt,
+            {.is_test_mode = true},
+            {}
+        );
+
+        std::array<std::string_view, 4> const passing_tests
+        {
+            "test_enum_values_have_the_same_numbers_in_cpp",
+            "test_enum_values_come_back_from_cpp",
+            "test_enum_members_come_back_from_cpp",
+            "test_union_comes_back_from_cpp",
+        };
+
+        for (std::string_view const test_name : passing_tests)
+        {
+            CAPTURE(test_name);
+
+            Test_run_output const result = run_test_executable_and_capture(
+                build_directory_path,
+                target,
+                "enums_with_cpp.iris.test",
+                std::format(" --test-name=enums_with_cpp.{}", test_name),
+                std::format("{}_output.txt", test_name)
+            );
+
+            CHECK(result.output.find("1 tests selected, 1 run, 1 passed, 0 failed (0 crashed), 0 not run") != std::string::npos);
+            CHECK(result.exit_code == 0);
+        }
+    }
+
     // The example allocates and frees real memory, and counts the blocks that are left.
     TEST_CASE("Build and run Ownership in test mode", "[Builder][Ownership]")
     {

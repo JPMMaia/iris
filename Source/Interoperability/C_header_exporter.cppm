@@ -7,6 +7,17 @@ import iris.core.declarations;
 
 namespace iris::c
 {
+    // A declaration that cannot be written in C.
+    export struct Export_error : std::runtime_error
+    {
+        Export_error(std::string const& message, std::optional<iris::Source_range_location> source_location)
+            : std::runtime_error{message}, source_location{std::move(source_location)}
+        {
+        }
+
+        std::optional<iris::Source_range_location> source_location;
+    };
+
     export struct Exported_c_header
     {
         std::pmr::string content;

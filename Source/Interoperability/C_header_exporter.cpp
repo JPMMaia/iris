@@ -896,9 +896,10 @@ namespace iris::c
     // `struct Fixed_capacity_array_<T>_<N> { <T> values[N]; uint64_t length; };`. Both the member
     // names and their types come from the same synthetic declaration the compiler lays out, so the
     // exported header and the compiled type cannot drift apart.
+    // Two headers can use the same type, so each struct has its own include guard.
     void write_c_builtin_struct(
         String_stream& stream,
-        iris::Declaration_database const declaration_database,
+        iris::Declaration_database const& declaration_database,
         iris::Type_reference const& builtin_type_reference
     )
     {
@@ -906,6 +907,8 @@ namespace iris::c
         if (!struct_declaration.has_value())
             return;
 
+        stream << "#ifndef IRIS_DEFINED_" << struct_declaration->name << '\n';
+        stream << "#define IRIS_DEFINED_" << struct_declaration->name << '\n';
         stream << "struct " << struct_declaration->name << "\n{\n";
 
         for (std::size_t member_index = 0; member_index < struct_declaration->member_names.size(); ++member_index)
@@ -915,7 +918,7 @@ namespace iris::c
             stream << ";\n";
         }
 
-        stream << "};\n\n";
+        stream << "};\n#endif\n\n";
     }
 
     // Collects the per-type builtin records that type_reference uses, each after the records its
@@ -970,7 +973,10 @@ namespace iris::c
         write_c_array_slice_type_name(stream, declaration_database, {&element_type, 1});
         stream << "\n{\n";
         
-        stream << "    " << declaration_type << " ";
+        // An enum is a typedef, so its name has no 'struct' or 'union' before it.
+        stream << "    ";
+        if (!declaration_type.empty())
+            stream << declaration_type << " ";
         write_c_declaration_name(stream, core_module_name, declaration_name, unique_name);
         // IRIS_COUNTED_BY comes from iris_builtin.h and is empty unless IRIS_ENABLE_COUNTED_BY is defined.
         // The data of an empty slice is null.
@@ -1021,9 +1027,49 @@ namespace iris::c
         write_c_array_slice_struct(stream, declaration_database, declaration_type, core_module_name, declaration_name, unique_name);
     }
 
+    void write_c_enum_declaration(
+        String_stream& stream,
+        iris::Declaration_database const& declaration_database,
+        std::string_view const core_module_name,
+        iris::Enum_declaration const& declaration
+    )
+    {
+        // The values are written as numbers, since the expressions in Iris can use names that C does not have.
+        std::optional<std::pmr::vector<std::int32_t>> const numbers = iris::evaluate_enum_values(declaration_database, core_module_name, declaration, {});
+        if (!numbers.has_value())
+            throw Export_error{ std::format("Cannot export the enum '{}' to a C header. Its values can only use integer constants, operators and casts.", declaration.name), declaration.source_location };
+
+        write_iris_meta_comment(stream, core_module_name, declaration.name, "enum");
+        stream << "typedef enum ";
+        write_c_declaration_name(stream, core_module_name, declaration.name, declaration.unique_name);
+        stream << "\n{\n";
+
+        for (std::size_t index = 0; index < declaration.values.size(); ++index)
+        {
+            std::int32_t const number = numbers.value()[index];
+
+            stream << "    ";
+            write_c_declaration_name(stream, core_module_name, declaration.name, declaration.unique_name);
+            stream << '_' << declaration.values[index].name << " = ";
+            // In C, -2147483648 is a minus sign and a number that does not fit in an int.
+            if (number == std::numeric_limits<std::int32_t>::min())
+                stream << "-2147483647 - 1";
+            else
+                stream << number;
+            stream << ",\n";
+        }
+
+        stream << "} ";
+        write_c_declaration_name(stream, core_module_name, declaration.name, declaration.unique_name);
+        stream << ";\n\n";
+
+        write_c_array_slice_struct(stream, declaration_database, "", core_module_name, declaration.name, declaration.unique_name);
+    }
+
     // The `data=` payload of a lambda's IRIS_META comment: the signature as it was written in Iris,
     // which is what the importer reads back to rebuild the Lambda_declaration. The C struct below it
     // is the ABI, and cannot be inverted into Iris types on its own (Int32 and C_int are both int32_t).
+    // Types of other modules have the full module name, because the reader does not know the aliases.
     static std::pmr::string create_lambda_signature_text(
         iris::Module_dependencies const& dependencies,
         iris::Lambda_declaration const& declaration
@@ -1031,7 +1077,11 @@ namespace iris::c
     {
         std::pmr::string result;
 
-        auto const add_parameters = [&dependencies, &result](
+        iris::Module_dependencies full_names = dependencies;
+        for (iris::Import_module_with_alias& import_module : full_names.alias_imports)
+            import_module.alias = import_module.module_name;
+
+        auto const add_parameters = [&full_names, &result](
             std::span<std::pmr::string const> const parameter_names,
             std::span<iris::Type_reference const> const parameter_types
         ) -> void
@@ -1042,7 +1092,7 @@ namespace iris::c
             {
                 result += parameter_names[index];
                 result += ": ";
-                result += iris::format_type_reference(dependencies, parameter_types[index], {}, {});
+                result += iris::format_type_reference(full_names, parameter_types[index], {}, {});
 
                 if (index + 1 < parameter_names.size())
                     result += ", ";
@@ -1122,6 +1172,10 @@ namespace iris::c
                 );
             }
         }
+        else if (std::holds_alternative<iris::Enum_declaration const*>(declaration.data))
+        {
+            write_c_enum_declaration(stream, declaration_database, core_module_name, *std::get<iris::Enum_declaration const*>(declaration.data));
+        }
         else if (std::holds_alternative<iris::Struct_declaration const*>(declaration.data))
         {
             iris::Struct_declaration const& struct_declaration = *std::get<iris::Struct_declaration const*>(declaration.data);
@@ -1156,6 +1210,36 @@ namespace iris::c
         {
             iris::Lambda_declaration const& lambda_declaration = *std::get<iris::Lambda_declaration const*>(declaration.data);
             write_c_lambda_declaration(stream, declaration_database, core_module, lambda_declaration);
+        }
+    }
+
+    // Visits the types that the C declaration written by write_c_declaration uses.
+    static void visit_c_declaration_type_references(
+        iris::Declaration_database const& declaration_database,
+        iris::Declaration const& declaration,
+        std::function<bool(iris::Type_reference const&)> const& visitor
+    )
+    {
+        if (std::holds_alternative<iris::Struct_declaration const*>(declaration.data))
+        {
+            iris::visit_type_references(*std::get<iris::Struct_declaration const*>(declaration.data), visitor);
+        }
+        else if (std::holds_alternative<iris::Union_declaration const*>(declaration.data))
+        {
+            iris::visit_type_references(*std::get<iris::Union_declaration const*>(declaration.data), visitor);
+        }
+        else if (std::holds_alternative<iris::Lambda_declaration const*>(declaration.data))
+        {
+            iris::visit_type_references(*std::get<iris::Lambda_declaration const*>(declaration.data), visitor);
+        }
+        else if (std::holds_alternative<iris::Alias_type_declaration const*>(declaration.data))
+        {
+            iris::Alias_type_declaration const& alias_type_declaration = *std::get<iris::Alias_type_declaration const*>(declaration.data);
+            if (alias_type_declaration.type.empty() || !std::holds_alternative<iris::Type_instance>(alias_type_declaration.type[0].data))
+                return;
+
+            iris::Declaration_instance_storage const storage = iris::instantiate_type_instance(declaration_database, std::get<iris::Type_instance>(alias_type_declaration.type[0].data));
+            iris::visit_type_references(std::get<iris::Struct_declaration>(storage.data), visitor);
         }
     }
 
@@ -1245,28 +1329,39 @@ namespace iris::c
         write_includes(stream, core_module, dependencies_c_file_paths, include_directory);
         write_extern_c_begin(stream);
 
-        // Every distinct Optional::<T> and Fixed_capacity_array::<T, N> needs its own C struct, emitted
-        // before anything that names one. Optionals of pointers are skipped: they are spelled as the
-        // bare pointer.
+        // Every distinct Optional::<T> and Fixed_capacity_array::<T, N> needs its own C struct, written
+        // after T and before anything that names it. Optionals of pointers are skipped: they are
+        // spelled as the bare pointer.
+        std::pmr::vector<iris::Type_reference> builtin_type_references{temporaries_allocator};
+        std::pmr::vector<std::pmr::string> builtin_type_names{temporaries_allocator};
+        std::size_t written_builtin_type_count = 0;
+
+        auto const collect_builtin_types = [&](iris::Type_reference const& type_reference) -> bool
         {
-            std::pmr::vector<iris::Type_reference> builtin_type_references{temporaries_allocator};
-            std::pmr::vector<std::pmr::string> builtin_type_names{temporaries_allocator};
+            collect_c_builtin_struct_type_references(builtin_type_references, builtin_type_names, type_reference);
+            return false;
+        };
 
-            iris::visit_type_references(
-                core_module,
-                [&](std::string_view const, iris::Type_reference const& type_reference) -> bool
-                {
-                    collect_c_builtin_struct_type_references(builtin_type_references, builtin_type_names, type_reference);
-                    return false;
-                }
-            );
-
-            for (iris::Type_reference const& builtin_type_reference : builtin_type_references)
-                write_c_builtin_struct(stream, declaration_database, builtin_type_reference);
-        }
+        auto const write_new_builtin_structs = [&]() -> void
+        {
+            for (; written_builtin_type_count < builtin_type_references.size(); ++written_builtin_type_count)
+                write_c_builtin_struct(stream, declaration_database, builtin_type_references[written_builtin_type_count]);
+        };
 
         for (iris::Declaration const& declaration : declarations)
+        {
+            // The declarations are sorted, so the types that these structs contain were written already.
+            visit_c_declaration_type_references(declaration_database, declaration, collect_builtin_types);
+            write_new_builtin_structs();
             write_c_declaration(stream, declaration_database, core_module, declaration);
+        }
+
+        // The rest is only used by functions and global variables.
+        iris::visit_type_references(
+            core_module,
+            [&](std::string_view const, iris::Type_reference const& type_reference) -> bool { return collect_builtin_types(type_reference); }
+        );
+        write_new_builtin_structs();
 
         for (iris::Function_declaration const& declaration : core_module.export_declarations.function_declarations)
             write_c_function_declaration(stream, declaration_database, core_module.name, declaration);

@@ -362,6 +362,246 @@ namespace iris
         );
     }
 
+    struct Integer_value
+    {
+        std::int64_t value = 0;
+        std::uint32_t number_of_bits = 32;
+        bool is_signed = true;
+    };
+
+    struct Evaluate_integer_parameters
+    {
+        Declaration_database const& database;
+        std::string_view module_name;
+        // The values of the enum that come before the one being evaluated, which it can name.
+        std::span<Enum_value const> enum_values;
+        std::span<std::int32_t const> enum_numbers;
+        // Constants that are defined by each other would never end.
+        std::uint32_t depth = 0;
+    };
+
+    // Keeps only the bits of the type, as the generated code does.
+    static Integer_value create_integer_value(std::uint64_t const bits, std::uint32_t const number_of_bits, bool const is_signed)
+    {
+        if (number_of_bits >= 64)
+            return { static_cast<std::int64_t>(bits), number_of_bits, is_signed };
+
+        std::uint64_t const mask = (std::uint64_t{1} << number_of_bits) - 1;
+        std::uint64_t value = bits & mask;
+        if (is_signed && ((value >> (number_of_bits - 1)) & 1) != 0)
+            value |= ~mask;
+
+        return { static_cast<std::int64_t>(value), number_of_bits, is_signed };
+    }
+
+    static std::optional<Integer_value> evaluate_integer_binary_operation(
+        Binary_operation const operation,
+        Integer_value const& left,
+        Integer_value const& right
+    )
+    {
+        std::uint64_t const left_bits = static_cast<std::uint64_t>(left.value);
+        std::uint64_t const right_bits = static_cast<std::uint64_t>(right.value);
+
+        auto const create_result = [&](std::uint64_t const bits) -> Integer_value
+        {
+            return create_integer_value(bits, left.number_of_bits, left.is_signed);
+        };
+
+        switch (operation)
+        {
+        case Binary_operation::Add: return create_result(left_bits + right_bits);
+        case Binary_operation::Subtract: return create_result(left_bits - right_bits);
+        case Binary_operation::Multiply: return create_result(left_bits * right_bits);
+        case Binary_operation::Bitwise_and: return create_result(left_bits & right_bits);
+        case Binary_operation::Bitwise_or: return create_result(left_bits | right_bits);
+        case Binary_operation::Bitwise_xor: return create_result(left_bits ^ right_bits);
+        case Binary_operation::Divide:
+        case Binary_operation::Modulus:
+        {
+            bool const is_division = operation == Binary_operation::Divide;
+            if (right.value == 0 || (left.is_signed && right.value == -1 && left.value == std::numeric_limits<std::int64_t>::min()))
+                return std::nullopt;
+            if (left.is_signed)
+                return create_result(static_cast<std::uint64_t>(is_division ? left.value / right.value : left.value % right.value));
+            return create_result(is_division ? left_bits / right_bits : left_bits % right_bits);
+        }
+        case Binary_operation::Bit_shift_left:
+        case Binary_operation::Bit_shift_right:
+        {
+            if (right_bits >= left.number_of_bits)
+                return std::nullopt;
+            if (operation == Binary_operation::Bit_shift_left)
+                return create_result(left_bits << right_bits);
+            return create_result(left.is_signed ? static_cast<std::uint64_t>(left.value >> right_bits) : left_bits >> right_bits);
+        }
+        default:
+            return std::nullopt;
+        }
+    }
+
+    static std::optional<Integer_value> evaluate_integer_expression(
+        Statement const& statement,
+        Expression_index const expression_index,
+        Evaluate_integer_parameters const& parameters
+    );
+
+    static std::optional<Integer_value> evaluate_integer_constant(
+        std::optional<Declaration> const& declaration,
+        Evaluate_integer_parameters const& parameters
+    )
+    {
+        constexpr std::uint32_t maximum_depth = 64;
+        if (parameters.depth >= maximum_depth || !declaration.has_value() || !std::holds_alternative<Global_variable_declaration const*>(declaration->data))
+            return std::nullopt;
+
+        Global_variable_declaration const& variable = *std::get<Global_variable_declaration const*>(declaration->data);
+        if (variable.global_type == Global_variable_type::Mutable)
+            return std::nullopt;
+
+        return evaluate_integer_expression(
+            variable.initial_value,
+            { .expression_index = 0 },
+            { .database = parameters.database, .module_name = declaration->module_name, .depth = parameters.depth + 1 }
+        );
+    }
+
+    std::optional<Integer_value> evaluate_integer_expression(
+        Statement const& statement,
+        Expression_index const expression_index,
+        Evaluate_integer_parameters const& parameters
+    )
+    {
+        if (expression_index.expression_index >= statement.expressions.size())
+            return std::nullopt;
+
+        Expression const& expression = statement.expressions[expression_index.expression_index];
+
+        if (std::holds_alternative<Constant_expression>(expression.data))
+        {
+            Constant_expression const& constant = std::get<Constant_expression>(expression.data);
+            if (!std::holds_alternative<Integer_type>(constant.type.data))
+                return std::nullopt;
+
+            // Read in the same way as the code generation does, which includes hexadecimal numbers.
+            char* end = nullptr;
+            std::uint64_t const value = std::strtoull(constant.data.c_str(), &end, 0);
+            if (constant.data.empty() || end != constant.data.c_str() + constant.data.size())
+                return std::nullopt;
+
+            Integer_type const& type = std::get<Integer_type>(constant.type.data);
+            return create_integer_value(value, type.number_of_bits, type.is_signed);
+        }
+
+        if (std::holds_alternative<Parenthesis_expression>(expression.data))
+            return evaluate_integer_expression(statement, std::get<Parenthesis_expression>(expression.data).expression, parameters);
+
+        if (std::holds_alternative<Cast_expression>(expression.data))
+        {
+            Cast_expression const& cast = std::get<Cast_expression>(expression.data);
+            if (!std::holds_alternative<Integer_type>(cast.destination_type.data))
+                return std::nullopt;
+
+            std::optional<Integer_value> const source = evaluate_integer_expression(statement, cast.source, parameters);
+            if (!source.has_value())
+                return std::nullopt;
+
+            Integer_type const& type = std::get<Integer_type>(cast.destination_type.data);
+            return create_integer_value(static_cast<std::uint64_t>(source->value), type.number_of_bits, type.is_signed);
+        }
+
+        if (std::holds_alternative<Unary_expression>(expression.data))
+        {
+            Unary_expression const& unary = std::get<Unary_expression>(expression.data);
+            std::optional<Integer_value> const operand = evaluate_integer_expression(statement, unary.expression, parameters);
+            if (!operand.has_value())
+                return std::nullopt;
+
+            std::uint64_t const bits = static_cast<std::uint64_t>(operand->value);
+            if (unary.operation == Unary_operation::Minus)
+                return create_integer_value(0 - bits, operand->number_of_bits, operand->is_signed);
+            if (unary.operation == Unary_operation::Bitwise_not)
+                return create_integer_value(~bits, operand->number_of_bits, operand->is_signed);
+            return std::nullopt;
+        }
+
+        if (std::holds_alternative<Binary_expression>(expression.data))
+        {
+            Binary_expression const& binary = std::get<Binary_expression>(expression.data);
+            std::optional<Integer_value> const left = evaluate_integer_expression(statement, binary.left_hand_side, parameters);
+            std::optional<Integer_value> const right = evaluate_integer_expression(statement, binary.right_hand_side, parameters);
+            if (!left.has_value() || !right.has_value())
+                return std::nullopt;
+
+            return evaluate_integer_binary_operation(binary.operation, left.value(), right.value());
+        }
+
+        if (std::holds_alternative<Variable_expression>(expression.data))
+        {
+            std::string_view const name = std::get<Variable_expression>(expression.data).name;
+
+            for (std::size_t index = 0; index < parameters.enum_numbers.size(); ++index)
+            {
+                if (parameters.enum_values[index].name == name)
+                    return Integer_value{ .value = parameters.enum_numbers[index] };
+            }
+
+            return evaluate_integer_constant(find_declaration(parameters.database, parameters.module_name, name), parameters);
+        }
+
+        if (std::holds_alternative<Access_expression>(expression.data))
+        {
+            Access_expression const& access = std::get<Access_expression>(expression.data);
+            if (access.expression.expression_index >= statement.expressions.size())
+                return std::nullopt;
+
+            Expression const& module_alias = statement.expressions[access.expression.expression_index];
+            if (!std::holds_alternative<Variable_expression>(module_alias.data))
+                return std::nullopt;
+
+            return evaluate_integer_constant(
+                find_declaration_using_import_alias(parameters.database, parameters.module_name, std::get<Variable_expression>(module_alias.data).name, access.member_name),
+                parameters
+            );
+        }
+
+        return std::nullopt;
+    }
+
+    std::optional<std::pmr::vector<std::int32_t>> evaluate_enum_values(
+        Declaration_database const& database,
+        std::string_view const module_name,
+        Enum_declaration const& declaration,
+        std::pmr::polymorphic_allocator<> const& output_allocator
+    )
+    {
+        std::pmr::vector<std::int32_t> numbers{output_allocator};
+        numbers.reserve(declaration.values.size());
+
+        for (Enum_value const& enum_value : declaration.values)
+        {
+            if (!enum_value.value.has_value())
+            {
+                // One more than the value before it.
+                std::uint32_t const previous = numbers.empty() ? std::uint32_t{0} - 1 : static_cast<std::uint32_t>(numbers.back());
+                numbers.push_back(static_cast<std::int32_t>(previous + 1));
+                continue;
+            }
+
+            std::optional<Integer_value> const value = evaluate_integer_expression(
+                enum_value.value.value(),
+                { .expression_index = 0 },
+                { .database = database, .module_name = module_name, .enum_values = declaration.values, .enum_numbers = numbers }
+            );
+            if (!value.has_value())
+                return std::nullopt;
+
+            numbers.push_back(static_cast<std::int32_t>(value->value));
+        }
+
+        return numbers;
+    }
+
     std::optional<Declaration> find_declaration_in_instanced_module_declarations(
         iris::Module_instanced_declarations const& declarations,
         std::string_view const module_name,

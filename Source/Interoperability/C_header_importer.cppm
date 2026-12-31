@@ -35,6 +35,8 @@ namespace iris::c
         std::pmr::vector<iris::Function_declaration> function_declarations;
         std::pmr::vector<C_macro_declaration> macro_declarations;
         std::pmr::unordered_map<std::pmr::string, Imported_declaration_metadata> metadata_by_c_name;
+        // Enums that Iris exported: the names of their values are not changed.
+        std::pmr::unordered_set<std::pmr::string> iris_enum_names;
         std::uint32_t unnamed_count = 0;
     };
 

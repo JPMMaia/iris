@@ -58,6 +58,38 @@ export function my_interface(value: mb.My_struct) -> (c: Int32)
 
 The generated `module_a.h` will contain a C function declaration for `my_interface`, with `mb.My_struct` translated to its C-compatible struct representation.
 
+## Enums
+
+An enum is exported as a C enum. Each value has the name of the enum before it, because C enum values
+do not have their own scope:
+
+```iris
+module my_library.shapes;
+
+export enum Kind
+{
+    Circle = 1,
+    Box,
+    Both = Circle + Box * 2,
+}
+```
+
+```c
+typedef enum my_library_shapes_Kind
+{
+    my_library_shapes_Kind_Circle = 1,
+    my_library_shapes_Kind_Box = 2,
+    my_library_shapes_Kind_Both = 5,
+} my_library_shapes_Kind;
+```
+
+The values are always written as numbers. They can be calculated from integer constants, operators, casts
+and constants of other modules. Any other expression, such as a reflection call, is an error when the
+header is generated.
+
+When another module imports the header, the enum gets its Iris names back: `Kind.Circle`, not
+`my_library_shapes_Kind_Circle`.
+
 ## Pointers and Optionals
 
 A pointer is exported with its nullability. A `*T` is never null, and an
@@ -75,15 +107,18 @@ defines it when it imports a header, so importing an exported header gives the s
 The pointers that the exporter adds itself, which are the `data` of a slice, function pointers and the
 `user_data` of a lambda, are `IRIS_NULLABLE`, because an empty slice and a `null` function are null.
 
-An `Optional::<T>` of any other `T` gets a generated struct, emitted once per instantiation before
-anything that uses it:
+An `Optional::<T>` of any other `T` gets a generated struct, written after `T` and before anything that
+uses it. Two headers can contain the same struct, so each one has an include guard:
 
 ```c
+#ifndef IRIS_DEFINED_Optional_Int32
+#define IRIS_DEFINED_Optional_Int32
 struct Optional_Int32
 {
     int32_t value;
     bool has_value;
 };
+#endif
 ```
 
 The struct's members are generated from the same declaration the compiler lays out, so the header
