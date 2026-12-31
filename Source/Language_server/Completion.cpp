@@ -117,7 +117,7 @@ namespace iris::language_server
         std::vector<lsp::CompletionItem>& items
     )
     {
-        static constexpr std::array<std::string_view, 9> keywords
+        static constexpr std::array<std::string_view, 10> keywords
         {
             "enum",
             "export",
@@ -126,6 +126,7 @@ namespace iris::language_server
             "lambda",
             "module",
             "struct",
+            "tagged_union",
             "union",
             "using",
         };
@@ -161,8 +162,11 @@ namespace iris::language_server
     )
     {
         std::pmr::vector<iris::compiler::Declaration_member_info> const member_infos = iris::compiler::get_declaration_member_infos(declaration, {});
-        items.reserve(items.size() + member_infos.size());
-        
+        items.reserve(items.size() + member_infos.size() + 1);
+
+        if (std::holds_alternative<iris::Tagged_union_declaration const*>(declaration.data))
+            items.push_back(create_completion_item("tag", lsp::CompletionItemKind::Field));
+
         for (iris::compiler::Declaration_member_info const& member_info : member_infos)
         {
             items.push_back(
@@ -397,6 +401,14 @@ namespace iris::language_server
                     create_completion_item(data.name, lsp::CompletionItemKind::Struct)
                 );
             }
+            else if (std::holds_alternative<iris::Tagged_union_declaration const*>(declaration.data))
+            {
+                iris::Tagged_union_declaration const& data = *std::get<iris::Tagged_union_declaration const*>(declaration.data);
+
+                items.push_back(
+                    create_completion_item(data.name, lsp::CompletionItemKind::Struct)
+                );
+            }
             else if (std::holds_alternative<iris::Lambda_declaration const*>(declaration.data))
             {
                 iris::Lambda_declaration const& data = *std::get<iris::Lambda_declaration const*>(declaration.data);
@@ -438,6 +450,15 @@ namespace iris::language_server
                 
                 items.push_back(
                     create_completion_item(data.name, lsp::CompletionItemKind::Enum)
+                );
+            }
+            else if (std::holds_alternative<iris::Tagged_union_declaration const*>(declaration.data))
+            {
+                // For `Shape.circle`.
+                iris::Tagged_union_declaration const& data = *std::get<iris::Tagged_union_declaration const*>(declaration.data);
+
+                items.push_back(
+                    create_completion_item(data.name, lsp::CompletionItemKind::Struct)
                 );
             }
             else if (std::holds_alternative<iris::Function_declaration const*>(declaration.data))
@@ -566,16 +587,14 @@ namespace iris::language_server
         };
     }
 
-    static lsp::CompletionList create_declaration_member_completion_list(
+    static lsp::CompletionList create_instantiate_member_completion_list(
         Declaration const& declaration
     )
     {
         std::vector<lsp::CompletionItem> items = {};
 
-        add_declaration_member_items(
-            items,
-            declaration
-        );
+        for (iris::compiler::Declaration_member_info const& member_info : get_instantiate_member_infos(declaration))
+            items.push_back(create_completion_item(member_info.member_name, lsp::CompletionItemKind::Field));
 
         return lsp::CompletionList
         {
@@ -735,9 +754,11 @@ namespace iris::language_server
             };
         }
 
-        std::optional<Declaration> const underlying_declaration_optional = find_underlying_declaration(
+        std::optional<Declaration_instance_storage> instance_storage;
+        std::optional<Declaration> const underlying_declaration_optional = find_underlying_declaration_or_instance(
             declaration_database,
-            expression_type
+            expression_type,
+            instance_storage
         );
         if (underlying_declaration_optional.has_value())
         {
@@ -1288,13 +1309,15 @@ namespace iris::language_server
                 );
                 if (expression_type.has_value())
                 {
-                    std::optional<Declaration> const declaration = find_underlying_declaration(
+                    std::optional<Declaration_instance_storage> instance_storage;
+                    std::optional<Declaration> const declaration = find_underlying_declaration_or_instance(
                         declaration_database,
-                        expression_type.value()
+                        expression_type.value(),
+                        instance_storage
                     );
                     if (declaration.has_value())
                     {
-                        completion_list = create_declaration_member_completion_list(
+                        completion_list = create_instantiate_member_completion_list(
                             declaration.value()
                         );
                     }
@@ -1389,7 +1412,7 @@ namespace iris::language_server
                     }
                 }
             }
-            else if (std::holds_alternative<iris::Struct_declaration const*>(declaration.data) || std::holds_alternative<iris::Union_declaration const*>(declaration.data))
+            else if (std::holds_alternative<iris::Struct_declaration const*>(declaration.data) || std::holds_alternative<iris::Union_declaration const*>(declaration.data) || std::holds_alternative<iris::Tagged_union_declaration const*>(declaration.data))
             {
                 if (node_before_value == ":")
                 {

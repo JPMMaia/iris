@@ -162,16 +162,49 @@ namespace iris::language_server
         iris::Expression const& expression
     )
     {
-        std::optional<Declaration> const declaration = find_value_declaration_using_expression(
+        std::optional<Declaration> const declaration = find_enum_or_tag_enum(
             declaration_database,
-            core_module,
-            statement,
-            expression
+            find_value_declaration_using_expression(
+                declaration_database,
+                core_module,
+                statement,
+                expression
+            )
         );
         if (declaration.has_value() && std::holds_alternative<iris::Enum_declaration const*>(declaration->data))
             return std::get<iris::Enum_declaration const*>(declaration->data);
 
         return nullptr;
+    }
+
+    std::pmr::vector<iris::compiler::Declaration_member_info> get_instantiate_member_infos(
+        Declaration const& declaration
+    )
+    {
+        std::pmr::vector<iris::compiler::Declaration_member_info> member_infos = iris::compiler::get_declaration_member_infos(declaration, {});
+        if (!std::holds_alternative<iris::Tagged_union_declaration const*>(declaration.data))
+            return member_infos;
+
+        iris::Tagged_union_declaration const& tagged_union = *std::get<iris::Tagged_union_declaration const*>(declaration.data);
+        for (std::size_t member_index = 0; member_index < tagged_union.member_names.size(); ++member_index)
+        {
+            if (tagged_union.member_types[member_index].has_value())
+                continue;
+
+            member_infos.push_back(
+                iris::compiler::Declaration_member_info
+                {
+                    .member_name = tagged_union.member_names[member_index],
+                    .member_type = tagged_union.tag_type,
+                    .member_source_position =
+                        tagged_union.member_source_positions.has_value() ?
+                        std::optional<iris::Source_position>{tagged_union.member_source_positions.value()[member_index]} :
+                        std::optional<iris::Source_position>{std::nullopt},
+                }
+            );
+        }
+
+        return member_infos;
     }
 
     void visit_statements_using_scope_including_lambda_bodies(

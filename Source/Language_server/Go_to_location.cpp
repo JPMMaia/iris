@@ -157,6 +157,21 @@ namespace iris::language_server
         );
     }
 
+    // The members of an instance have the positions of the ones in its type constructor. The names in the result can point
+    // into `instance_storage`.
+    static std::pmr::vector<iris::compiler::Declaration_member_info> get_type_member_infos(
+        Declaration_database const& declaration_database,
+        iris::Type_reference const& type,
+        std::optional<Declaration_instance_storage>& instance_storage
+    )
+    {
+        std::optional<Declaration> const declaration = find_underlying_declaration_or_instance(declaration_database, type, instance_storage);
+        if (!declaration.has_value())
+            return {};
+
+        return get_instantiate_member_infos(declaration.value());
+    }
+
     lsp::TextDocument_DefinitionResult compute_go_to_definition(
         Declaration_database const& declaration_database,
         iris::parser::Parse_tree const& parse_tree,
@@ -299,12 +314,18 @@ namespace iris::language_server
                             );
                             if (expression_to_access_type.has_value())
                             {
-                                std::optional<Declaration> const& declaration = find_declaration(declaration_database, expression_to_access_type.value());
+                                std::optional<Declaration> const declaration = find_underlying_declaration(declaration_database, expression_to_access_type.value());
                                 if (declaration.has_value())
                                 {
-                                    std::pmr::vector<iris::compiler::Declaration_member_info> const member_infos = iris::compiler::get_declaration_member_infos(
-                                        declaration.value(),
-                                        temporaries_allocator
+                                    // On `Shape` in `Shape.circle`, the expression inside the access answers.
+                                    if (is_on_accessed_expression && find_tag_enum(declaration_database, declaration).has_value())
+                                        return false;
+
+                                    std::optional<Declaration_instance_storage> instance_storage;
+                                    std::pmr::vector<iris::compiler::Declaration_member_info> const member_infos = get_type_member_infos(
+                                        declaration_database,
+                                        expression_to_access_type.value(),
+                                        instance_storage
                                     );
 
                                     auto const location = std::find_if(
@@ -408,12 +429,14 @@ namespace iris::language_server
                                 );
                                 if (type_to_instantiate.has_value())
                                 {
-                                    std::optional<Declaration> const& declaration = find_declaration(declaration_database, type_to_instantiate.value());
+                                    std::optional<Declaration> const declaration = find_underlying_declaration(declaration_database, type_to_instantiate.value());
                                     if (declaration.has_value())
                                     {
-                                        std::pmr::vector<iris::compiler::Declaration_member_info> const member_infos = iris::compiler::get_declaration_member_infos(
-                                            declaration.value(),
-                                            temporaries_allocator
+                                        std::optional<Declaration_instance_storage> instance_storage;
+                                        std::pmr::vector<iris::compiler::Declaration_member_info> const member_infos = get_type_member_infos(
+                                            declaration_database,
+                                            type_to_instantiate.value(),
+                                            instance_storage
                                         );
 
                                         auto const member_location = std::find_if(

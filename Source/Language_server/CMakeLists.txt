@@ -78,6 +78,7 @@ if(BUILD_TESTING)
       "Go_to_location.tests.cpp"
       "Completion.tests.cpp"
       "Hover.tests.cpp"
+      "Tagged_union.tests.cpp"
    )
 
    include(Catch)

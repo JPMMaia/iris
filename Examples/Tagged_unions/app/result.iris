@@ -1,0 +1,55 @@
+module tagged_unions.result;
+
+export enum Result_kind
+{
+    value,
+    error,
+}
+
+// Every instance uses the same enum as its tag.
+export type_constructor Result(Value_type: Type, Error_type: Type)
+{
+    return tagged_union: Result_kind
+    {
+        value: Value_type;
+        error: Error_type;
+    };
+}
+
+export enum Parse_error
+{
+    Empty,
+    Not_a_digit,
+}
+
+export using Parse_result = Result::<Int32, Parse_error>;
+
+export function parse_digit(text: String_view) -> (result: Parse_result)
+{
+    if text.length == 0u64
+    {
+        return { error: Parse_error.Empty };
+    }
+
+    var digit = text[0u64] as Int32 - 48;
+    if digit < 0 || digit > 9
+    {
+        return { error: Parse_error.Not_a_digit };
+    }
+
+    return { value: digit };
+}
+
+export function_constructor value_or(Value_type: Type, Error_type: Type)
+{
+    return function (parsed: *Result::<Value_type, Error_type>, other: Value_type) -> (value: Value_type)
+    {
+        switch parsed
+        {
+        case Result.value as value:
+            return *value;
+        case Result_kind.error:
+            return other;
+        }
+    };
+}

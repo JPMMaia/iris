@@ -159,6 +159,27 @@ An argument that was obtained from the invalidated input is an error too, since 
 
 The compiler does not check that a function which replaces or frees memory itself has the clause. It is required only when the function calls another one that invalidates its input.
 
+### Pointers into Tagged Unions
+
+A pointer to a member of a [tagged union](../language/structs-enums-unions.md#tagged-unions) dies when the union is assigned, since another member may be active afterwards:
+
+```iris
+mutable shape: Shape = { circle: 2.0f32 };
+var radius = &shape.circle;
+shape = { box: {} };
+use(*radius);    // error: 'radius' may point into a member of 'shape' that is no longer active
+```
+
+Assigning the member itself, as in `shape.circle = 3.0f32`, keeps the pointer valid. A function that assigns a tagged union through a parameter needs `is_invalidated` for that parameter:
+
+```iris
+function reset(shape: *mutable Shape) -> ()
+    where shape is_invalidated
+{
+    *shape = {};
+}
+```
+
 ### C Functions and Handles
 
 The result of a C function points into the parameters that the header marks with Clang's `lifetimebound`, or that the artifact lists under [`lifetimes`](../interop/importing-c.md#result-lifetimes). The results of other C functions are trusted.
@@ -170,6 +191,7 @@ A pointer to a C type that is only declared, such as a Vulkan handle, does not c
 - C functions without `lifetimebound` or an entry in `lifetimes`: their results are trusted. What a C function stores is never checked.
 - Memory that is freed or moved by a function without an `is_invalidated` clause.
 - What a function pointer or a lambda stores or invalidates through its parameters, since their types have no clauses.
+- Pointers into a member of a tagged union that is a global variable.
 - Invalidated pointers that are stored in a global variable, or behind a pointer that does not come from a parameter.
 
 Nothing is reported inside an `unsafe` block, but a pointer that was stored in one is still followed after it.
@@ -226,6 +248,33 @@ A checked module also rejects:
 | a pipeline over owned elements | loop over the indices |
 
 Memory that is never freed is reported too: an owned variable has to be moved on every path that leaves its scope, and cannot be assigned while it still owns memory. For structs, arrays and optionals, it is enough that the function moves or invalidates the variable somewhere.
+
+### Tagged Unions
+
+A member of a tagged union can own memory. `switch move` hands the active member over to the name after `as`, which has to be moved like any other owned variable:
+
+```iris
+tagged_union Text
+{
+    none;
+    characters: Array_slice::<owned C_char>;
+}
+
+function destroy_text(text: Text) -> ()
+{
+    switch move text
+    {
+    case Text.characters as characters:
+        destroy_array::<C_char>(move characters);
+        break;
+    case Text.none:
+    }
+}
+```
+
+A case or `default:` that ignores an owned member is reported, since nothing would free it. A `switch` without `move` borrows: `switch text` gives an `Array_slice::<C_char>`. A member that has no borrowed form, such as a struct that owns memory, needs `switch &text`.
+
+### Results of Calls
 
 The result of a call has to be stored before a part of it is used, since nothing could free the rest:
 

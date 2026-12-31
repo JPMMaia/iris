@@ -1,0 +1,166 @@
+module tagged_unions;
+
+import iris.memory as memory;
+import tagged_unions.allocator as allocator;
+import tagged_unions.result as result;
+import tagged_unions.shapes as shapes;
+
+enum Command_kind
+{
+    Quit = 3,
+    Resize = 9,
+}
+
+// Uses an enum that exists already, with one member for each of its values.
+tagged_union Command: Command_kind
+{
+    Quit;
+    Resize: shapes.Box;
+}
+
+// Only one member owns memory.
+tagged_union Numbers
+{
+    none;
+    single: Int32;
+    many: Array_slice::<owned Int32>;
+}
+
+function create_numbers(count: Uint64, value: Int32) -> (numbers: Numbers)
+{
+    var values = allocator.create_array::<Int32>(count);
+    for index in 0u64 to count
+    {
+        values[index] = value;
+    }
+    return { many: move values };
+}
+
+function sum(numbers: *Numbers) -> (total: Int32)
+{
+    switch numbers
+    {
+    case Numbers.none:
+        return 0;
+    case Numbers.single as value:
+        return *value;
+    case Numbers.many as values:
+        mutable total = 0;
+        for index in 0u64 to (*values).length
+        {
+            total += (*values)[index];
+        }
+        return total;
+    }
+}
+
+// The case that binds the owned member has to free it.
+function destroy_numbers(numbers: Numbers) -> ()
+{
+    switch move numbers
+    {
+    case Numbers.many as values:
+        allocator.destroy_array::<Int32>(move values);
+        break;
+    case Numbers.none:
+    case Numbers.single:
+    }
+}
+
+@test
+function test_active_member() -> ()
+{
+    mutable shape: shapes.Shape = {};
+    check(shape.tag == shapes.Shape.none);
+
+    shape = { circle: 2.0f32 };
+    check(shape.tag == shapes.Shape.circle);
+    check(shape.circle == 2.0f32);
+    check(shapes.get_area(shape) == 12.0f32);
+
+    shape = { box: { width: 5.0f32 } };
+    check(shapes.get_area(shape) == 20.0f32);
+}
+
+@test
+function test_change_through_pointer() -> ()
+{
+    mutable shape: shapes.Shape = { circle: 1.0f32 };
+    shapes.double_size(&shape);
+    check(shape.circle == 2.0f32);
+
+    shape = { box: {} };
+    shapes.double_size(&shape);
+    check(shape.box.width == 6.0f32);
+    check(shape.box.height == 8.0f32);
+}
+
+@test
+function test_existing_enum() -> ()
+{
+    var quit: Command = { Quit: {} };
+    check(quit.tag == Command_kind.Quit);
+    check((quit.tag as Int32) == 3);
+
+    var resize: Command = { Resize: { width: 1.0f32 } };
+    check(resize.tag == Command.Resize);
+    check(resize.Resize.width == 1.0f32);
+}
+
+@test
+function test_generic() -> ()
+{
+    switch result.parse_digit("7")
+    {
+    case result.Parse_result.value as value:
+        check(value == 7);
+        break;
+    case result.Parse_result.error:
+        check(false);
+    }
+
+    var empty = result.parse_digit("");
+    check(empty.error == result.Parse_error.Empty);
+    check(result.value_or::<Int32, result.Parse_error>(&empty, 1) == 1);
+
+    var letter = result.parse_digit("x");
+    check(letter.error == result.Parse_error.Not_a_digit);
+}
+
+@test
+function test_owned_member() -> ()
+{
+    var numbers = create_numbers(3u64, 5);
+    check(allocator.live_count == 1);
+    check(sum(&numbers) == 15);
+    destroy_numbers(move numbers);
+    check(allocator.live_count == 0);
+
+    var single: Numbers = { single: 4 };
+    check(sum(&single) == 4);
+    destroy_numbers(move single);
+}
+
+@test
+function test_reflection() -> ()
+{
+    // The members without data are not counted.
+    check(@member_count::<shapes.Shape>() == 2u64);
+    check(@get_type_kind::<shapes.Shape>() == Type_kind.Tagged_union);
+    check(@get_type_kind::<result.Parse_result>() == Type_kind.Tagged_union);
+}
+
+// Reads the member that is not active, so the program stops with a message.
+@test
+function test_wrong_member_aborts() -> ()
+{
+    var shape: shapes.Shape = { circle: 2.0f32 };
+    check(shape.box.width == 0.0f32);
+}
+
+@unique_name("main")
+export function main() -> (result: Int32)
+{
+    var shape: shapes.Shape = { box: { width: 2.0f32, height: 5.0f32 } };
+    return shapes.get_area(shape) as Int32;
+}

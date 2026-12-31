@@ -41,7 +41,7 @@ export function_constructor to_json(value_type: Type)
 
             stream.write("}"c);
         }
-        else if kind == Type_kind.Union
+        else if kind == Type_kind.Union || kind == Type_kind.Tagged_union
         {
             // TODO
             stream.write("??"c);

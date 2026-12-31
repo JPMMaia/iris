@@ -682,8 +682,15 @@ namespace iris::compiler
         std::optional<iris::Type_reference> const& value_type
     );
 
+    // The type to name in the cases of a switch over a value of type `value_type`, `Shape` in `case Shape.circle:`. A type
+    // such as `Result::<Int32>` cannot be there, so the cases name the enum of its tag.
+    export iris::Type_reference get_switch_case_type(
+        iris::Declaration_database const& declaration_database,
+        iris::Type_reference const& value_type
+    );
+
     // The tagged union that a switch is over, directly or through a pointer.
-    export iris::Tagged_union_declaration const* find_switched_tagged_union(
+    export std::shared_ptr<iris::Tagged_union_declaration const> find_switched_tagged_union(
         iris::Declaration_database const& declaration_database,
         std::optional<iris::Type_reference> const& value_type
     );

@@ -1,0 +1,41 @@
+module tagged_unions.allocator;
+
+import c.stdlib as stdlib;
+import iris.memory as memory;
+
+// How many blocks are allocated and not freed yet, so that the tests can check that nothing leaks.
+export mutable live_count: Int32 = 0;
+
+// The caller owns the slice, and has to pass it on to destroy_array.
+export function_constructor create_array(T: Type)
+{
+    return function (count: Uint64) -> (value: Array_slice::<owned T>)
+    {
+        unsafe
+        {
+            var block = stdlib.calloc(count as stdlib.size_t, @size_of::<T>() as stdlib.size_t);
+            live_count += 1;
+
+            // The memory was allocated for count elements, and nothing else points to it.
+            var elements = reinterpret_as::<*mutable T>(block.value);
+            return reinterpret_as::<Array_slice::<owned T>>(create_array_slice_from_pointer(elements, count));
+        }
+    };
+}
+
+// Takes the slice, so the caller cannot use it afterwards.
+export function_constructor destroy_array(T: Type)
+{
+    return function (value: Array_slice::<owned T>) -> ()
+    {
+        // An empty slice owns nothing. It is what 'take' leaves behind.
+        if value.length > 0u64
+        {
+            stdlib.free(value.data);
+            live_count -= 1;
+        }
+
+        // The memory is freed, so nothing owns it anymore.
+        memory.release(move value);
+    };
+}

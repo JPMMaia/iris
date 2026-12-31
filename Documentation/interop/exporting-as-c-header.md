@@ -124,6 +124,47 @@ struct Optional_Int32
 The struct's members are generated from the same declaration the compiler lays out, so the header
 and the compiled type always agree.
 
+## Tagged Unions
+
+A [tagged union](../language/structs-enums-unions.md#tagged-unions) is exported as a struct with its tag and a union:
+
+```iris
+module my_library;
+
+export tagged_union Shape
+{
+    none;
+    circle: Float32;
+    size: Int32;
+}
+```
+
+```c
+/** IRIS_META v=1 module=my_library name=Shape_tag kind=enum */
+typedef enum my_library_Shape_tag
+{
+    my_library_Shape_tag_none = 0,
+    my_library_Shape_tag_circle = 1,
+    my_library_Shape_tag_size = 2,
+} my_library_Shape_tag;
+
+/** IRIS_META v=1 module=my_library name=Shape kind=tagged_union data=Shape_tag { none; circle: Float32; size: Int32; } */
+struct my_library_Shape
+{
+    my_library_Shape_tag tag;
+    union
+    {
+        float circle;
+        int32_t size;
+    } value;
+};
+```
+
+Members without data are only in the enum. C code has to set `tag` and the member of `value` that belongs to it. Iris
+checks the tag, so a number that is not one of the members aborts the program.
+
+A member cannot have a name that is a keyword of C, such as `int`.
+
 ## Slices
 
 An `Array_slice::<T>` is exported as a struct with a pointer and a size:
@@ -157,7 +198,8 @@ export using Id = Uint32;
 typedef uint32_t my_library_Id;
 ```
 
-An alias that names an instance of a generic type is exported as a `struct`. An alias of a type that C does not
+An alias that names an instance of a generic type is exported as a `struct` with the name of the alias. If the instance is
+a tagged union, it is exported [like one](#tagged-unions). An alias of a type that C does not
 have, such as `Soa_array`, is not exported, and using it in an exported function is an error.
 
 ## C Strings
@@ -167,6 +209,6 @@ typedefs of `char const*` in `iris_builtin.h`, and importing the header gives th
 
 ## Limitations
 
-- Generics (function/type constructors) are not exported; only concrete instantiations would be.
+- Generics (function/type constructors) are not exported. An instance of a type constructor is only exported if it has an [alias](#type-aliases).
 - Iris-specific features (e.g. named return values, contracts) are dropped in the C header — only the ABI-compatible signature remains.
 - The header does not include handwritten C headers. If a module exports something that uses their types, include them before the exported header.

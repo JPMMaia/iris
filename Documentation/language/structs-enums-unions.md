@@ -106,21 +106,83 @@ var instance_0: My_union = { a: 2 };
 var instance_1: My_union = { b: 3.0f32 };
 ```
 
-Access the active member by its field name. Iris does not automatically track which member is active — use a companion enum tag if you need discriminated unions:
+Access the active member by its field name. A union does not know which member is active, and reading another one gives
+garbage. Use a [tagged union](#tagged-unions) unless the layout has to match a union of C.
+
+---
+
+## Tagged Unions
+
+A tagged union also stores which member is active:
 
 ```iris
-export enum My_union_tag
+export tagged_union Shape
 {
-    a = 0,
-    b = 1,
-}
-
-// Check the tag before accessing the union field
-if my_union_tag == My_union_tag.a
-{
-    var a = my_union.a;
+    none;               // carries no data
+    circle: Float32;
+    box: Box;
 }
 ```
+
+An instance names exactly one member. `{}` is the first member with its default value:
+
+```iris
+mutable shape: Shape = {};       // none
+shape = { circle: 2.0f32 };
+shape = { box: { width: 5.0f32 } };
+shape = { none: {} };            // how to write a member without data
+```
+
+### Reading the Active Member
+
+A [`switch`](./control-flow.md#switch-over-a-tagged-union) has a case for every member, and `as` names its value:
+
+```iris
+switch shape
+{
+case Shape.none:
+    return 0.0f32;
+case Shape.circle as radius:
+    return radius * radius * 3.14f32;
+case Shape.box as box:
+    return box.width * box.height;
+}
+```
+
+`shape.tag` is the active member, and can be compared with `Shape.circle`. It can be read but not assigned.
+
+`shape.circle` reads the member directly. If it is not the active one, the program prints a message and aborts. The same
+goes for `shape.circle = 3.0f32`, which changes the value of the member but not which one is active. To change the active
+member, assign the whole union: `shape = { circle: 3.0f32 };`. The option `--no-tagged-union-checks` of `iris build`
+removes these checks.
+
+### The Tag
+
+Iris creates an enum with the names of the members for each tagged union. For `Shape` it is `Shape_tag`, and `Shape.circle`
+is the same value as `Shape_tag.circle`. To use an enum that exists already, write it after the name:
+
+```iris
+export enum Command_kind
+{
+    Quit = 3,
+    Resize = 9,
+}
+
+export tagged_union Command: Command_kind
+{
+    Quit;
+    Resize: Box;
+}
+```
+
+The members must have the same names as the values of the enum, and every value needs a member.
+
+### Rules
+
+- At least one member must carry data. Otherwise, use an enum.
+- Members can [own memory](../memory/memory-safety.md#tagged-unions), which the members of a plain union cannot.
+- A [type constructor](../generics/type-constructors.md#tagged-unions) can return a tagged union.
+- Tagged unions can be [exported to C](../interop/exporting-as-c-header.md#tagged-unions).
 
 ---
 

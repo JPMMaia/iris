@@ -1043,6 +1043,46 @@ namespace iris::compiler
         CHECK(unknown_tag.exit_code != 0);
     }
 
+    TEST_CASE("Build and run Tagged_unions in test mode", "[Builder]")
+    {
+        iris::compiler::Target const target = iris::compiler::get_default_target();
+
+        std::pmr::vector<std::filesystem::path> const repository_paths
+        {
+            g_examples_directory / "Tagged_unions" / "iris_repository.json"
+        };
+
+        std::pmr::vector<std::filesystem::path> const expected_output_paths
+        {
+            std::filesystem::path{"bin"} / get_binary_name("tagged_unions.iris.test", target)
+        };
+
+        std::filesystem::path const build_directory_path = test_builder(
+            "Tagged_unions",
+            {"app/iris_artifact.json"},
+            target,
+            repository_paths,
+            expected_output_paths,
+            std::nullopt,
+            {.is_test_mode = true},
+            {}
+        );
+
+        // One test reads a member that is not active, which stops the program.
+        Test_run_output const result = run_test_executable_and_capture(
+            build_directory_path,
+            target,
+            "tagged_unions.iris.test",
+            "",
+            "tagged_unions_output.txt"
+        );
+
+        INFO(result.output);
+        CHECK(result.output.find("7 tests selected, 7 run, 6 passed, 1 failed (1 crashed), 0 not run") != std::string::npos);
+        CHECK(result.output.find("'box'") != std::string::npos);
+        CHECK(result.exit_code != 0);
+    }
+
     // The example allocates and frees real memory, and counts the blocks that are left.
     TEST_CASE("Build and run Ownership in test mode", "[Builder][Ownership]")
     {

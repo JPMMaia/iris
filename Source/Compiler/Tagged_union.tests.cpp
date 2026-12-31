@@ -977,4 +977,171 @@ function used_after_move(text: Text) -> ()
             }
         );
     }
+
+    // ---- Type constructors ----
+
+    static constexpr std::string_view g_generic_declarations = R"(
+export enum Result_kind
+{
+    error,
+    value,
+    pending,
+}
+
+export type_constructor Result(Value_type: Type, Error_type: Type)
+{
+    return tagged_union: Result_kind
+    {
+        value: Value_type;
+        error: Error_type;
+        pending;
+    };
+}
+
+export type_constructor Pair(T: Type)
+{
+    return struct
+    {
+        first: T = {};
+        second: T = {};
+    };
+}
+
+export using Int_result = Result::<Int32, Int8>;
+
+export function use_integer(value: Int32) -> ();
+)";
+
+    static std::string create_generic_text(std::string_view const input_text)
+    {
+        std::string declarations{ g_generic_declarations };
+        std::replace(declarations.begin(), declarations.end(), '\n', ' ');
+        return declarations + std::string{ input_text };
+    }
+
+    TEST_CASE("Type constructors can return tagged unions", "[Validation][Tagged_union]")
+    {
+        test_accepted_tagged_union(create_generic_text(R"(
+struct Holder
+{
+    result: Result::<Float32, Int32> = { pending: {} };
+    nested: Result::<Pair::<Int32>, Result::<Int8, Int8>> = {};
+}
+function parse(value: Int32) -> (result: Int_result)
+{
+    if value < 0
+    {
+        return { error: 1i8 };
+    }
+    return { value: value };
+}
+function_constructor value_or(T: Type, E: Type)
+{
+    return function (result: *Result::<T, E>, other: T) -> (value: T)
+    {
+        switch result
+        {
+        case Result_kind.value as value:
+            return *value;
+        default:
+            return other;
+        }
+    };
+}
+function run(holder: *mutable Holder) -> (result: Int32)
+    where holder is_invalidated
+{
+    var result: Result::<Int32, Int8> = parse(1);
+    use_integer(value_or::<Int32, Int8>(&result, 2));
+    holder->nested = { error: { value: 2i8 } };
+    holder->nested = { value: { second: 3 } };
+    use_integer(holder->nested.value.second);
+    if holder->result.tag == Result_kind.pending
+    {
+        return @member_count::<Int_result>() as Int32;
+    }
+    switch parse(2)
+    {
+    case Int_result.value as value:
+        return value;
+    case Result.error:
+    case Result_kind.pending:
+        return 0;
+    }
+}
+)"));
+    }
+
+    TEST_CASE("Instances of tagged unions report the same errors", "[Validation][Tagged_union][Lifetimes]")
+    {
+        test_tagged_union(create_generic_text(R"(
+function creates() -> ()
+{
+    var first: Result::<Int32, Int8> = { value: 1, error: 1i8 };
+    var second: Result::<Int32, Int8> = { other: 1 };
+    var third: Int_result = { pending: 1 };
+}
+function switches(result: Result::<Int32, Int8>, named: Int_result) -> ()
+{
+    switch result
+    {
+    case Result_kind.value as value:
+        use_integer(value);
+    }
+    switch named
+    {
+    case Int_result.pending as pending:
+    }
+}
+function replaces(result: *mutable Result::<Int32, Int8>) -> ()
+{
+    var pointer = &result->value;
+    *result = { pending: {} };
+    use_integer(*pointer);
+}
+)"),
+            {
+                "4: Only one member of the tagged union 'Result::<Int32, Int8>' can have a value.",
+                "5: 'Result::<Int32, Int8>.other' does not exist.",
+                "6: 'Int_result.pending' carries no data. Write '{ pending: {} }'.",
+                "10: The switch has no case for 'Result_kind.error' and 'Result_kind.pending'. Add the missing cases, or a 'default:' case.",
+                "15: The switch has no case for 'Int_result.error' and 'Int_result.value'. Add the missing cases, or a 'default:' case.",
+                "17: 'Int_result.pending' carries no data, so its case cannot have 'as pending'.",
+                missing_clause_message(23, "result"),
+                dead_message(24, "pointer", "'result'", 23),
+            }
+        );
+    }
+
+    TEST_CASE("The tagged union of a type constructor is checked where it is declared", "[Validation][Tagged_union]")
+    {
+        test_tagged_union(R"(
+enum Kind
+{
+    a,
+    b,
+}
+type_constructor Missing(T: Type)
+{
+    return tagged_union: Kind
+    {
+        a: T;
+        c: Int32;
+    };
+}
+type_constructor Not_an_enum(T: Type)
+{
+    return tagged_union: Int32
+    {
+        a: T;
+    };
+}
+)",
+            {
+                "7: The tagged union 'Missing' has no member for 'Kind.b'.",
+                "12: The enum 'Kind' has no value named 'c'.",
+                "17: The tag of the tagged union 'Not_an_enum' must be an enum.",
+            }
+        );
+    }
 }

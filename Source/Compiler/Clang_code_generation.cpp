@@ -2356,6 +2356,141 @@ namespace iris::compiler
         clang::ASTContext& clang_ast_context,
         Declaration_database const& declaration_database,
         Clang_declaration_database& clang_declaration_database,
+        std::string_view module_name,
+        std::string_view declaration_name
+    );
+
+    static clang::RecordDecl* ensure_clang_type_instance_declaration(
+        clang::ASTContext& clang_ast_context,
+        Declaration_database const& declaration_database,
+        Clang_declaration_database& clang_declaration_database,
+        Type_instance const& type_instance
+    );
+
+    // Creates the declaration that this type names, but not the ones of the types in it.
+    static void ensure_clang_type_declaration(
+        clang::ASTContext& clang_ast_context,
+        Declaration_database const& declaration_database,
+        Clang_declaration_database& clang_declaration_database,
+        Type_reference const& type_reference
+    )
+    {
+        if (std::holds_alternative<Array_slice_type>(type_reference.data) || iris::is_string_view_type_reference(type_reference))
+        {
+            ensure_clang_custom_type_declaration(
+                clang_ast_context,
+                declaration_database,
+                clang_declaration_database,
+                "iris.builtin",
+                "Generic_array_slice"
+            );
+            return;
+        }
+
+        if (std::holds_alternative<Optional_type>(type_reference.data) || std::holds_alternative<Fixed_capacity_array_type>(type_reference.data))
+        {
+            ensure_clang_builtin_type_declaration(
+                clang_ast_context,
+                declaration_database,
+                clang_declaration_database,
+                type_reference
+            );
+            return;
+        }
+
+        if (std::holds_alternative<Type_instance>(type_reference.data))
+        {
+            ensure_clang_type_instance_declaration(clang_ast_context, declaration_database, clang_declaration_database, std::get<Type_instance>(type_reference.data));
+            return;
+        }
+
+        if (!std::holds_alternative<Custom_type_reference>(type_reference.data))
+            return;
+
+        Custom_type_reference const& custom_type_reference = std::get<Custom_type_reference>(type_reference.data);
+        ensure_clang_custom_type_declaration(
+            clang_ast_context,
+            declaration_database,
+            clang_declaration_database,
+            custom_type_reference.module_reference.name,
+            custom_type_reference.name
+        );
+    }
+
+    static clang::RecordDecl* ensure_clang_type_instance_declaration(
+        clang::ASTContext& clang_ast_context,
+        Declaration_database const& declaration_database,
+        Clang_declaration_database& clang_declaration_database,
+        Type_instance const& type_instance
+    )
+    {
+        std::pmr::string const& module_name = type_instance.type_constructor.module_reference.name;
+        std::pmr::string const instance_name = mangle_type_instance_name(type_instance);
+
+        // References to the values of this map stay valid when other modules are added.
+        Clang_module_declarations& clang_declarations = clang_declaration_database.map.emplace(module_name, Clang_module_declarations{}).first->second;
+
+        auto const location = clang_declarations.struct_declarations.find(instance_name);
+        if (location != clang_declarations.struct_declarations.end())
+            return location->second;
+
+        Declaration_instance_storage const storage = instantiate_type_instance(declaration_database, type_instance);
+
+        auto const create_struct = [&](Struct_declaration const& struct_declaration) -> clang::RecordDecl*
+        {
+            clang::RecordDecl* const record_declaration = create_clang_struct_declaration(clang_ast_context, module_name, struct_declaration);
+            clang_declarations.struct_declarations.emplace(struct_declaration.name, record_declaration);
+            return record_declaration;
+        };
+
+        auto const ensure_member_types = [&](std::span<Type_reference const> const member_types) -> void
+        {
+            for (Type_reference const& member_type : member_types)
+            {
+                visit_type_references_recursively(
+                    member_type,
+                    [&](Type_reference const& type_reference) -> bool
+                    {
+                        ensure_clang_type_declaration(clang_ast_context, declaration_database, clang_declaration_database, type_reference);
+                        return false;
+                    }
+                );
+            }
+        };
+
+        if (std::holds_alternative<Struct_declaration>(storage.data))
+        {
+            Struct_declaration const& struct_declaration = std::get<Struct_declaration>(storage.data);
+
+            clang::RecordDecl* const record_declaration = create_struct(struct_declaration);
+            ensure_member_types(struct_declaration.member_types);
+            set_clang_struct_definition(clang_ast_context, *record_declaration, struct_declaration, declaration_database, clang_declaration_database);
+            return record_declaration;
+        }
+
+        if (std::holds_alternative<Tagged_union_declaration>(storage.data))
+        {
+            Tagged_union_declaration const& tagged_union = std::get<Tagged_union_declaration>(storage.data);
+            Struct_declaration const struct_declaration = create_tagged_union_struct_declaration(module_name, tagged_union);
+            Union_declaration const value_declaration = create_tagged_union_value_declaration(tagged_union);
+
+            clang::RecordDecl* const record_declaration = create_struct(struct_declaration);
+            ensure_member_types({ &tagged_union.tag_type, 1 });
+            ensure_member_types(value_declaration.member_types);
+
+            clang_declarations.union_declarations.emplace(value_declaration.name, create_on_demand_clang_union_declaration(clang_ast_context, module_name, value_declaration));
+            add_clang_union_definition(clang_declarations.union_declarations, clang_ast_context, value_declaration, declaration_database, clang_declaration_database);
+            set_clang_struct_definition(clang_ast_context, *record_declaration, struct_declaration, declaration_database, clang_declaration_database);
+            return record_declaration;
+        }
+
+        throw std::runtime_error{ std::format("Cannot create the type '{}'!", std::string_view{instance_name}) };
+    }
+
+    static void ensure_clang_custom_type_declaration(
+        clang::ASTContext& clang_ast_context,
+        Declaration_database const& declaration_database,
+        Clang_declaration_database& clang_declaration_database,
         std::string_view const module_name,
         std::string_view const declaration_name
     )
@@ -2384,41 +2519,7 @@ namespace iris::compiler
 
         auto const ensure_nested_custom_type_declarations = [&](Type_reference const& type_reference) -> bool
         {
-            if (std::holds_alternative<Array_slice_type>(type_reference.data) || iris::is_string_view_type_reference(type_reference))
-            {
-                ensure_clang_custom_type_declaration(
-                    clang_ast_context,
-                    declaration_database,
-                    clang_declaration_database,
-                    "iris.builtin",
-                    "Generic_array_slice"
-                );
-                return false;
-            }
-
-            if (std::holds_alternative<Optional_type>(type_reference.data) || std::holds_alternative<Fixed_capacity_array_type>(type_reference.data))
-            {
-                ensure_clang_builtin_type_declaration(
-                    clang_ast_context,
-                    declaration_database,
-                    clang_declaration_database,
-                    type_reference
-                );
-                return false;
-            }
-
-            if (!std::holds_alternative<Custom_type_reference>(type_reference.data))
-                return false;
-
-            Custom_type_reference const& custom_type_reference = std::get<Custom_type_reference>(type_reference.data);
-            ensure_clang_custom_type_declaration(
-                clang_ast_context,
-                declaration_database,
-                clang_declaration_database,
-                custom_type_reference.module_reference.name,
-                custom_type_reference.name
-            );
-
+            ensure_clang_type_declaration(clang_ast_context, declaration_database, clang_declaration_database, type_reference);
             return false;
         };
 
@@ -2434,27 +2535,7 @@ namespace iris::compiler
                 if (std::holds_alternative<iris::Type_instance>(alias_underlying_type.data))
                 {
                     Type_instance const& type_instance = std::get<iris::Type_instance>(alias_underlying_type.data);
-                    Declaration_instance_storage storage = instantiate_type_instance(declaration_database, type_instance);
-                    if (std::holds_alternative<iris::Struct_declaration>(storage.data))
-                    {
-                        Struct_declaration const& struct_decl = std::get<iris::Struct_declaration>(storage.data);
-                        std::string_view const tc_module = type_instance.type_constructor.module_reference.name;
-
-                        for (Type_reference const& member_type : struct_decl.member_types)
-                            visit_type_references_recursively(member_type, ensure_nested_custom_type_declarations);
-
-                        Clang_module_declarations& tc_clang_decls = clang_declaration_database.map.emplace(
-                            tc_module, Clang_module_declarations{}).first->second;
-
-                        if (!tc_clang_decls.struct_declarations.contains(struct_decl.name))
-                        {
-                            clang::RecordDecl* const record_decl = create_clang_struct_declaration(
-                                clang_ast_context, tc_module, struct_decl);
-                            tc_clang_decls.struct_declarations.emplace(struct_decl.name, record_decl);
-                            set_clang_struct_definition(clang_ast_context, *record_decl, struct_decl,
-                                declaration_database, clang_declaration_database);
-                        }
-                    }
+                    ensure_clang_type_instance_declaration(clang_ast_context, declaration_database, clang_declaration_database, type_instance);
                 }
                 else
                 {
@@ -2586,45 +2667,12 @@ namespace iris::compiler
     {
         Clang_declaration_database transient_clang_declaration_database;
 
-        iris::Declaration_instance_storage storage = iris::instantiate_type_instance(declaration_database, type_instance);
-        if (!std::holds_alternative<iris::Struct_declaration>(storage.data))
-            throw std::runtime_error{"convert_type_instance_on_demand: expected Struct_declaration"};
-
-        iris::Struct_declaration const& struct_declaration = std::get<iris::Struct_declaration>(storage.data);
-        std::string_view const transient_module_name = type_instance.type_constructor.module_reference.name;
-
-        auto const ensure_member_type = [&](iris::Type_reference const& type_ref) -> bool
-        {
-            if (!std::holds_alternative<iris::Custom_type_reference>(type_ref.data))
-                return false;
-            iris::Custom_type_reference const& ctr = std::get<iris::Custom_type_reference>(type_ref.data);
-            ensure_clang_custom_type_declaration(
-                clang_context.ast_context,
-                declaration_database,
-                transient_clang_declaration_database,
-                ctr.module_reference.name,
-                ctr.name
-            );
-            return false;
-        };
-        for (iris::Type_reference const& member_type : struct_declaration.member_types)
-            iris::visit_type_references_recursively(member_type, ensure_member_type);
-
-        Clang_module_declarations& transient_clang_declarations = transient_clang_declaration_database.map
-            .emplace(transient_module_name, Clang_module_declarations{}).first->second;
-
-        clang::RecordDecl* record_declaration = nullptr;
-        if (!transient_clang_declarations.struct_declarations.contains(struct_declaration.name))
-        {
-            record_declaration = create_clang_struct_declaration(clang_context.ast_context, transient_module_name, struct_declaration);
-            transient_clang_declarations.struct_declarations.emplace(struct_declaration.name, record_declaration);
-            set_clang_struct_definition(clang_context.ast_context, *record_declaration, struct_declaration,
-                declaration_database, transient_clang_declaration_database);
-        }
-        else
-        {
-            record_declaration = transient_clang_declarations.struct_declarations.at(struct_declaration.name);
-        }
+        clang::RecordDecl* const record_declaration = ensure_clang_type_instance_declaration(
+            clang_context.ast_context,
+            declaration_database,
+            transient_clang_declaration_database,
+            type_instance
+        );
 
         clang::QualType const qual_type = clang_context.ast_context.getCanonicalTypeDeclType(record_declaration);
         return clang::CodeGen::convertTypeForMemory(clang_context.code_generator->CGM(), qual_type);
@@ -3278,6 +3326,17 @@ namespace iris::compiler
 
                     return clang_ast_context.getCanonicalTypeDeclType(location->second);
                 }
+            }
+            else
+            {
+                // The union in a tagged union that was created on demand is only in this database.
+                auto const module_location = clang_declaration_database.map.find(custom_type_reference.module_reference.name);
+                if (module_location == clang_declaration_database.map.end())
+                    return std::nullopt;
+
+                auto const union_location = module_location->second.union_declarations.find(custom_type_reference.name);
+                if (union_location != module_location->second.union_declarations.end())
+                    return clang_ast_context.getCanonicalTypeDeclType(union_location->second);
             }
         }
         else if (std::holds_alternative<iris::Pointer_type>(type_reference.data))

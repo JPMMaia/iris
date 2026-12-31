@@ -1985,15 +1985,32 @@ namespace iris::compiler
             process_declaration_name(declaration.name, declaration.source_location);
         }
 
-        for (Type_constructor const& declaration : core_module.export_declarations.type_constructors)
+        auto const process_type_constructor = [&](Type_constructor const& declaration) -> void
         {
             process_declaration_name(declaration.name, declaration.source_location);
-        }
+
+            Tagged_union_declaration const* const tagged_union = find_tagged_union_of_type_constructor(declaration);
+            if (tagged_union == nullptr)
+                return;
+
+            Tagged_union_declaration named_tagged_union = *tagged_union;
+            named_tagged_union.name = declaration.name;
+            named_tagged_union.source_location = declaration.source_location;
+
+            std::pmr::vector<iris::compiler::Diagnostic> const declaration_diagnostics = validate_tagged_union_declaration(
+                core_module,
+                named_tagged_union,
+                declaration_database,
+                temporaries_allocator
+            );
+            diagnostics.insert(diagnostics.end(), declaration_diagnostics.begin(), declaration_diagnostics.end());
+        };
+
+        for (Type_constructor const& declaration : core_module.export_declarations.type_constructors)
+            process_type_constructor(declaration);
 
         for (Type_constructor const& declaration : core_module.internal_declarations.type_constructors)
-        {
-            process_declaration_name(declaration.name, declaration.source_location);
-        }
+            process_type_constructor(declaration);
 
         sort_diagnostics(diagnostics);
         return diagnostics;
@@ -4773,7 +4790,7 @@ namespace iris::compiler
                 (is_pointer(underlying_type.value()) || std::holds_alternative<iris::Constant_array_type>(underlying_type->data));
 
             // `{}` gives the first member of a tagged union the value that `{}` has for the type of that member.
-            iris::Tagged_union_declaration const* const tagged_union = find_tagged_union(parameters.declaration_database, underlying_type.value());
+            std::shared_ptr<iris::Tagged_union_declaration const> const tagged_union = find_tagged_union(parameters.declaration_database, underlying_type.value());
             std::optional<iris::Type_reference> const first_member_type =
                 tagged_union != nullptr && !tagged_union->member_types.empty() && tagged_union->member_types[0].has_value() ?
                 get_underlying_type(parameters.declaration_database, tagged_union->member_types[0].value()) :
@@ -5430,6 +5447,14 @@ namespace iris::compiler
                 {
                     declaration_optional = declaration_to_instantiate;
                 }
+            }
+
+            // `Result.value`, where Result is a type constructor.
+            if (declaration_optional.has_value() && std::holds_alternative<iris::Type_constructor const*>(declaration_optional->data))
+            {
+                iris::Tagged_union_declaration const* const tagged_union = find_tagged_union_of_type_constructor(*std::get<iris::Type_constructor const*>(declaration_optional->data));
+                if (tagged_union != nullptr)
+                    declaration_optional->data = tagged_union;
             }
 
             if (declaration_optional.has_value() && std::holds_alternative<iris::Tagged_union_declaration const*>(declaration_optional->data))
@@ -9966,7 +9991,7 @@ namespace iris::compiler
         return {};
     }
 
-    static bool is_struct_or_union_type(
+    static bool has_reflected_members(
         Declaration_database const& declaration_database,
         iris::Type_reference const& type
     )
@@ -9979,8 +10004,9 @@ namespace iris::compiler
         if (!declaration.has_value())
             return false;
 
-        // A type instance that was not instantiated yet only has its type constructor, which makes structs.
+        // A type instance that was not instantiated yet only has its type constructor, which makes structs or tagged unions.
         return
+            std::holds_alternative<Tagged_union_declaration const*>(declaration->data) ||
             std::holds_alternative<Struct_declaration const*>(declaration->data) ||
             std::holds_alternative<Union_declaration const*>(declaration->data) ||
             (std::holds_alternative<iris::Type_instance>(underlying_type->data) && std::holds_alternative<Type_constructor const*>(declaration->data));
@@ -10084,14 +10110,14 @@ namespace iris::compiler
 
             if (!std::holds_alternative<iris::Parameter_type>(expression.type_arguments[0].data))
             {
-                if (!is_struct_or_union_type(parameters.declaration_database, expression.type_arguments[0]))
+                if (!has_reflected_members(parameters.declaration_database, expression.type_arguments[0]))
                 {
                     return
                     {
                         create_error_diagnostic(
                             parameters.core_module.source_file_path,
                             source_range,
-                            std::format("@{} type argument must be a struct or union type.", expression.name)
+                            std::format("@{} type argument must be a struct, union or tagged union type.", expression.name)
                         )
                     };
                 }
@@ -10128,14 +10154,14 @@ namespace iris::compiler
 
             if (!std::holds_alternative<iris::Parameter_type>(expression.type_arguments[0].data))
             {
-                if (!is_struct_or_union_type(parameters.declaration_database, expression.type_arguments[0]))
+                if (!has_reflected_members(parameters.declaration_database, expression.type_arguments[0]))
                 {
                     return
                     {
                         create_error_diagnostic(
                             parameters.core_module.source_file_path,
                             source_range,
-                            std::format("@{} type argument must be a struct or union type.", expression.name)
+                            std::format("@{} type argument must be a struct, union or tagged union type.", expression.name)
                         )
                     };
                 }
@@ -10169,14 +10195,14 @@ namespace iris::compiler
 
             if (!std::holds_alternative<iris::Parameter_type>(expression.type_arguments[0].data))
             {
-                if (!is_struct_or_union_type(parameters.declaration_database, expression.type_arguments[0]))
+                if (!has_reflected_members(parameters.declaration_database, expression.type_arguments[0]))
                 {
                     return
                     {
                         create_error_diagnostic(
                             parameters.core_module.source_file_path,
                             source_range,
-                            std::format("@{} type argument must be a struct or union type.", expression.name)
+                            std::format("@{} type argument must be a struct, union or tagged union type.", expression.name)
                         )
                     };
                 }
@@ -10402,6 +10428,15 @@ namespace iris::compiler
         return true;
     }
 
+    // What to write before the name of a member in a case.
+    static std::pmr::string format_switch_case_type(
+        Validate_expression_parameters const& parameters,
+        iris::Type_reference const& value_type
+    )
+    {
+        return iris::format_type_reference(parameters.core_module.dependencies, get_switch_case_type(parameters.declaration_database, value_type), parameters.temporaries_allocator, parameters.temporaries_allocator);
+    }
+
     // `as radius` in `case Shape.circle as radius:`.
     static std::optional<iris::compiler::Diagnostic> validate_switch_case_binding(
         Validate_expression_parameters const& parameters,
@@ -10422,20 +10457,20 @@ namespace iris::compiler
             );
         };
 
-        iris::Tagged_union_declaration const* const tagged_union = find_switched_tagged_union(parameters.declaration_database, value_type);
+        std::shared_ptr<iris::Tagged_union_declaration const> const tagged_union = find_switched_tagged_union(parameters.declaration_database, value_type);
         if (tagged_union == nullptr)
             return create_binding_error(std::format("'as {}' needs a switch over a tagged union.", name));
 
         std::optional<std::string_view> const member_name = get_switch_case_member_name(parameters.statement, pair);
         if (!member_name.has_value() || !is_enum_member_expression(parameters.declaration_database, parameters.core_module.name, parameters.statement, pair.case_value.value()))
-            return create_binding_error(std::format("'as {}' needs a case with the name of a member, such as '{}.{}'.", name, tagged_union->name, tagged_union->member_names[0]));
+            return create_binding_error(std::format("'as {}' needs a case with the name of a member, such as '{}.{}'.", name, format_switch_case_type(parameters, value_type.value()), tagged_union->member_names[0]));
 
         // The type of the case value is reported on its own.
         if (!find_member_index(*tagged_union, member_name.value()).has_value())
             return std::nullopt;
 
         if (!get_switch_case_binding_type(parameters.declaration_database, parameters.statement, expression, pair, value_type).has_value())
-            return create_binding_error(std::format("'{}.{}' carries no data, so its case cannot have 'as {}'.", tagged_union->name, member_name.value(), name));
+            return create_binding_error(std::format("'{}.{}' carries no data, so its case cannot have 'as {}'.", format_switch_case_type(parameters, value_type.value()), member_name.value(), name));
 
         if (case_index > 0 && can_reach_end_of_statements(expression.cases[case_index - 1].statements))
             return create_binding_error(std::format("The case before this one goes on here, and then '{}' may not be the active member. End that case with 'break;'.", member_name.value()));
@@ -10451,7 +10486,7 @@ namespace iris::compiler
                 parameters.scope,
                 parameters.declaration_database,
                 create_source_range_from_source_position(pair.binding_source_position, name.size()),
-                std::format("'{}.{}' owns memory, so 'as {}' cannot copy it. Use 'switch &value' to get a pointer to it, or 'switch move value' to take it.", tagged_union->name, member_name.value(), name)
+                std::format("'{}.{}' owns memory, so 'as {}' cannot copy it. Use 'switch &value' to get a pointer to it, or 'switch move value' to take it.", format_switch_case_type(parameters, value_type.value()), member_name.value(), name)
             );
         }
 
@@ -10486,7 +10521,9 @@ namespace iris::compiler
             return diagnostics;
         }
 
-        iris::Tagged_union_declaration const& tagged_union = *find_switched_tagged_union(parameters.declaration_database, value_type);
+        std::shared_ptr<iris::Tagged_union_declaration const> const tagged_union_pointer = find_switched_tagged_union(parameters.declaration_database, value_type);
+        iris::Tagged_union_declaration const& tagged_union = *tagged_union_pointer;
+        std::pmr::string const case_type_name = format_switch_case_type(parameters, value_type);
 
         std::pmr::vector<std::string_view> ignored_members{parameters.temporaries_allocator};
         for (std::size_t member_index = 0; member_index < tagged_union.member_names.size(); ++member_index)
@@ -10508,7 +10545,7 @@ namespace iris::compiler
             {
                 report(
                     parameters.statement.expressions[location->case_value->expression_index].source_range,
-                    std::format("This case ignores '{0}.{1}', which owns memory, so it is never freed. Use 'case {0}.{1} as value:', and move the value to the function that frees it.", tagged_union.name, member_name)
+                    std::format("This case ignores '{0}.{1}', which owns memory, so it is never freed. Use 'case {0}.{1} as value:', and move the value to the function that frees it.", case_type_name, member_name)
                 );
             }
         }
@@ -10517,7 +10554,7 @@ namespace iris::compiler
         bool const has_default_case = std::any_of(expression.cases.begin(), expression.cases.end(), [](Switch_case_expression_pair const& pair) -> bool { return !pair.case_value.has_value(); });
         if (has_default_case && !ignored_members.empty())
         {
-            std::string const members = format_enum_values(tagged_union.name, ignored_members);
+            std::string const members = format_enum_values(case_type_name, ignored_members);
             report(
                 value_range,
                 ignored_members.size() == 1 ?
@@ -10595,7 +10632,7 @@ namespace iris::compiler
         std::optional<Type_reference> const value_type = get_expression_type_from_type_info(parameters.expression_types, expression.value);
 
         // The cases of a tagged union are the values of its tag.
-        iris::Tagged_union_declaration const* const tagged_union = find_switched_tagged_union(parameters.declaration_database, value_type);
+        std::shared_ptr<iris::Tagged_union_declaration const> const tagged_union = find_switched_tagged_union(parameters.declaration_database, value_type);
         std::optional<Type_reference> const type_optional = tagged_union != nullptr ? std::optional<Type_reference>{tagged_union->tag_type} : value_type;
 
         if (!type_optional.has_value() || (!is_enum_type(parameters.declaration_database, type_optional.value()) && !is_integer(type_optional.value())))
@@ -10715,7 +10752,7 @@ namespace iris::compiler
                 parameters,
                 expression,
                 type_optional.value(),
-                tagged_union != nullptr && is_non_void_pointer(value_type.value()) ? remove_pointer(value_type.value()).value() : value_type.value(),
+                get_switch_case_type(parameters.declaration_database, value_type.value()),
                 default_case_count > 0
             );
             diagnostics.insert(diagnostics.begin(), case_diagnostics.begin(), case_diagnostics.end());

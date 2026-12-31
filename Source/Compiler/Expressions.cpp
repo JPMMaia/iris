@@ -1332,6 +1332,16 @@ namespace iris::compiler
                         .type = create_custom_type_reference(external_module.name, declaration_name)
                     };
                 }
+                else if (std::holds_alternative<Type_constructor const*>(declaration.data) && find_tag_enum(parameters.declaration_database, declaration).has_value())
+                {
+                    // `Result` in `alias.Result.value`.
+                    return Value_and_type
+                    {
+                        .name = expression.member_name,
+                        .value = nullptr,
+                        .type = create_custom_type_reference(external_module.name, declaration_name)
+                    };
+                }
                 else if (std::holds_alternative<Global_variable_declaration const*>(declaration.data))
                 {
                     Global_variable_declaration const& global_variable_declaration = *std::get<Global_variable_declaration const*>(declaration.data);
@@ -1569,6 +1579,10 @@ namespace iris::compiler
                     // Otherwise it is a function that is called like a method.
                     if (get_member_type(*std::get<Tagged_union_declaration const*>(tagged_union_declaration->data), expression.member_name).has_value())
                         return create_access_tagged_union_member(left_hand_side, tagged_union_declaration.value(), expression.member_name, parameters);
+                }
+                else if (left_hand_side.value == nullptr && tagged_union_declaration.has_value() && std::holds_alternative<Type_constructor const*>(tagged_union_declaration->data) && find_tag_enum(declaration_database, tagged_union_declaration).has_value())
+                {
+                    return access_tag_value(tagged_union_declaration.value(), expression.member_name, parameters);
                 }
 
                 std::optional<Declaration> const declaration = find_declaration(declaration_database, module_name, declaration_name);
@@ -9804,6 +9818,20 @@ namespace iris::compiler
                     .name = expression.name,
                     .value = nullptr,
                     .type = std::move(type)
+                };
+            }
+        }
+
+        // Search for a type constructor that returns a tagged union, for `Result.value`:
+        {
+            std::optional<Declaration> const declaration = find_declaration(parameters.declaration_database, parameters.core_module.name, variable_name);
+            if (declaration.has_value() && std::holds_alternative<Type_constructor const*>(declaration->data) && find_tag_enum(parameters.declaration_database, declaration).has_value())
+            {
+                return Value_and_type
+                {
+                    .name = expression.name,
+                    .value = nullptr,
+                    .type = std::nullopt
                 };
             }
         }

@@ -457,6 +457,99 @@ namespace iris::language_server
         }
     }
 
+    // Whether the statements after these ones could run.
+    static bool ends_with_jump(std::span<iris::Statement const> const statements)
+    {
+        for (std::size_t index = statements.size(); index > 0; --index)
+        {
+            iris::Statement const& statement = statements[index - 1];
+            if (statement.expressions.empty() || std::holds_alternative<iris::Comment_expression>(statement.expressions[0].data))
+                continue;
+
+            return
+                std::holds_alternative<iris::Break_expression>(statement.expressions[0].data) ||
+                std::holds_alternative<iris::Continue_expression>(statement.expressions[0].data) ||
+                std::holds_alternative<iris::Return_expression>(statement.expressions[0].data);
+        }
+
+        return false;
+    }
+
+    static std::optional<lsp::CodeAction> create_add_missing_cases_code_action(
+        Declaration_database const& declaration_database,
+        iris::parser::Parse_tree const& parse_tree,
+        iris::Module const& core_module,
+        iris::Function_declaration const* const function_declaration,
+        iris::compiler::Scope const& scope,
+        iris::Statement const& statement,
+        iris::Expression const& expression
+    )
+    {
+        iris::Switch_expression const& switch_expression = std::get<iris::Switch_expression>(expression.data);
+
+        bool const has_default_case = std::any_of(
+            switch_expression.cases.begin(),
+            switch_expression.cases.end(),
+            [](iris::Switch_case_expression_pair const& switch_case) -> bool { return !switch_case.case_value.has_value(); }
+        );
+        if (has_default_case || !core_module.source_file_path.has_value())
+            return std::nullopt;
+
+        std::optional<iris::Type_reference> const value_type = iris::compiler::get_expression_type(
+            core_module.name,
+            function_declaration,
+            scope,
+            statement,
+            statement.expressions[switch_expression.value.expression_index],
+            std::nullopt,
+            declaration_database
+        );
+        if (!value_type.has_value())
+            return std::nullopt;
+
+        iris::Type_reference const case_type = iris::compiler::get_switch_case_type(declaration_database, value_type.value());
+        std::optional<Declaration> const enum_declaration = find_enum_or_tag_enum(declaration_database, find_underlying_declaration(declaration_database, case_type));
+        if (!enum_declaration.has_value())
+            return std::nullopt;
+
+        iris::compiler::Enum_switch_cases const cases = iris::compiler::find_enum_switch_cases(
+            declaration_database,
+            core_module.name,
+            enum_declaration.value(),
+            statement,
+            switch_expression,
+            {}
+        );
+        if (cases.missing_values.empty())
+            return std::nullopt;
+
+        std::string const indentation(calculate_indendation(parse_tree, expression.source_range->start), ' ');
+        std::pmr::string const case_type_name = iris::format_type_reference(core_module.dependencies, case_type, {}, {});
+
+        // The text goes before the `}` of the switch, which is already indented.
+        std::string new_text;
+        if (!switch_expression.cases.empty() && !switch_expression.cases.back().statements.empty() && !ends_with_jump(switch_expression.cases.back().statements))
+            new_text += "    break;\n" + indentation;
+        for (std::string_view const value : cases.missing_values)
+            new_text += std::format("case {0}.{1}:\n{2}    break;\n{2}", case_type_name, value, indentation);
+
+        iris::Source_position const end = expression.source_range->end;
+        iris::Source_position const closing_brace{ .line = end.line, .column = end.column - 1 };
+
+        return lsp::CodeAction
+        {
+            .title = "Add missing cases",
+            .kind = lsp::CodeActionKind::QuickFix,
+            .diagnostics = std::nullopt, // TODO
+            .isPreferred = true,
+            .edit = create_workspace_edit_from_text_edit(
+                core_module.source_file_path.value(),
+                iris::Source_range{ .start = closing_brace, .end = closing_brace },
+                new_text
+            ),
+        };
+    }
+
     lsp::TextDocument_CodeActionResult compute_code_actions(
         Declaration_database const& declaration_database,
         iris::parser::Parse_tree const& parse_tree,
@@ -482,6 +575,25 @@ namespace iris::language_server
 
             auto const process_statement = [&](iris::Statement const& statement, iris::compiler::Scope const& scope) -> bool
             {
+                for (iris::Expression const& switch_candidate : statement.expressions)
+                {
+                    // Only in the first line of the switch, so that it is not offered everywhere in its cases.
+                    if (!std::holds_alternative<iris::Switch_expression>(switch_candidate.data) || !switch_candidate.source_range.has_value() || switch_candidate.source_range->start.line != source_range.start.line)
+                        continue;
+
+                    std::optional<lsp::CodeAction> code_action = create_add_missing_cases_code_action(
+                        declaration_database,
+                        parse_tree,
+                        core_module,
+                        function->declaration,
+                        scope,
+                        statement,
+                        switch_candidate
+                    );
+                    if (code_action.has_value())
+                        code_actions.push_back(std::move(code_action.value()));
+                }
+
                 iris::Expression const* expression = find_innermost_instantiate_expression(
                     statement,
                     source_range.start

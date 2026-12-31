@@ -11,7 +11,8 @@ namespace iris::execution_engine
         using Data_type = std::variant<
             Function_expression,
             Struct_declaration,
-            Union_declaration
+            Union_declaration,
+            Tagged_union_declaration
         >;
 
         Data_type data;

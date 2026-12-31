@@ -37,6 +37,20 @@ namespace iris::compiler
 
         Declaration_instance_storage storage = instantiate_type_instance(declaration_database, type_instance);
 
+        std::string_view const module_name = type_instance.type_constructor.module_reference.name;
+
+        auto const replace_nested_type_instances = [&](iris::Type_reference const& type_reference) -> bool
+        {
+            if (std::holds_alternative<Type_instance>(type_reference.data))
+            {
+                Type_instance const nested_instance = std::get<Type_instance>(type_reference.data);
+                add_instantiated_type_to_module(declaration_database, nested_instance, instanced_declarations);
+                iris::Type_reference& mutable_type_reference = const_cast<iris::Type_reference&>(type_reference);
+                mutable_type_reference = iris::create_custom_type_reference(nested_instance.type_constructor.module_reference.name, mangle_type_instance_name(nested_instance));
+            }
+            return false;
+        };
+
         if (std::holds_alternative<Struct_declaration>(storage.data))
         {
             Struct_declaration& struct_declaration = std::get<Struct_declaration>(storage.data);
@@ -46,20 +60,26 @@ namespace iris::compiler
 
             Struct_declaration& added_struct = instanced_declarations.struct_declarations.back();
 
-            auto const replace_nested_type_instances = [&](iris::Type_reference const& type_reference) -> bool
-            {
-                if (std::holds_alternative<Type_instance>(type_reference.data))
-                {
-                    Type_instance const& nested_instance = std::get<Type_instance>(type_reference.data);
-                    add_instantiated_type_to_module(declaration_database, nested_instance, instanced_declarations);
-                    iris::Type_reference& mutable_type_reference = const_cast<iris::Type_reference&>(type_reference);
-                    mutable_type_reference = iris::create_custom_type_reference(nested_instance.type_constructor.module_reference.name, mangle_type_instance_name(nested_instance));
-                }
-                return false;
-            };
-
             for (iris::Type_reference& member_type : added_struct.member_types)
                 iris::visit_type_references_recursively(member_type, replace_nested_type_instances);
+        }
+        else if (std::holds_alternative<Tagged_union_declaration>(storage.data))
+        {
+            instanced_declarations.tagged_union_declarations.push_back(std::move(std::get<Tagged_union_declaration>(storage.data)));
+
+            Tagged_union_declaration& added_tagged_union = instanced_declarations.tagged_union_declarations.back();
+            add_tagged_union_declaration(declaration_database, module_name, false, added_tagged_union);
+
+            for (std::optional<iris::Type_reference>& member_type : added_tagged_union.member_types)
+            {
+                if (member_type.has_value())
+                    iris::visit_type_references_recursively(member_type.value(), replace_nested_type_instances);
+            }
+
+            // The struct is not in the database, because the name is the one of the tagged union.
+            instanced_declarations.struct_declarations.push_back(create_tagged_union_struct_declaration(module_name, added_tagged_union));
+            instanced_declarations.union_declarations.push_back(create_tagged_union_value_declaration(added_tagged_union));
+            add_union_declaration(declaration_database, module_name, false, instanced_declarations.union_declarations.back());
         }
     }
 
@@ -503,7 +523,18 @@ namespace iris::compiler
                         }
                     );
                     if (is_access_left_hand_side)
-                        return false;
+                    {
+                        // `alias` in `alias.name` is handled together with the access expression.
+                        if (find_import_module_with_alias(source_dependencies, variable_expression.name) != nullptr)
+                            return false;
+
+                        // `Kind` in `Kind.circle`, or `g_state` in `g_state.count`. Anything else is a local variable.
+                        std::optional<Declaration> const accessed_declaration = find_declaration(declaration_database, source_module_name, variable_expression.name);
+                        bool const is_enum = find_enum_or_tag_enum(declaration_database, find_underlying_declaration(declaration_database, source_module_name, variable_expression.name)).has_value();
+                        bool const is_global_variable = accessed_declaration.has_value() && std::holds_alternative<Global_variable_declaration const*>(accessed_declaration->data);
+                        if (!is_enum && !is_global_variable)
+                            return false;
+                    }
 
                     std::optional<Declaration> const declaration = find_declaration(
                         declaration_database,

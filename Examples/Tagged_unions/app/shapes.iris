@@ -1,0 +1,46 @@
+module tagged_unions.shapes;
+
+export struct Box
+{
+    width: Float32 = 3.0f32;
+    height: Float32 = 4.0f32;
+}
+
+// A value that is exactly one of these. Iris also creates 'enum Shape_tag' with the same names.
+export tagged_union Shape
+{
+    // Carries no data.
+    none;
+    circle: Float32;
+    box: Box;
+}
+
+// Every shape needs a case. Adding a member to Shape is an error here until it has one.
+export function get_area(shape: Shape) -> (area: Float32)
+{
+    switch shape
+    {
+    case Shape.none:
+        return 0.0f32;
+    case Shape.circle as radius:
+        return radius * radius * 3.0f32;
+    case Shape.box as box:
+        return box.width * box.height;
+    }
+}
+
+// A switch over a pointer gives pointers to the members, so that they can change.
+export function double_size(shape: *mutable Shape) -> ()
+{
+    switch shape
+    {
+    case Shape.circle as radius:
+        *radius *= 2.0f32;
+        break;
+    case Shape.box as box:
+        box->width *= 2.0f32;
+        box->height *= 2.0f32;
+        break;
+    default:
+    }
+}

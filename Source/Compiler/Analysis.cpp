@@ -2637,7 +2637,13 @@ namespace iris::compiler
             }
         }
 
-        return declaration.has_value() && std::holds_alternative<iris::Tagged_union_declaration const*>(declaration->data);
+        if (!declaration.has_value())
+            return false;
+
+        // `using Int_result = Result::<Int32>;` names an instance of a type constructor.
+        return
+            std::holds_alternative<iris::Tagged_union_declaration const*>(declaration->data) ||
+            (std::holds_alternative<iris::Type_constructor const*>(declaration->data) && find_tagged_union_of_type_constructor(*std::get<iris::Type_constructor const*>(declaration->data)) != nullptr);
     }
 
     // `Shape.circle` is a value of the tag, and `shape.circle` is the member of the value `shape`.
@@ -2775,6 +2781,14 @@ namespace iris::compiler
 
                         if (std::holds_alternative<Tagged_union_declaration const*>(declaration_optional->data))
                             return get_tagged_union_member_type_info(*std::get<Tagged_union_declaration const*>(declaration_optional->data), data.member_name, true, false);
+
+                        // `Result.value`, or `Int_result.value` with an alias of an instance.
+                        if (std::holds_alternative<Type_constructor const*>(declaration_optional->data))
+                        {
+                            Tagged_union_declaration const* const tagged_union = find_tagged_union_of_type_constructor(*std::get<Type_constructor const*>(declaration_optional->data));
+                            if (tagged_union != nullptr)
+                                return get_tagged_union_member_type_info(*tagged_union, data.member_name, true, false);
+                        }
                     }
                 }
             }
@@ -2995,6 +3009,9 @@ namespace iris::compiler
                 if (member_type_info.has_value())
                     return member_type_info;
             }
+
+            if (std::holds_alternative<Type_constructor const*>(declaration->data) && is_tagged_union_type_name(declaration_database, module_name, scope, statement, data.expression))
+                return get_tagged_union_member_type_info(*find_tagged_union_of_type_constructor(*std::get<Type_constructor const*>(declaration->data)), data.member_name, true, false);
 
             std::optional<Type_reference> const member_type = get_declaration_member_type(
                 declaration.value(),
@@ -5561,7 +5578,7 @@ namespace iris::compiler
         return &(*location);
     }
 
-    iris::Tagged_union_declaration const* find_switched_tagged_union(
+    std::shared_ptr<iris::Tagged_union_declaration const> find_switched_tagged_union(
         iris::Declaration_database const& declaration_database,
         std::optional<iris::Type_reference> const& value_type
     )
@@ -5573,6 +5590,19 @@ namespace iris::compiler
             return iris::find_tagged_union(declaration_database, remove_pointer(value_type.value()).value());
 
         return iris::find_tagged_union(declaration_database, value_type.value());
+    }
+
+    iris::Type_reference get_switch_case_type(
+        iris::Declaration_database const& declaration_database,
+        iris::Type_reference const& value_type
+    )
+    {
+        std::shared_ptr<iris::Tagged_union_declaration const> const tagged_union = find_switched_tagged_union(declaration_database, value_type);
+        if (tagged_union == nullptr)
+            return value_type;
+
+        iris::Type_reference const type = is_non_void_pointer(value_type) ? remove_pointer(value_type).value() : value_type;
+        return std::holds_alternative<iris::Type_instance>(type.data) ? tagged_union->tag_type : type;
     }
 
     std::optional<std::string_view> get_switch_case_member_name(
@@ -5676,7 +5706,7 @@ namespace iris::compiler
         std::optional<iris::Type_reference> const& value_type
     )
     {
-        iris::Tagged_union_declaration const* const tagged_union = find_switched_tagged_union(declaration_database, value_type);
+        std::shared_ptr<iris::Tagged_union_declaration const> const tagged_union = find_switched_tagged_union(declaration_database, value_type);
         std::optional<std::string_view> const member_name = get_switch_case_member_name(statement, switch_case);
         if (tagged_union == nullptr || !member_name.has_value() || member_name.value() == "tag")
             return std::nullopt;

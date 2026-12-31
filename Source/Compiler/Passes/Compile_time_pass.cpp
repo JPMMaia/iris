@@ -848,7 +848,17 @@ namespace iris::compiler
             return std::pmr::string{union_declaration.member_names[member_index], output_allocator};
         }
 
-        throw std::runtime_error{ std::format("{}() requires a struct or union type argument!", function_name) };
+        if (std::holds_alternative<iris::Tagged_union_declaration const*>(declaration.data))
+        {
+            // Only the members that carry data. The enum of the tag has the names of all members.
+            iris::Union_declaration const value_declaration = create_tagged_union_value_declaration(*std::get<iris::Tagged_union_declaration const*>(declaration.data));
+            if (member_index >= value_declaration.member_names.size())
+                throw std::runtime_error{ std::format("{}() index is out of bounds!", function_name) };
+
+            return std::pmr::string{value_declaration.member_names[member_index], output_allocator};
+        }
+
+        throw std::runtime_error{ std::format("{}() requires a struct, union or tagged union type argument!", function_name) };
     }
 
     static iris::Enum_declaration const& get_reflection_enum_declaration(
@@ -879,9 +889,10 @@ namespace iris::compiler
         if (std::holds_alternative<iris::Constant_array_type>(resolved_type.data))
             return std::pmr::string{"Constant_array", parameters.output_allocator};
 
-        if (std::holds_alternative<iris::Custom_type_reference>(resolved_type.data))
+        if (std::holds_alternative<iris::Custom_type_reference>(resolved_type.data) || std::holds_alternative<iris::Type_instance>(resolved_type.data))
         {
-            std::optional<iris::Declaration> const declaration = find_underlying_declaration(parameters.declaration_database, resolved_type);
+            std::optional<iris::Declaration_instance_storage> instance_storage;
+            std::optional<iris::Declaration> const declaration = find_underlying_declaration_or_instance(parameters.declaration_database, resolved_type, instance_storage);
             if (!declaration.has_value())
                 return std::pmr::string{"Custom", parameters.output_allocator};
 
@@ -889,6 +900,8 @@ namespace iris::compiler
                 return std::pmr::string{"Struct", parameters.output_allocator};
             if (std::holds_alternative<iris::Union_declaration const*>(declaration->data))
                 return std::pmr::string{"Union", parameters.output_allocator};
+            if (std::holds_alternative<iris::Tagged_union_declaration const*>(declaration->data))
+                return std::pmr::string{"Tagged_union", parameters.output_allocator};
             if (std::holds_alternative<iris::Enum_declaration const*>(declaration->data))
                 return std::pmr::string{"Enum", parameters.output_allocator};
 
@@ -948,9 +961,6 @@ namespace iris::compiler
 
         if (std::holds_alternative<iris::Pointer_type>(resolved_type.data))
             return std::pmr::string{"Pointer", parameters.output_allocator};
-
-        if (std::holds_alternative<iris::Type_instance>(resolved_type.data))
-            return std::pmr::string{"Custom", parameters.output_allocator};
 
         return std::pmr::string{"Custom", parameters.output_allocator};
     }
@@ -1326,7 +1336,8 @@ namespace iris::compiler
                 throw std::runtime_error{ "member_count() does not take runtime arguments!" };
 
             Type_reference const& type_reference = expression.type_arguments[0];
-            std::optional<iris::Declaration> const declaration = find_underlying_declaration(parameters.declaration_database, type_reference);
+            std::optional<iris::Declaration_instance_storage> instance_storage;
+            std::optional<iris::Declaration> const declaration = find_underlying_declaration_or_instance(parameters.declaration_database, type_reference, instance_storage);
             if (!declaration.has_value())
                 throw std::runtime_error{ "member_count() could not resolve declaration for type argument!" };
 
@@ -1341,9 +1352,13 @@ namespace iris::compiler
                 iris::Union_declaration const& union_declaration = *std::get<iris::Union_declaration const*>(declaration->data);
                 member_count = union_declaration.member_types.size();
             }
+            else if (std::holds_alternative<iris::Tagged_union_declaration const*>(declaration->data))
+            {
+                member_count = get_data_member_types(*std::get<iris::Tagged_union_declaration const*>(declaration->data)).size();
+            }
             else
             {
-                throw std::runtime_error{ "member_count() requires a struct or union type argument!" };
+                throw std::runtime_error{ "member_count() requires a struct, union or tagged union type argument!" };
             }
 
             return create_value_and_type(create_constant_expression_statement(
@@ -1360,7 +1375,7 @@ namespace iris::compiler
 
             std::optional<Type_reference> const output_type = get_reflection_member_type(parameters.declaration_database, expression.type_arguments[0], member_index);
             if (!output_type.has_value())
-                throw std::runtime_error{ "member_type() requires a struct or union type argument, and the index of one of its members!" };
+                throw std::runtime_error{ "member_type() requires a struct, union or tagged union type argument, and the index of one of its members!" };
 
             add_import_usage_for_module(parameters.dependencies, "iris.builtin", "Type_kind");
 
@@ -1388,16 +1403,24 @@ namespace iris::compiler
             std::uint64_t const member_index = get_required_reflection_index_argument(module_name, statement, expression, "member_offset", parameters, compile_time_local_variables);
 
             Type_reference const& type_reference = expression.type_arguments[0];
-            std::optional<iris::Declaration> const declaration = find_underlying_declaration(parameters.declaration_database, type_reference);
+            std::optional<iris::Declaration_instance_storage> instance_storage;
+            std::optional<iris::Declaration> const declaration = find_underlying_declaration_or_instance(parameters.declaration_database, type_reference, instance_storage);
             if (!declaration.has_value())
                 throw std::runtime_error{ "member_offset() could not resolve declaration for type argument!" };
 
             std::uint64_t offset_in_bits = 0;
-            if (std::holds_alternative<iris::Struct_declaration const*>(declaration->data))
+            bool const is_tagged_union = std::holds_alternative<iris::Tagged_union_declaration const*>(declaration->data);
+            if (std::holds_alternative<iris::Struct_declaration const*>(declaration->data) || is_tagged_union)
             {
-                iris::Struct_declaration const& struct_declaration = *std::get<iris::Struct_declaration const*>(declaration->data);
-                if (member_index >= struct_declaration.member_types.size())
+                std::size_t const member_count =
+                    is_tagged_union ?
+                    get_data_member_types(*std::get<iris::Tagged_union_declaration const*>(declaration->data)).size() :
+                    std::get<iris::Struct_declaration const*>(declaration->data)->member_types.size();
+                if (member_index >= member_count)
                     throw std::runtime_error{ "member_offset() index is out of bounds!" };
+
+                // The members of a tagged union are all in its second element, which comes after the tag.
+                std::uint64_t const element_index = is_tagged_union ? 1 : member_index;
 
                 llvm::Type* const llvm_type = type_reference_to_llvm_type_on_demand(
                     parameters.llvm_context,
@@ -1412,7 +1435,7 @@ namespace iris::compiler
 
                 llvm::StructType* const llvm_struct_type = llvm::cast<llvm::StructType>(llvm_type);
                 llvm::StructLayout const* const llvm_struct_layout = parameters.llvm_data_layout.getStructLayout(llvm_struct_type);
-                offset_in_bits = 8 * llvm_struct_layout->getElementOffset(member_index);
+                offset_in_bits = 8 * llvm_struct_layout->getElementOffset(element_index);
             }
             else if (std::holds_alternative<iris::Union_declaration const*>(declaration->data))
             {
@@ -1424,7 +1447,7 @@ namespace iris::compiler
             }
             else
             {
-                throw std::runtime_error{ "member_offset() requires a struct or union type argument!" };
+                throw std::runtime_error{ "member_offset() requires a struct, union or tagged union type argument!" };
             }
 
             return create_value_and_type(create_constant_expression_statement(
@@ -1440,31 +1463,12 @@ namespace iris::compiler
             std::uint64_t const member_index = get_required_reflection_index_argument(module_name, statement, expression, "member_name", parameters, compile_time_local_variables);
 
             Type_reference const& type_reference = expression.type_arguments[0];
-            std::optional<iris::Declaration> const declaration = find_underlying_declaration(parameters.declaration_database, type_reference);
+            std::optional<iris::Declaration_instance_storage> instance_storage;
+            std::optional<iris::Declaration> const declaration = find_underlying_declaration_or_instance(parameters.declaration_database, type_reference, instance_storage);
             if (!declaration.has_value())
                 throw std::runtime_error{ "member_name() could not resolve declaration for type argument!" };
 
-            std::pmr::string member_name{parameters.output_allocator};
-            if (std::holds_alternative<iris::Struct_declaration const*>(declaration->data))
-            {
-                iris::Struct_declaration const& struct_declaration = *std::get<iris::Struct_declaration const*>(declaration->data);
-                if (member_index >= struct_declaration.member_names.size())
-                    throw std::runtime_error{ "member_name() index is out of bounds!" };
-
-                member_name = struct_declaration.member_names[member_index];
-            }
-            else if (std::holds_alternative<iris::Union_declaration const*>(declaration->data))
-            {
-                iris::Union_declaration const& union_declaration = *std::get<iris::Union_declaration const*>(declaration->data);
-                if (member_index >= union_declaration.member_names.size())
-                    throw std::runtime_error{ "member_name() index is out of bounds!" };
-
-                member_name = union_declaration.member_names[member_index];
-            }
-            else
-            {
-                throw std::runtime_error{ "member_name() requires a struct or union type argument!" };
-            }
+            std::pmr::string member_name = get_reflection_member_name(*declaration, member_index, "member_name", parameters.output_allocator);
 
             return create_value_and_type(create_constant_expression_statement(
                 create_c_string_type_reference(),
@@ -1486,7 +1490,8 @@ namespace iris::compiler
             std::uint64_t const member_index = get_reflection_index_argument_at(module_name, statement, expression, "member_access", 1, parameters, compile_time_local_variables);
 
             Type_reference const& type_reference = expression.type_arguments[0];
-            std::optional<iris::Declaration> const declaration = find_underlying_declaration(parameters.declaration_database, type_reference);
+            std::optional<iris::Declaration_instance_storage> instance_storage;
+            std::optional<iris::Declaration> const declaration = find_underlying_declaration_or_instance(parameters.declaration_database, type_reference, instance_storage);
             if (!declaration.has_value())
                 throw std::runtime_error{ "member_access() could not resolve declaration for type argument!" };
 

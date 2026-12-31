@@ -24,38 +24,83 @@ namespace iris::c
         return false;
     }
 
+    static std::optional<iris::Declaration> find_alias_for_type_instance(
+        iris::Declaration_database const& declaration_database,
+        iris::Type_instance const& type_instance
+    )
+    {
+        for (auto const& module_pair : declaration_database.map)
+        {
+            for (auto const& declaration_pair : module_pair.second)
+            {
+                iris::Declaration const& declaration = declaration_pair.second;
+                if (!std::holds_alternative<iris::Alias_type_declaration const*>(declaration.data))
+                    continue;
+
+                iris::Alias_type_declaration const& alias_type_declaration = *std::get<iris::Alias_type_declaration const*>(declaration.data);
+                if (alias_type_declaration.type.empty())
+                    continue;
+
+                if (!std::holds_alternative<iris::Type_instance>(alias_type_declaration.type[0].data))
+                    continue;
+
+                iris::Type_instance const& alias_type_instance = std::get<iris::Type_instance>(alias_type_declaration.type[0].data);
+                if (alias_type_instance == type_instance)
+                    return declaration;
+            }
+        }
+
+        return std::nullopt;
+    }
+
+    static std::pmr::vector<iris::Type_reference> get_instance_member_types(
+        iris::Declaration_instance_storage const& storage
+    )
+    {
+        if (std::holds_alternative<iris::Tagged_union_declaration>(storage.data))
+            return iris::get_data_member_types(std::get<iris::Tagged_union_declaration>(storage.data));
+
+        return std::get<iris::Struct_declaration>(storage.data).member_types;
+    }
+
     static void add_alias_type_declaration(
         std::pmr::vector<iris::Declaration>& sorted_declarations,
+        iris::Declaration_database const& declaration_database,
         iris::Module const& core_module,
         iris::Alias_type_declaration const& declaration
     );
 
     static void add_struct_declaration(
         std::pmr::vector<iris::Declaration>& sorted_declarations,
+        iris::Declaration_database const& declaration_database,
         iris::Module const& core_module,
         iris::Struct_declaration const& declaration
     );
 
     static void add_union_declaration(
         std::pmr::vector<iris::Declaration>& sorted_declarations,
+        iris::Declaration_database const& declaration_database,
         iris::Module const& core_module,
         iris::Union_declaration const& declaration
     );
 
     static void add_tagged_union_declaration(
         std::pmr::vector<iris::Declaration>& sorted_declarations,
+        iris::Declaration_database const& declaration_database,
         iris::Module const& core_module,
         iris::Tagged_union_declaration const& declaration
     );
 
     static void add_lambda_declaration(
         std::pmr::vector<iris::Declaration>& sorted_declarations,
+        iris::Declaration_database const& declaration_database,
         iris::Module const& core_module,
         iris::Lambda_declaration const& declaration
     );
 
     static void add_type_reference_declaration(
         std::pmr::vector<iris::Declaration>& sorted_declarations,
+        iris::Declaration_database const& declaration_database,
         iris::Module const& core_module,
         iris::Type_reference const& type_reference
     )
@@ -64,19 +109,19 @@ namespace iris::c
         {
             iris::Constant_array_type const& constant_array_type = std::get<iris::Constant_array_type>(type_reference.data);
             if (!constant_array_type.value_type.empty())
-                add_type_reference_declaration(sorted_declarations, core_module, constant_array_type.value_type[0]);
+                add_type_reference_declaration(sorted_declarations, declaration_database, core_module, constant_array_type.value_type[0]);
         }
         else if (std::holds_alternative<iris::Optional_type>(type_reference.data))
         {
             iris::Optional_type const& optional_type = std::get<iris::Optional_type>(type_reference.data);
             if (!optional_type.value_type.empty())
-                add_type_reference_declaration(sorted_declarations, core_module, optional_type.value_type[0]);
+                add_type_reference_declaration(sorted_declarations, declaration_database, core_module, optional_type.value_type[0]);
         }
         else if (std::holds_alternative<iris::Fixed_capacity_array_type>(type_reference.data))
         {
             iris::Fixed_capacity_array_type const& fixed_capacity_array_type = std::get<iris::Fixed_capacity_array_type>(type_reference.data);
             if (!fixed_capacity_array_type.value_type.empty())
-                add_type_reference_declaration(sorted_declarations, core_module, fixed_capacity_array_type.value_type[0]);
+                add_type_reference_declaration(sorted_declarations, declaration_database, core_module, fixed_capacity_array_type.value_type[0]);
         }
         else if (std::holds_alternative<iris::Custom_type_reference>(type_reference.data))
         {
@@ -86,59 +131,67 @@ namespace iris::c
                 std::optional<Alias_type_declaration const*> const alias_type = find_alias_type_declaration(core_module, custom_type_reference.name);
                 if (alias_type.has_value())
                 {
-                    add_alias_type_declaration(sorted_declarations, core_module, *alias_type.value());
+                    add_alias_type_declaration(sorted_declarations, declaration_database, core_module, *alias_type.value());
                     return;
                 }
 
                 std::optional<Struct_declaration const*> const struct_type = find_struct_declaration(core_module, custom_type_reference.name);
                 if (struct_type.has_value())
                 {
-                    add_struct_declaration(sorted_declarations, core_module, *struct_type.value());
+                    add_struct_declaration(sorted_declarations, declaration_database, core_module, *struct_type.value());
                     return;
                 }
 
                 std::optional<Union_declaration const*> const union_type = find_union_declaration(core_module, custom_type_reference.name);
                 if (union_type.has_value())
                 {
-                    add_union_declaration(sorted_declarations, core_module, *union_type.value());
+                    add_union_declaration(sorted_declarations, declaration_database, core_module, *union_type.value());
                     return;
                 }
 
                 std::optional<Tagged_union_declaration const*> const tagged_union_type = find_tagged_union_declaration(core_module, custom_type_reference.name);
                 if (tagged_union_type.has_value())
                 {
-                    add_tagged_union_declaration(sorted_declarations, core_module, *tagged_union_type.value());
+                    add_tagged_union_declaration(sorted_declarations, declaration_database, core_module, *tagged_union_type.value());
                     return;
                 }
 
                 std::optional<Lambda_declaration const*> const lambda_type = find_lambda_declaration(core_module, custom_type_reference.name);
                 if (lambda_type.has_value())
                 {
-                    add_lambda_declaration(sorted_declarations, core_module, *lambda_type.value());
+                    add_lambda_declaration(sorted_declarations, declaration_database, core_module, *lambda_type.value());
                     return;
                 }
             }
+        }
+        else if (std::holds_alternative<iris::Type_instance>(type_reference.data))
+        {
+            // The struct of an instance is written where its alias is.
+            std::optional<iris::Declaration> const alias_declaration = find_alias_for_type_instance(declaration_database, std::get<iris::Type_instance>(type_reference.data));
+            if (alias_declaration.has_value() && alias_declaration->module_name == core_module.name)
+                add_alias_type_declaration(sorted_declarations, declaration_database, core_module, *std::get<iris::Alias_type_declaration const*>(alias_declaration->data));
         }
         else if (std::holds_alternative<iris::Function_pointer_type>(type_reference.data))
         {
             iris::Function_pointer_type const& function_pointer_type = std::get<iris::Function_pointer_type>(type_reference.data);
             for (iris::Type_reference const& type : function_pointer_type.type.input_parameter_types)
-                add_type_reference_declaration(sorted_declarations, core_module, type);
+                add_type_reference_declaration(sorted_declarations, declaration_database, core_module, type);
             for (iris::Type_reference const& type : function_pointer_type.type.output_parameter_types)
-                add_type_reference_declaration(sorted_declarations, core_module, type);
+                add_type_reference_declaration(sorted_declarations, declaration_database, core_module, type);
         }
         else if (std::holds_alternative<iris::Lambda_type>(type_reference.data))
         {
             iris::Lambda_type const& lambda_type = std::get<iris::Lambda_type>(type_reference.data);
             for (iris::Type_reference const& type : lambda_type.input_parameter_types)
-                add_type_reference_declaration(sorted_declarations, core_module, type);
+                add_type_reference_declaration(sorted_declarations, declaration_database, core_module, type);
             for (iris::Type_reference const& type : lambda_type.output_parameter_types)
-                add_type_reference_declaration(sorted_declarations, core_module, type);
+                add_type_reference_declaration(sorted_declarations, declaration_database, core_module, type);
         }
     }
 
     static void add_alias_type_declaration(
         std::pmr::vector<iris::Declaration>& sorted_declarations,
+        iris::Declaration_database const& declaration_database,
         iris::Module const& core_module,
         iris::Alias_type_declaration const& declaration
     )
@@ -146,14 +199,24 @@ namespace iris::c
         if (contains_declaration(sorted_declarations, iris::Declaration{.data = &declaration}))
             return;
 
-        if (!declaration.type.empty())
-            add_type_reference_declaration(sorted_declarations, core_module, declaration.type[0]);
-        
+        if (!declaration.type.empty() && std::holds_alternative<iris::Type_instance>(declaration.type[0].data))
+        {
+            // This alias is written as a struct, so the types of its members come first.
+            iris::Declaration_instance_storage const storage = iris::instantiate_type_instance(declaration_database, std::get<iris::Type_instance>(declaration.type[0].data));
+            for (iris::Type_reference const& member_type : get_instance_member_types(storage))
+                add_type_reference_declaration(sorted_declarations, declaration_database, core_module, member_type);
+        }
+        else if (!declaration.type.empty())
+        {
+            add_type_reference_declaration(sorted_declarations, declaration_database, core_module, declaration.type[0]);
+        }
+
         sorted_declarations.push_back(iris::Declaration{.data = &declaration});
     }
 
     void add_struct_declaration(
         std::pmr::vector<iris::Declaration>& sorted_declarations,
+        iris::Declaration_database const& declaration_database,
         iris::Module const& core_module,
         iris::Struct_declaration const& declaration
     )
@@ -162,13 +225,14 @@ namespace iris::c
             return;
 
         for (iris::Type_reference const& member_type : declaration.member_types)
-            add_type_reference_declaration(sorted_declarations, core_module, member_type);
+            add_type_reference_declaration(sorted_declarations, declaration_database, core_module, member_type);
 
         sorted_declarations.push_back(iris::Declaration{.data = &declaration});
     }
 
     void add_union_declaration(
         std::pmr::vector<iris::Declaration>& sorted_declarations,
+        iris::Declaration_database const& declaration_database,
         iris::Module const& core_module,
         iris::Union_declaration const& declaration
     )
@@ -177,7 +241,7 @@ namespace iris::c
             return;
 
         for (iris::Type_reference const& member_type : declaration.member_types)
-            add_type_reference_declaration(sorted_declarations, core_module, member_type);
+            add_type_reference_declaration(sorted_declarations, declaration_database, core_module, member_type);
 
         sorted_declarations.push_back(iris::Declaration{.data = &declaration});
     }
@@ -185,6 +249,7 @@ namespace iris::c
     // Its tag does not need to be added, because enums come first.
     void add_tagged_union_declaration(
         std::pmr::vector<iris::Declaration>& sorted_declarations,
+        iris::Declaration_database const& declaration_database,
         iris::Module const& core_module,
         iris::Tagged_union_declaration const& declaration
     )
@@ -195,7 +260,7 @@ namespace iris::c
         for (std::optional<iris::Type_reference> const& member_type : declaration.member_types)
         {
             if (member_type.has_value())
-                add_type_reference_declaration(sorted_declarations, core_module, member_type.value());
+                add_type_reference_declaration(sorted_declarations, declaration_database, core_module, member_type.value());
         }
 
         sorted_declarations.push_back(iris::Declaration{.data = &declaration});
@@ -203,6 +268,7 @@ namespace iris::c
 
     void add_lambda_declaration(
         std::pmr::vector<iris::Declaration>& sorted_declarations,
+        iris::Declaration_database const& declaration_database,
         iris::Module const& core_module,
         iris::Lambda_declaration const& declaration
     )
@@ -211,15 +277,16 @@ namespace iris::c
             return;
 
         for (iris::Type_reference const& parameter_type : declaration.input_parameter_types)
-            add_type_reference_declaration(sorted_declarations, core_module, parameter_type);
+            add_type_reference_declaration(sorted_declarations, declaration_database, core_module, parameter_type);
 
         for (iris::Type_reference const& parameter_type : declaration.output_parameter_types)
-            add_type_reference_declaration(sorted_declarations, core_module, parameter_type);
+            add_type_reference_declaration(sorted_declarations, declaration_database, core_module, parameter_type);
 
         sorted_declarations.push_back(iris::Declaration{.data = &declaration});
     }
 
     static std::pmr::vector<iris::Declaration> sort_declarations(
+        iris::Declaration_database const& declaration_database,
         iris::Module const& core_module,
         std::pmr::polymorphic_allocator<> const& output_allocator,
         std::pmr::polymorphic_allocator<> const& temporaries_allocator
@@ -239,52 +306,52 @@ namespace iris::c
 
         for (iris::Alias_type_declaration const& declaration : core_module.export_declarations.alias_type_declarations)
         {
-            add_alias_type_declaration(sorted_declarations, core_module, declaration);
+            add_alias_type_declaration(sorted_declarations, declaration_database, core_module, declaration);
         }
 
         for (iris::Alias_type_declaration const& declaration : core_module.internal_declarations.alias_type_declarations)
         {
-            add_alias_type_declaration(sorted_declarations, core_module, declaration);
+            add_alias_type_declaration(sorted_declarations, declaration_database, core_module, declaration);
         }
 
         for (iris::Lambda_declaration const& declaration : core_module.export_declarations.lambda_declarations)
         {
-            add_lambda_declaration(sorted_declarations, core_module, declaration);
+            add_lambda_declaration(sorted_declarations, declaration_database, core_module, declaration);
         }
 
         for (iris::Lambda_declaration const& declaration : core_module.internal_declarations.lambda_declarations)
         {
-            add_lambda_declaration(sorted_declarations, core_module, declaration);
+            add_lambda_declaration(sorted_declarations, declaration_database, core_module, declaration);
         }
 
         for (iris::Struct_declaration const& declaration : core_module.export_declarations.struct_declarations)
         {
-            add_struct_declaration(sorted_declarations, core_module, declaration);
+            add_struct_declaration(sorted_declarations, declaration_database, core_module, declaration);
         }
 
         for (iris::Struct_declaration const& declaration : core_module.internal_declarations.struct_declarations)
         {
-            add_struct_declaration(sorted_declarations, core_module, declaration);
+            add_struct_declaration(sorted_declarations, declaration_database, core_module, declaration);
         }
 
         for (iris::Union_declaration const& declaration : core_module.export_declarations.union_declarations)
         {
-            add_union_declaration(sorted_declarations, core_module, declaration);
+            add_union_declaration(sorted_declarations, declaration_database, core_module, declaration);
         }
 
         for (iris::Union_declaration const& declaration : core_module.internal_declarations.union_declarations)
         {
-            add_union_declaration(sorted_declarations, core_module, declaration);
+            add_union_declaration(sorted_declarations, declaration_database, core_module, declaration);
         }
 
         for (iris::Tagged_union_declaration const& declaration : core_module.export_declarations.tagged_union_declarations)
         {
-            add_tagged_union_declaration(sorted_declarations, core_module, declaration);
+            add_tagged_union_declaration(sorted_declarations, declaration_database, core_module, declaration);
         }
 
         for (iris::Tagged_union_declaration const& declaration : core_module.internal_declarations.tagged_union_declarations)
         {
-            add_tagged_union_declaration(sorted_declarations, core_module, declaration);
+            add_tagged_union_declaration(sorted_declarations, declaration_database, core_module, declaration);
         }
 
         return std::pmr::vector<iris::Declaration>{sorted_declarations.begin(), sorted_declarations.end(), output_allocator};
@@ -783,35 +850,6 @@ namespace iris::c
         return result;
     }
 
-    static std::optional<iris::Declaration> find_alias_for_type_instance(
-        iris::Declaration_database const& declaration_database,
-        iris::Type_instance const& type_instance
-    )
-    {
-        for (auto const& module_pair : declaration_database.map)
-        {
-            for (auto const& declaration_pair : module_pair.second)
-            {
-                iris::Declaration const& declaration = declaration_pair.second;
-                if (!std::holds_alternative<iris::Alias_type_declaration const*>(declaration.data))
-                    continue;
-
-                iris::Alias_type_declaration const& alias_type_declaration = *std::get<iris::Alias_type_declaration const*>(declaration.data);
-                if (alias_type_declaration.type.empty())
-                    continue;
-
-                if (!std::holds_alternative<iris::Type_instance>(alias_type_declaration.type[0].data))
-                    continue;
-
-                iris::Type_instance const& alias_type_instance = std::get<iris::Type_instance>(alias_type_declaration.type[0].data);
-                if (alias_type_instance == type_instance)
-                    return declaration;
-            }
-        }
-
-        return std::nullopt;
-    }
-
     static void write_c_type_instance_name(
         String_stream& stream,
         iris::Declaration_database const declaration_database,
@@ -1200,26 +1238,51 @@ namespace iris::c
         stream << ";\n\n";
     }
 
-    // The types in an IRIS_META comment have the full names of other modules, because the reader does not know the
-    // aliases.
-    static iris::Module_dependencies create_dependencies_with_full_names(iris::Module_dependencies const& dependencies)
+    // The text of a type in an IRIS_META comment. It has the full names of other modules, because the reader does not know
+    // the aliases of the imports. An instance such as `Pair::<Int32>` is the struct of its alias in C, so it has that name.
+    static std::pmr::string format_iris_meta_type(
+        iris::Declaration_database const& declaration_database,
+        std::string_view const core_module_name,
+        iris::Type_reference type
+    )
     {
-        iris::Module_dependencies full_names = dependencies;
-        for (iris::Import_module_with_alias& import_module : full_names.alias_imports)
-            import_module.alias = import_module.module_name;
-        return full_names;
+        iris::Module_dependencies full_names;
+
+        auto const process_type = [&](iris::Type_reference const& nested_type) -> bool
+        {
+            if (std::holds_alternative<iris::Type_instance>(nested_type.data))
+            {
+                std::optional<iris::Declaration> const alias_declaration = find_alias_for_type_instance(declaration_database, std::get<iris::Type_instance>(nested_type.data));
+                if (alias_declaration.has_value())
+                {
+                    iris::Alias_type_declaration const& alias = *std::get<iris::Alias_type_declaration const*>(alias_declaration->data);
+                    const_cast<iris::Type_reference&>(nested_type) = iris::create_custom_type_reference(alias_declaration->module_name, alias.name);
+                }
+            }
+
+            if (std::holds_alternative<iris::Custom_type_reference>(nested_type.data))
+            {
+                std::pmr::string const& module_name = std::get<iris::Custom_type_reference>(nested_type.data).module_reference.name;
+                if (!module_name.empty() && module_name != core_module_name)
+                    full_names.alias_imports.push_back(iris::Import_module_with_alias{ .module_name = module_name, .alias = module_name });
+            }
+
+            return false;
+        };
+        iris::visit_type_references_recursively(type, process_type);
+
+        return iris::format_type_reference(full_names, type, {}, {});
     }
 
     // The `data=` payload of a tagged union's IRIS_META comment: the declaration as it was written in Iris, after its
     // name. The C union has no members without data, and its types lose what C does not have, such as `owned`.
     static std::pmr::string create_tagged_union_text(
-        iris::Module_dependencies const& dependencies,
+        iris::Declaration_database const& declaration_database,
+        std::string_view const core_module_name,
         iris::Tagged_union_declaration const& declaration
     )
     {
-        iris::Module_dependencies const full_names = create_dependencies_with_full_names(dependencies);
-
-        std::pmr::string result = iris::format_type_reference(full_names, declaration.tag_type, {}, {});
+        std::pmr::string result = format_iris_meta_type(declaration_database, core_module_name, declaration.tag_type);
         result += " {";
 
         for (std::size_t index = 0; index < declaration.member_names.size(); ++index)
@@ -1229,7 +1292,7 @@ namespace iris::c
             if (declaration.member_types[index].has_value())
             {
                 result += ": ";
-                result += iris::format_type_reference(full_names, declaration.member_types[index].value(), {}, {});
+                result += format_iris_meta_type(declaration_database, core_module_name, declaration.member_types[index].value());
             }
             result += ";";
         }
@@ -1245,7 +1308,7 @@ namespace iris::c
         iris::Tagged_union_declaration const& declaration
     )
     {
-        write_iris_meta_comment(stream, core_module.name, declaration.name, "tagged_union", create_tagged_union_text(core_module.dependencies, declaration));
+        write_iris_meta_comment(stream, core_module.name, declaration.name, "tagged_union", create_tagged_union_text(declaration_database, core_module.name, declaration));
 
         stream << "struct ";
         write_c_declaration_name(stream, core_module.name, declaration.name, declaration.unique_name);
@@ -1270,15 +1333,14 @@ namespace iris::c
     // which is what the importer reads back to rebuild the Lambda_declaration. The C struct below it
     // is the ABI, and cannot be inverted into Iris types on its own (Int32 and C_int are both int32_t).
     static std::pmr::string create_lambda_signature_text(
-        iris::Module_dependencies const& dependencies,
+        iris::Declaration_database const& declaration_database,
+        std::string_view const core_module_name,
         iris::Lambda_declaration const& declaration
     )
     {
         std::pmr::string result;
 
-        iris::Module_dependencies const full_names = create_dependencies_with_full_names(dependencies);
-
-        auto const add_parameters = [&full_names, &result](
+        auto const add_parameters = [&](
             std::span<std::pmr::string const> const parameter_names,
             std::span<iris::Type_reference const> const parameter_types
         ) -> void
@@ -1289,7 +1351,7 @@ namespace iris::c
             {
                 result += parameter_names[index];
                 result += ": ";
-                result += iris::format_type_reference(full_names, parameter_types[index], {}, {});
+                result += format_iris_meta_type(declaration_database, core_module_name, parameter_types[index]);
 
                 if (index + 1 < parameter_names.size())
                     result += ", ";
@@ -1312,7 +1374,7 @@ namespace iris::c
         iris::Lambda_declaration const& declaration
     )
     {
-        std::pmr::string const signature_text = create_lambda_signature_text(core_module.dependencies, declaration);
+        std::pmr::string const signature_text = create_lambda_signature_text(declaration_database, core_module.name, declaration);
 
         write_iris_meta_comment(stream, core_module.name, declaration.name, "lambda", signature_text);
 
@@ -1353,6 +1415,17 @@ namespace iris::c
             {
                 iris::Type_instance const& type_instance = std::get<iris::Type_instance>(alias_type_declaration.type[0].data);
                 iris::Declaration_instance_storage const storage = iris::instantiate_type_instance(declaration_database, type_instance);
+
+                if (std::holds_alternative<iris::Tagged_union_declaration>(storage.data))
+                {
+                    // C has no type constructors, so the instance is a tagged union with the name of the alias.
+                    iris::Tagged_union_declaration instantiated = std::get<iris::Tagged_union_declaration>(storage.data);
+                    instantiated.name = alias_type_declaration.name;
+                    instantiated.unique_name = std::nullopt;
+                    write_c_tagged_union_declaration(stream, declaration_database, core_module, instantiated);
+                    return;
+                }
+
                 iris::Struct_declaration const& instantiated = std::get<iris::Struct_declaration>(storage.data);
                 write_c_struct_or_union_declaration(
                     stream,
@@ -1458,7 +1531,7 @@ namespace iris::c
                 return {};
 
             iris::Declaration_instance_storage const storage = iris::instantiate_type_instance(declaration_database, std::get<iris::Type_instance>(alias_type_declaration.type[0].data));
-            return std::get<iris::Struct_declaration>(storage.data).member_types;
+            return get_instance_member_types(storage);
         }
 
         return {};
@@ -1927,7 +2000,7 @@ namespace iris::c
         std::pmr::polymorphic_allocator<> const& temporaries_allocator
     )
     {
-        std::pmr::vector<iris::Declaration> const declarations = sort_declarations(core_module, temporaries_allocator, temporaries_allocator);
+        std::pmr::vector<iris::Declaration> const declarations = sort_declarations(declaration_database, core_module, temporaries_allocator, temporaries_allocator);
 
         String_stream stream{std::ios_base::in | std::ios_base::out, temporaries_allocator};
 
@@ -2276,7 +2349,7 @@ namespace iris::c
         std::pmr::polymorphic_allocator<> const& temporaries_allocator
     )
     {
-        std::pmr::vector<iris::Declaration> const declarations = sort_declarations(core_module, temporaries_allocator, temporaries_allocator);
+        std::pmr::vector<iris::Declaration> const declarations = sort_declarations(declaration_database, core_module, temporaries_allocator, temporaries_allocator);
 
         String_stream stream{std::ios_base::in | std::ios_base::out, temporaries_allocator};
 

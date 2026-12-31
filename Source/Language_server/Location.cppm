@@ -40,11 +40,19 @@ namespace iris::language_server
         iris::Expression const& expression
     );
 
+    // The enum that the expression names. A tagged union gives the enum of its tag, which has the values that can come
+    // after `Shape.`.
     export iris::Enum_declaration const* find_enum_declaration_using_expression(
         Declaration_database const& declaration_database,
         iris::Module const& core_module,
         iris::Statement const& statement,
         iris::Expression const& expression
+    );
+
+    // The members that can have a value in `{ member: value }`. This includes the members of a tagged union that carry no
+    // data, whose type is the one of the tag.
+    export std::pmr::vector<iris::compiler::Declaration_member_info> get_instantiate_member_infos(
+        Declaration const& declaration
     );
 
     // Like iris::compiler::visit_statements_using_scope, but it also walks the body of every lambda

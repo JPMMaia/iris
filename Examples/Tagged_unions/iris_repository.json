@@ -1,0 +1,9 @@
+{
+    "name": "Tagged_unions",
+    "artifacts": [
+        {
+            "name": "tagged_unions",
+            "location": "app/iris_artifact.json"
+        }
+    ]
+}

@@ -75,6 +75,49 @@ function get_step(direction: Direction) -> (step: Int32)
 - An enum can still hold a number that none of its values has, for example one that C code wrote. No case runs for it.
   If the function ends without its result because of that, the program prints a message and aborts.
 
+### Switch Over a Tagged Union
+
+A `switch` over a [tagged union](./structs-enums-unions.md#tagged-unions) needs a case for every member, or a `default:`
+case. `as` gives a name to the value of the member:
+
+```iris
+switch shape
+{
+case Shape.none:
+    return 0.0f32;
+case Shape.circle as radius:
+    return radius * radius * 3.14f32;
+case Shape.box as box:
+    return box.width * box.height;
+}
+```
+
+What the name is depends on the value of the `switch`:
+
+| `switch` | `radius` is |
+|---|---|
+| `switch shape` | a copy of the member, which cannot be changed |
+| `switch &shape`, or a pointer to a `Shape` | a pointer to the member. It is `mutable` if the union is |
+| `switch move shape` | the member itself. Use it when the member owns memory |
+
+```iris
+function double_size(shape: *mutable Shape) -> ()
+{
+    switch shape
+    {
+    case Shape.circle as radius:
+        *radius *= 2.0f32;
+        break;
+    default:
+    }
+}
+```
+
+- `as` is optional. A member without data cannot have it.
+- A case can continue with the next one, but not with one that has `as`, since that member may not be the active one.
+- If the tag is not one of the members, for example because C code wrote it, and there is no `default:` case, the program
+  prints a message and aborts.
+
 ## For Loop
 
 The `for…in` loop iterates over an integer range:

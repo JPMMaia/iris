@@ -2699,6 +2699,71 @@ export function get_shape(command: Command, value: *Value) -> (shape: Shape);
         CHECK(get_shape.type.output_parameter_types == core_module->export_declarations.function_declarations[0].type.output_parameter_types);
     }
 
+    TEST_CASE("Aliases of generic tagged unions are imported as tagged unions", "[C_header_importer][Tagged_union]")
+    {
+        std::string_view const source = R"(module my_library.shapes;
+
+export enum Result_kind
+{
+    error,
+    value,
+    pending,
+}
+
+export type_constructor Result(Value_type: Type, Error_type: Type)
+{
+    return tagged_union: Result_kind
+    {
+        value: Value_type;
+        error: Error_type;
+        pending;
+    };
+}
+
+export type_constructor Pair(T: Type)
+{
+    return struct
+    {
+        first: T = {};
+        second: T = {};
+    };
+}
+
+export using A_result = Result::<Pair::<Point>, *Point>;
+export using Point_pair = Pair::<Point>;
+export using Z_result = Result::<Point, Int32>;
+export using Nested_result = Result::<Z_result, Array_slice::<Z_result>>;
+
+export struct Point
+{
+    x: Float32 = 0.0f32;
+}
+
+export function get_result(result: *Z_result) -> (result: A_result);
+)";
+
+        iris::Module const header_module = export_and_import("generic_tagged_union_round_trip", source, g_geometry_source);
+
+        auto const create_type = [](std::string_view const name) -> iris::Type_reference { return iris::create_custom_type_reference("my_library.shapes", name); };
+
+        iris::Tagged_union_declaration const& a_result = find_imported_tagged_union(header_module, "A_result");
+        CHECK(a_result.tag_type == create_type("Result_kind"));
+        CHECK(!a_result.is_tag_generated);
+        CHECK(a_result.member_names == std::pmr::vector<std::pmr::string>{ "value", "error", "pending" });
+        REQUIRE(a_result.member_types.size() == 3);
+        CHECK(a_result.member_types[0] == create_type("Point_pair"));
+        CHECK(a_result.member_types[1] == iris::create_pointer_type_type_reference({ create_type("Point") }, false));
+        CHECK(!a_result.member_types[2].has_value());
+
+        iris::Tagged_union_declaration const& nested_result = find_imported_tagged_union(header_module, "Nested_result");
+        REQUIRE(nested_result.member_types.size() == 3);
+        CHECK(nested_result.member_types[0] == create_type("Z_result"));
+
+        iris::Function_declaration const& get_result = iris::c::find_function_declaration(header_module, "get_result");
+        REQUIRE(get_result.type.output_parameter_types.size() == 1);
+        CHECK(get_result.type.output_parameter_types[0] == create_type("A_result"));
+    }
+
     static std::string create_tagged_union_header(std::string_view const comment, std::string_view const enum_values, std::string_view const members)
     {
         return std::format(R"(

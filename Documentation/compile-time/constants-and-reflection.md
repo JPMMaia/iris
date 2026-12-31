@@ -59,13 +59,14 @@ Rules:
 
 ## `@member_count` — Struct/Union Member Count
 
-Returns the number of fields in a struct or union:
+Returns the number of fields in a struct, union or tagged union:
 
 ```iris
 var count = @member_count::<My_struct>();
 ```
 
-The type argument must be a struct or union; the compiler rejects other types.
+The type argument must be a struct, union or tagged union; the compiler rejects other types. For a tagged union, only the
+members that carry data count, and the indices of the other `@member_` functions skip the rest too.
 
 ## `@member_type` — Field Type at Index
 
@@ -214,4 +215,4 @@ Returns a `Type_kind` enum value classifying the type:
 var kind = @get_type_kind::<Float32>();   // Type_kind.Float
 ```
 
-Expected enum values include: `Int`, `Uint`, `Float`, `Struct`, `Union`, `Enum`, `Pointer`, `Array_slice`, `Constant_array`, and others.
+Expected enum values include: `Int`, `Uint`, `Float`, `Struct`, `Union`, `Tagged_union`, `Enum`, `Pointer`, `Array_slice`, `Constant_array`, and others.

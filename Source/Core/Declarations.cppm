@@ -70,7 +70,7 @@ namespace iris
         // Memory safety level of the artifact that owns each module. A module without an entry is
         // 'checked'. A module's own @memory_safety attribute takes precedence.
         std::pmr::unordered_map<Module_name, Memory_safety_level, String_hash, String_equal> default_memory_safety_levels;
-        // Whether any of the modules declares a tagged union.
+        // Whether any of the modules declares a tagged union, or a type constructor that returns one.
         bool has_tagged_unions = false;
     };
 
@@ -109,6 +109,20 @@ namespace iris
         std::string_view const module_name,
         bool const is_export,
         iris::Struct_declaration const& declaration
+    );
+
+    export void add_union_declaration(
+        Declaration_database& database,
+        std::string_view module_name,
+        bool is_export,
+        iris::Union_declaration const& declaration
+    );
+
+    export void add_tagged_union_declaration(
+        Declaration_database& database,
+        std::string_view module_name,
+        bool is_export,
+        iris::Tagged_union_declaration const& declaration
     );
 
     export void add_function_declaration(
@@ -209,7 +223,14 @@ namespace iris
         std::optional<Declaration> const& declaration
     );
 
-    export Tagged_union_declaration const* find_tagged_union(
+    // The tagged union that a type constructor returns, with the types still in terms of its parameters.
+    export Tagged_union_declaration const* find_tagged_union_of_type_constructor(
+        Type_constructor const& type_constructor
+    );
+
+    // Owns the declaration when the type is an instance of a type constructor, because it is created on demand.
+    // Otherwise the declaration is in the database.
+    export std::shared_ptr<Tagged_union_declaration const> find_tagged_union(
         Declaration_database const& database,
         Type_reference const& type_reference
     );
@@ -281,6 +302,14 @@ namespace iris
     export Declaration_instance_storage instantiate_type_instance(
         Declaration_database const& declaration_database,
         Type_instance const& type_instance
+    );
+
+    // Like find_underlying_declaration, but for an instance of a type constructor it gives the struct or tagged union
+    // instead of the type constructor. That declaration is created in `instance_storage`, which has to outlive the result.
+    export std::optional<Declaration> find_underlying_declaration_or_instance(
+        Declaration_database const& declaration_database,
+        Type_reference const& type_reference,
+        std::optional<Declaration_instance_storage>& instance_storage
     );
 
     export std::pmr::string mangle_type_instance_name(

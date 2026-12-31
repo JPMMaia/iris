@@ -9154,7 +9154,7 @@ function run() -> ()
 
         std::pmr::vector<iris::compiler::Diagnostic> const expected_diagnostics =
         {
-            create_error(create_source_range(15, 14, 15, 39), "@member_count type argument must be a struct or union type."),
+            create_error(create_source_range(15, 14, 15, 39), "@member_count type argument must be a struct, union or tagged union type."),
             create_error(create_source_range(16, 14, 16, 37), "@enum_count type argument must be an enum type."),
             create_error(create_source_range(17, 14, 17, 44), "@enum_count type argument must be an enum type."),
         };
@@ -10400,14 +10400,14 @@ function run() -> ()
                 .range = create_source_range(10, 14, 10, 38),
                 .source = Diagnostic_source::Compiler,
                 .severity = Diagnostic_severity::Error,
-                .message = "@member_count type argument must be a struct or union type.",
+                .message = "@member_count type argument must be a struct, union or tagged union type.",
                 .related_information = {},
             },
             {
                 .range = create_source_range(11, 14, 11, 40),
                 .source = Diagnostic_source::Compiler,
                 .severity = Diagnostic_severity::Error,
-                .message = "@member_count type argument must be a struct or union type.",
+                .message = "@member_count type argument must be a struct, union or tagged union type.",
                 .related_information = {},
             }
         };
@@ -10516,14 +10516,14 @@ function run() -> ()
                 .range = create_source_range(10, 14, 10, 41),
                 .source = Diagnostic_source::Compiler,
                 .severity = Diagnostic_severity::Error,
-                .message = "@member_type type argument must be a struct or union type.",
+                .message = "@member_type type argument must be a struct, union or tagged union type.",
                 .related_information = {},
             },
             {
                 .range = create_source_range(11, 14, 11, 43),
                 .source = Diagnostic_source::Compiler,
                 .severity = Diagnostic_severity::Error,
-                .message = "@member_type type argument must be a struct or union type.",
+                .message = "@member_type type argument must be a struct, union or tagged union type.",
                 .related_information = {},
             }
         };
@@ -10747,14 +10747,14 @@ function run() -> ()
                 .range = create_source_range(10, 14, 10, 41),
                 .source = Diagnostic_source::Compiler,
                 .severity = Diagnostic_severity::Error,
-                .message = "@member_name type argument must be a struct or union type.",
+                .message = "@member_name type argument must be a struct, union or tagged union type.",
                 .related_information = {},
             },
             {
                 .range = create_source_range(11, 14, 11, 43),
                 .source = Diagnostic_source::Compiler,
                 .severity = Diagnostic_severity::Error,
-                .message = "@member_name type argument must be a struct or union type.",
+                .message = "@member_name type argument must be a struct, union or tagged union type.",
                 .related_information = {},
             }
         };
@@ -10863,14 +10863,14 @@ function run() -> ()
                 .range = create_source_range(10, 14, 10, 43),
                 .source = Diagnostic_source::Compiler,
                 .severity = Diagnostic_severity::Error,
-                .message = "@member_offset type argument must be a struct or union type.",
+                .message = "@member_offset type argument must be a struct, union or tagged union type.",
                 .related_information = {},
             },
             {
                 .range = create_source_range(11, 14, 11, 45),
                 .source = Diagnostic_source::Compiler,
                 .severity = Diagnostic_severity::Error,
-                .message = "@member_offset type argument must be a struct or union type.",
+                .message = "@member_offset type argument must be a struct, union or tagged union type.",
                 .related_information = {},
             }
         };

@@ -127,6 +127,9 @@ namespace iris::language_server
         if (std::holds_alternative<iris::Union_declaration const*>(declaration.data))
             return "union " + std::string{std::string_view{std::get<iris::Union_declaration const*>(declaration.data)->name}};
 
+        if (std::holds_alternative<iris::Tagged_union_declaration const*>(declaration.data))
+            return "tagged_union " + std::string{std::string_view{std::get<iris::Tagged_union_declaration const*>(declaration.data)->name}};
+
         if (std::holds_alternative<iris::Enum_declaration const*>(declaration.data))
             return "enum " + std::string{std::string_view{std::get<iris::Enum_declaration const*>(declaration.data)->name}};
 
@@ -405,6 +408,40 @@ namespace iris::language_server
 
                     contents.push_back(std::move(text.value()));
                     return true;
+                }
+                else if (std::holds_alternative<iris::Switch_expression>(expression.data))
+                {
+                    // `radius` in `case Shape.circle as radius:`.
+                    iris::Switch_expression const& switch_expression = std::get<iris::Switch_expression>(expression.data);
+
+                    for (iris::Switch_case_expression_pair const& switch_case : switch_expression.cases)
+                    {
+                        if (!switch_case.binding_name.has_value())
+                            continue;
+
+                        std::optional<iris::Source_range> const name_range = create_name_source_range(switch_case.binding_source_position, switch_case.binding_name.value());
+                        if (!name_range.has_value() || !range_contains_position_inclusive(name_range.value(), source_position))
+                            continue;
+
+                        iris::compiler::Scope case_scope = scope;
+                        iris::compiler::add_switch_case_binding_to_scope(
+                            core_module.name,
+                            function->declaration,
+                            case_scope,
+                            statement,
+                            switch_expression,
+                            switch_case,
+                            declaration_database
+                        );
+                        if (case_scope.variables.size() == scope.variables.size())
+                            return false;
+
+                        iris::compiler::Variable const& binding = case_scope.variables.back();
+                        contents.push_back(std::string{std::string_view{binding.name}} + ": " + format_type(core_module, binding.type));
+                        return true;
+                    }
+
+                    return false;
                 }
                 else if (std::holds_alternative<iris::For_each_expression>(expression.data))
                 {

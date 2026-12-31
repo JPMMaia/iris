@@ -139,6 +139,7 @@ namespace iris
         for (Type_constructor const& declaration : type_constructors)
         {
             map.insert_or_assign(declaration.name, Declaration{ .data = &declaration, .module_name = std::pmr::string{ module_name }, .is_export = are_export});
+            database.has_tagged_unions |= find_tagged_union_of_type_constructor(declaration) != nullptr;
         }
 
         for (Union_declaration const& declaration : union_declarations)
@@ -209,6 +210,29 @@ namespace iris
     {
         Declaration_map& map = database.map[module_name.data()];
         map.insert(std::make_pair(declaration.name, Declaration{ .data = &declaration, .module_name = std::pmr::string{ module_name }, .is_export = is_export}));
+    }
+
+    void add_union_declaration(
+        Declaration_database& database,
+        std::string_view const module_name,
+        bool const is_export,
+        iris::Union_declaration const& declaration
+    )
+    {
+        Declaration_map& map = database.map[module_name.data()];
+        map.insert(std::make_pair(declaration.name, Declaration{ .data = &declaration, .module_name = std::pmr::string{ module_name }, .is_export = is_export}));
+    }
+
+    void add_tagged_union_declaration(
+        Declaration_database& database,
+        std::string_view const module_name,
+        bool const is_export,
+        iris::Tagged_union_declaration const& declaration
+    )
+    {
+        Declaration_map& map = database.map[module_name.data()];
+        map.insert(std::make_pair(declaration.name, Declaration{ .data = &declaration, .module_name = std::pmr::string{ module_name }, .is_export = is_export}));
+        database.has_tagged_unions = true;
     }
 
     void add_function_declaration(
@@ -740,10 +764,20 @@ namespace iris
         std::optional<Declaration> const& tagged_union_declaration
     )
     {
-        if (!tagged_union_declaration.has_value() || !std::holds_alternative<Tagged_union_declaration const*>(tagged_union_declaration->data))
+        if (!tagged_union_declaration.has_value())
             return std::nullopt;
 
-        std::optional<Declaration> tag_declaration = find_underlying_declaration(database, std::get<Tagged_union_declaration const*>(tagged_union_declaration->data)->tag_type);
+        // The tag is the same enum in every instance of a type constructor.
+        Tagged_union_declaration const* const tagged_union =
+            std::holds_alternative<Type_constructor const*>(tagged_union_declaration->data) ?
+            find_tagged_union_of_type_constructor(*std::get<Type_constructor const*>(tagged_union_declaration->data)) :
+            std::holds_alternative<Tagged_union_declaration const*>(tagged_union_declaration->data) ?
+            std::get<Tagged_union_declaration const*>(tagged_union_declaration->data) :
+            nullptr;
+        if (tagged_union == nullptr)
+            return std::nullopt;
+
+        std::optional<Declaration> tag_declaration = find_underlying_declaration(database, tagged_union->tag_type);
         if (!tag_declaration.has_value() || !std::holds_alternative<Enum_declaration const*>(tag_declaration->data))
             return std::nullopt;
 
@@ -761,16 +795,51 @@ namespace iris
         return find_tag_enum(database, declaration);
     }
 
-    Tagged_union_declaration const* find_tagged_union(
+    Tagged_union_declaration const* find_tagged_union_of_type_constructor(
+        Type_constructor const& type_constructor
+    )
+    {
+        for (Statement const& statement : type_constructor.statements)
+        {
+            for (Expression const& expression : statement.expressions)
+            {
+                if (std::holds_alternative<Tagged_union_expression>(expression.data))
+                    return &std::get<Tagged_union_expression>(expression.data).declaration;
+            }
+        }
+
+        return nullptr;
+    }
+
+    std::shared_ptr<Tagged_union_declaration const> find_tagged_union(
         Declaration_database const& database,
         Type_reference const& type_reference
     )
     {
-        std::optional<Declaration> const declaration = find_underlying_declaration(database, type_reference);
-        if (!declaration.has_value() || !std::holds_alternative<Tagged_union_declaration const*>(declaration->data))
+        if (!database.has_tagged_unions)
             return nullptr;
 
-        return std::get<Tagged_union_declaration const*>(declaration->data);
+        std::optional<Declaration> const declaration = find_underlying_declaration(database, type_reference);
+        if (!declaration.has_value())
+            return nullptr;
+
+        // The database owns this one.
+        if (std::holds_alternative<Tagged_union_declaration const*>(declaration->data))
+            return std::shared_ptr<Tagged_union_declaration const>{ std::shared_ptr<void>{}, std::get<Tagged_union_declaration const*>(declaration->data) };
+
+        // Until the instantiate pass runs, a type instance only has its type constructor.
+        if (!std::holds_alternative<Type_constructor const*>(declaration->data) || find_tagged_union_of_type_constructor(*std::get<Type_constructor const*>(declaration->data)) == nullptr)
+            return nullptr;
+
+        std::optional<Type_reference> const underlying_type = get_underlying_type(database, type_reference);
+        if (!underlying_type.has_value() || !std::holds_alternative<Type_instance>(underlying_type->data))
+            return nullptr;
+
+        Declaration_instance_storage storage = instantiate_type_instance(database, std::get<Type_instance>(underlying_type->data));
+        if (!std::holds_alternative<Tagged_union_declaration>(storage.data))
+            return nullptr;
+
+        return std::make_shared<Tagged_union_declaration const>(std::move(std::get<Tagged_union_declaration>(storage.data)));
     }
 
     std::optional<std::size_t> find_member_index(
@@ -905,13 +974,14 @@ namespace iris
         if (std::optional<Declaration> declaration = find_declaration_in_list(declarations.function_declarations); declaration.has_value())
             return declaration;
 
+        // Before the structs, because the struct with the layout of a tagged union has the same name.
+        if (std::optional<Declaration> declaration = find_declaration_in_list(declarations.tagged_union_declarations); declaration.has_value())
+            return declaration;
+
         if (std::optional<Declaration> declaration = find_declaration_in_list(declarations.struct_declarations); declaration.has_value())
             return declaration;
 
         if (std::optional<Declaration> declaration = find_declaration_in_list(declarations.union_declarations); declaration.has_value())
-            return declaration;
-
-        if (std::optional<Declaration> declaration = find_declaration_in_list(declarations.tagged_union_declarations); declaration.has_value())
             return declaration;
 
         return std::nullopt;
@@ -1142,7 +1212,40 @@ namespace iris
             return Declaration_instance_storage{.data = struct_declaration};
         }
 
+        if (std::holds_alternative<Tagged_union_declaration>(created_declaration.data))
+        {
+            Tagged_union_declaration tagged_union_declaration = std::get<Tagged_union_declaration>(created_declaration.data);
+            tagged_union_declaration.name = mangle_type_instance_name(type_instance);
+            tagged_union_declaration.unique_name = tagged_union_declaration.name;
+
+            return Declaration_instance_storage{.data = std::move(tagged_union_declaration)};
+        }
+
         throw std::runtime_error{"Could not instantiate type instance!"};
+    }
+
+    std::optional<Declaration> find_underlying_declaration_or_instance(
+        Declaration_database const& declaration_database,
+        Type_reference const& type_reference,
+        std::optional<Declaration_instance_storage>& instance_storage
+    )
+    {
+        std::optional<Declaration> const declaration = find_underlying_declaration(declaration_database, type_reference);
+        if (!declaration.has_value() || !std::holds_alternative<Type_constructor const*>(declaration->data))
+            return declaration;
+
+        std::optional<Type_reference> const underlying_type = get_underlying_type(declaration_database, type_reference);
+        if (!underlying_type.has_value() || !std::holds_alternative<Type_instance>(underlying_type->data))
+            return declaration;
+
+        instance_storage = instantiate_type_instance(declaration_database, std::get<Type_instance>(underlying_type->data));
+
+        Declaration instance = declaration.value();
+        if (std::holds_alternative<Struct_declaration>(instance_storage->data))
+            instance.data = &std::get<Struct_declaration>(instance_storage->data);
+        else if (std::holds_alternative<Tagged_union_declaration>(instance_storage->data))
+            instance.data = &std::get<Tagged_union_declaration>(instance_storage->data);
+        return instance;
     }
 
     std::pmr::string mangle_type_instance_name(
@@ -1311,8 +1414,8 @@ namespace iris
 
         if (std::holds_alternative<Tagged_union_declaration const*>(declaration->data))
         {
-            Tagged_union_declaration const& tagged_union = *std::get<Tagged_union_declaration const*>(declaration->data);
-            return member_index < tagged_union.member_types.size() ? tagged_union.member_types[member_index] : std::nullopt;
+            // Only the members that carry data. The enum of the tag has the names of all members.
+            return get_member_type(get_data_member_types(*std::get<Tagged_union_declaration const*>(declaration->data)));
         }
 
         // Until the instantiate pass runs, a type instance only has its type constructor.
@@ -1325,6 +1428,8 @@ namespace iris
             Declaration_instance_storage const storage = instantiate_type_instance(declaration_database, std::get<Type_instance>(underlying_type->data));
             if (std::holds_alternative<Struct_declaration>(storage.data))
                 return get_member_type(std::get<Struct_declaration>(storage.data).member_types);
+            if (std::holds_alternative<Tagged_union_declaration>(storage.data))
+                return get_member_type(get_data_member_types(std::get<Tagged_union_declaration>(storage.data)));
         }
 
         return std::nullopt;

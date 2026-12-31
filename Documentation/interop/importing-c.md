@@ -199,5 +199,8 @@ The result of a function has the name `return`, and the type of an alias has the
 other types, a number is added: in `rows: Array_slice::<Array_slice::<mutable Int32>>`, the name of the slice of
 `Int32` is `rows.1`.
 
-Declarations without the comment are not changed. In a handwritten header, `struct Array_slice_Float32` is a
+A [tagged union](exporting-as-c-header.md#tagged-unions) comes back as a tagged union. If the struct does not match its
+comment, for example because the header was edited, the import fails with a message.
+
+Declarations without the comment are not changed. A struct with a tag and a union stays a struct. In a handwritten header, `struct Array_slice_Float32` is a
 struct with the members `data` and `size`. You can write the comment in your own header to get the Iris type.
