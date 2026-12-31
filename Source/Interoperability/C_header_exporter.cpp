@@ -270,10 +270,12 @@ namespace iris::c
         std::string_view const suffix
     )
     {
-        stream << "#ifndef ";
+        // The prefix keeps the guard different from every name in the header. A guard that is only the module name
+        // would erase parameters and members with that name.
+        stream << "#ifndef IRIS_HEADER_";
         write_module_namespace(stream, core_module_name);
         stream << suffix;
-        stream << "\n#define ";
+        stream << "\n#define IRIS_HEADER_";
         write_module_namespace(stream, core_module_name);
         stream << suffix;
         stream << "\n\n";

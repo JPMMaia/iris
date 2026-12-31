@@ -32,8 +32,8 @@ namespace iris::c
     )
     {
         constexpr char const* const template_string =
-            "#ifndef {}\n"
-            "#define {}\n\n"
+            "#ifndef IRIS_HEADER_{}\n"
+            "#define IRIS_HEADER_{}\n\n"
             "{}\n"
             "#ifdef __cplusplus\n"
             "extern \"C\" {{\n"
@@ -158,8 +158,8 @@ namespace iris::c
     )
     {
         constexpr char const* const template_string =
-            "#ifndef {}\n"
-            "#define {}\n\n"
+            "#ifndef IRIS_HEADER_{}\n"
+            "#define IRIS_HEADER_{}\n\n"
             "#include <{}>\n"
             "{}\n"
             "#endif\n";
@@ -434,6 +434,28 @@ export struct Node
         // The types that an alias uses come first.
         CHECK(content.find("name=Id kind=alias") < content.find("name=Callback kind=alias"));
         CHECK(content.find("\nstruct my_namespace_Node;\n") < content.find("name=Callback kind=alias"));
+    }
+
+    TEST_CASE("The include guard is not the name of a declaration, member or parameter", "[C_header_exporter]")
+    {
+        std::string_view const source = R"(module shapes;
+
+export struct Drawing
+{
+    shapes: Int32 = 0;
+}
+
+export function count(shapes: Int32) -> (result: Int32)
+{
+    return shapes;
+}
+)";
+
+        std::pmr::string const content = export_c_header_content(source, {}, {});
+        CHECK(content.starts_with("#ifndef IRIS_HEADER_shapes\n#define IRIS_HEADER_shapes\n"));
+        CHECK(content.find("#define shapes\n") == std::pmr::string::npos);
+        CHECK(content.find("int32_t shapes;") != std::pmr::string::npos);
+        CHECK(content.find("int32_t shapes)") != std::pmr::string::npos);
     }
 
     TEST_CASE("Declare a struct before the first function that uses it", "[C_header_exporter]")
