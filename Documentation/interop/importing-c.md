@@ -174,3 +174,30 @@ struct my_module_Node {
     struct my_module_Node* next;     /* listed     -> *Node */
 };
 ```
+
+## Headers that Iris exported
+
+Iris writes an `IRIS_META` comment before each declaration that it [exports](exporting-as-c-header.md). When the
+header is imported, the comment gives the declaration its Iris name and module back. The structs of slices,
+optionals and fixed capacity arrays become Iris types again:
+
+| C struct | Iris type |
+|----------|-----------|
+| `struct Array_slice_Float32` | `Array_slice::<Float32>` |
+| `struct Optional_Float32` | `Optional::<Float32>` |
+| `struct Fixed_capacity_array_Int32_4` | `Fixed_capacity_array::<Int32, 4>` |
+
+C uses the same struct for a slice of `T`, `mutable T` and `owned T`, so the comment lists the `mutable` and
+`owned` ones by the name of the member or parameter:
+
+```c
+/** IRIS_META v=1 module=my_library name=scale kind=function mutable_slices=values */
+void my_library_scale(struct Array_slice_Float32 values, float factor);
+```
+
+The result of a function has the name `return`, and the type of an alias has the name `type`. For slices inside
+other types, a number is added: in `rows: Array_slice::<Array_slice::<mutable Int32>>`, the name of the slice of
+`Int32` is `rows.1`.
+
+Declarations without the comment are not changed. In a handwritten header, `struct Array_slice_Float32` is a
+struct with the members `data` and `size`. You can write the comment in your own header to get the Iris type.

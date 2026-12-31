@@ -37,6 +37,9 @@ namespace iris::c
         std::pmr::unordered_map<std::pmr::string, Imported_declaration_metadata> metadata_by_c_name;
         // Enums that Iris exported: the names of their values are not changed.
         std::pmr::unordered_set<std::pmr::string> iris_enum_names;
+        // Whether the declaration that is being read has an IRIS_META comment. The slices and optionals of such
+        // a declaration get their Iris types back. In handwritten declarations, they are plain structs.
+        bool is_iris_declaration = false;
         std::uint32_t unnamed_count = 0;
     };
 

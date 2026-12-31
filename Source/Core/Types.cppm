@@ -163,8 +163,6 @@ namespace iris
     // Stable, C-identifier-safe record name for one Optional::<T> instantiation. The compiler uses it
     // as the synthetic Clang record name and the C header exporter as the emitted struct name, so the
     // compiled layout and the exported header describe the same type by construction.
-    // The name of the type inside the names of generated structs, such as `pointer_to_Int32`.
-    export std::pmr::string mangle_type_name(Type_reference const& type_reference);
     export std::pmr::string mangle_optional_type_name(std::pmr::vector<Type_reference> const& value_type);
     export std::pmr::string mangle_fixed_capacity_array_type_name(std::pmr::vector<Type_reference> const& value_type, std::uint64_t capacity);
     export iris::Struct_declaration create_fixed_capacity_array_type_struct_declaration(std::pmr::vector<Type_reference> const& value_type, std::uint64_t capacity);
@@ -173,6 +171,16 @@ namespace iris
     // generic type, or nullopt if the type is not one. Member lookup, GEP index computation
     // and member-access validation are then reused from the ordinary struct machinery.
     export std::optional<iris::Struct_declaration> try_get_builtin_struct_declaration(Type_reference const& type_reference);
+
+    // The name of the type inside the names of generated structs, such as `pointer_to_Int32`.
+    export std::pmr::string mangle_type_name(Type_reference const& type_reference);
+
+    // Calls the visitor with every Array_slice inside the type, from the outside to the inside. It stops at
+    // the names of other declarations, so a type and its C form have the same slices in the same order.
+    export void visit_array_slice_types(
+        Type_reference& type_reference,
+        std::function<void(Array_slice_type&)> const& visitor
+    );
 
     export template <typename Value_t, typename Function_t>
         bool visit_type_references_recursively(

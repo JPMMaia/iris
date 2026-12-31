@@ -345,13 +345,76 @@ namespace iris::c
         stream << declaration_name;
     }
 
+    // The slices that are not a plain Array_slice::<T>. C uses the same struct for all of them, so their names are
+    // listed in the IRIS_META comment.
+    //
+    // A slice has the name of the member or parameter that has it. The result of a function is called `return`, and
+    // the type of an alias or global `type`. The slices inside another type have a number too, counted from the
+    // outside to the inside: `rows.1` is the slice of Int32 in `rows: Array_slice::<Array_slice::<mutable Int32>>`.
+    struct Special_slices
+    {
+        std::pmr::vector<std::pmr::string> mutable_slices;
+        std::pmr::vector<std::pmr::string> owned_slices;
+
+        void add(std::string_view const name, iris::Type_reference type)
+        {
+            std::size_t index = 0;
+            iris::visit_array_slice_types(type, [&](iris::Array_slice_type& slice) -> void
+            {
+                std::pmr::string slice_name{name};
+                if (index > 0)
+                    slice_name += std::format(".{}", index);
+
+                if (slice.is_mutable)
+                    mutable_slices.push_back(slice_name);
+                if (slice.is_owned)
+                    owned_slices.push_back(slice_name);
+
+                index += 1;
+            });
+        }
+
+        void add(std::span<std::pmr::string const> const names, std::span<iris::Type_reference const> const types)
+        {
+            for (std::size_t index = 0; index < names.size() && index < types.size(); ++index)
+                add(names[index], types[index]);
+        }
+
+        void add(iris::Function_declaration const& declaration)
+        {
+            add(declaration.input_parameter_names, declaration.type.input_parameter_types);
+
+            if (!declaration.type.output_parameter_types.empty())
+                add("return", declaration.type.output_parameter_types[0]);
+        }
+    };
+
+    static void write_iris_meta_list(
+        String_stream& stream,
+        std::string_view const key,
+        std::span<std::pmr::string const> const names
+    )
+    {
+        if (names.empty())
+            return;
+
+        stream << ' ' << key << '=';
+        for (std::size_t index = 0; index < names.size(); ++index)
+        {
+            if (index > 0)
+                stream << ' ';
+            stream << names[index];
+        }
+    }
+
     static void write_iris_meta_comment(
         String_stream& stream,
         std::string_view const module_name,
         std::string_view const declaration_name,
         std::string_view const declaration_kind,
         std::optional<std::string_view> const data = std::nullopt,
-        std::span<std::pmr::string const> const raw_pointer_members = {}
+        std::span<std::pmr::string const> const raw_pointer_members = {},
+        Special_slices const& special_slices = {}
     )
     {
         stream << "/** IRIS_META v=1 module=";
@@ -360,16 +423,9 @@ namespace iris::c
         stream << declaration_name;
         stream << " kind=";
         stream << declaration_kind;
-        if (!raw_pointer_members.empty())
-        {
-            stream << " raw_pointer_members=";
-            for (std::size_t index = 0; index < raw_pointer_members.size(); ++index)
-            {
-                if (index > 0)
-                    stream << ' ';
-                stream << raw_pointer_members[index];
-            }
-        }
+        write_iris_meta_list(stream, "raw_pointer_members", raw_pointer_members);
+        write_iris_meta_list(stream, "mutable_slices", special_slices.mutable_slices);
+        write_iris_meta_list(stream, "owned_slices", special_slices.owned_slices);
         // `data=` stays last: its value may contain spaces.
         if (data.has_value())
         {
@@ -1041,7 +1097,10 @@ namespace iris::c
                 raw_pointer_members.push_back(member_names[member_index]);
         }
 
-        write_iris_meta_comment(stream, core_module_name, declaration_name, declaration_type, std::nullopt, raw_pointer_members);
+        Special_slices special_slices;
+        special_slices.add(member_names, member_types);
+
+        write_iris_meta_comment(stream, core_module_name, declaration_name, declaration_type, std::nullopt, raw_pointer_members, special_slices);
         stream << declaration_type << " ";
         write_c_declaration_name(stream, core_module_name, declaration_name, unique_name);
         stream << "\n{\n";
@@ -1205,7 +1264,10 @@ namespace iris::c
                 String_stream name_stream;
                 write_c_declaration_name(name_stream, core_module_name, alias_type_declaration.name, alias_type_declaration.unique_name);
 
-                write_iris_meta_comment(stream, core_module_name, alias_type_declaration.name, "alias");
+                Special_slices special_slices;
+                special_slices.add("type", alias_type_declaration.type[0]);
+
+                write_iris_meta_comment(stream, core_module_name, alias_type_declaration.name, "alias", std::nullopt, {}, special_slices);
                 stream << "typedef ";
                 write_c_type_name(stream, declaration_database, alias_type_declaration.type[0], name_stream.view());
                 stream << ";\n\n";
@@ -1656,7 +1718,10 @@ namespace iris::c
         iris::Function_declaration const& declaration
     )
     {
-        write_iris_meta_comment(stream, core_module_name, declaration.name, "function");
+        Special_slices special_slices;
+        special_slices.add(declaration);
+
+        write_iris_meta_comment(stream, core_module_name, declaration.name, "function", std::nullopt, {}, special_slices);
         write_c_type_name(stream, declaration_database, declaration.type.output_parameter_types, std::nullopt);
 
         stream << " ";
@@ -1718,7 +1783,11 @@ namespace iris::c
         iris::Function_declaration const& function_declaration = function_expression->declaration;
 
         // Emit the global as an extern function pointer
-        write_iris_meta_comment(stream, core_module.name, declaration.name, "global");
+        // The global is a pointer to the function, so its slices are the slices of the function type.
+        Special_slices special_slices;
+        special_slices.add("type", iris::Type_reference{ .data = iris::Function_pointer_type{ .type = function_declaration.type } });
+
+        write_iris_meta_comment(stream, core_module.name, declaration.name, "global", std::nullopt, {}, special_slices);
         stream << "extern ";
         write_c_type_name(stream, declaration_database, function_declaration.type.output_parameter_types, std::nullopt);
         stream << "(* IRIS_NULLABLE ";

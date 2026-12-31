@@ -135,6 +135,9 @@ namespace iris::c
         std::optional<std::pmr::string> data;
         // Members that were a plain *T in Iris. Every other pointer member is rebuilt as Optional::<*T>.
         std::pmr::vector<std::pmr::string> raw_pointer_members;
+        // Slices that were `mutable` or `owned` in Iris. C uses the same struct for all slices.
+        std::pmr::vector<std::pmr::string> mutable_slices;
+        std::pmr::vector<std::pmr::string> owned_slices;
     };
 
     std::optional<std::string_view> find_iris_meta_field(
@@ -163,24 +166,20 @@ namespace iris::c
         return raw_comment.substr(value_begin, value_end - value_begin);
     }
 
-    // `raw_pointer_members=` holds a space-separated list, so unlike the single-valued fields it runs
-    // to `data=` (always written last) or to the end of the comment.
-    std::pmr::vector<std::pmr::string> find_iris_meta_raw_pointer_members(
-        std::string_view const raw_comment
+    // Fields such as `raw_pointer_members=` hold a space-separated list, so unlike the single-valued fields
+    // they run to the next field or to the end of the comment.
+    std::pmr::vector<std::pmr::string> find_iris_meta_list(
+        std::string_view const raw_comment,
+        std::string_view const key
     )
     {
         std::pmr::vector<std::pmr::string> result;
 
-        constexpr std::string_view key = "raw_pointer_members=";
         std::size_t const start = raw_comment.find(key);
         if (start == std::string_view::npos)
             return result;
 
         std::string_view value = raw_comment.substr(start + key.size());
-
-        std::size_t const data_offset = value.find(" data=");
-        if (data_offset != std::string_view::npos)
-            value = value.substr(0, data_offset);
 
         std::size_t const comment_end = value.rfind("*/");
         if (comment_end != std::string_view::npos)
@@ -196,8 +195,12 @@ namespace iris::c
             while (offset < value.size() && !std::isspace(static_cast<unsigned char>(value[offset])))
                 offset += 1;
 
-            if (offset > name_begin)
-                result.push_back(std::pmr::string{value.substr(name_begin, offset - name_begin)});
+            std::string_view const name = value.substr(name_begin, offset - name_begin);
+            if (name.contains('='))
+                break;
+
+            if (!name.empty())
+                result.push_back(std::pmr::string{name});
         }
 
         return result;
@@ -249,8 +252,40 @@ namespace iris::c
             .declaration_name = std::pmr::string{*declaration_name},
             .kind = std::pmr::string{*kind},
             .data = data.has_value() ? std::optional<std::pmr::string>{std::pmr::string{*data}} : std::nullopt,
-            .raw_pointer_members = find_iris_meta_raw_pointer_members(raw_comment)
+            .raw_pointer_members = find_iris_meta_list(raw_comment, " raw_pointer_members="),
+            .mutable_slices = find_iris_meta_list(raw_comment, " mutable_slices="),
+            .owned_slices = find_iris_meta_list(raw_comment, " owned_slices=")
         };
+    }
+
+    // Special_slices in C_header_exporter.cpp has the format of the names.
+    static void set_special_slices(
+        std::optional<Iris_meta_comment> const& metadata,
+        std::string_view const name,
+        iris::Type_reference& type
+    )
+    {
+        if (!metadata.has_value() || (metadata->mutable_slices.empty() && metadata->owned_slices.empty()))
+            return;
+
+        std::size_t index = 0;
+        iris::visit_array_slice_types(type, [&](iris::Array_slice_type& slice) -> void
+        {
+            std::string const slice_name = index == 0 ? std::string{name} : std::format("{}.{}", name, index);
+            slice.is_mutable = std::ranges::contains(metadata->mutable_slices, std::string_view{slice_name});
+            slice.is_owned = std::ranges::contains(metadata->owned_slices, std::string_view{slice_name});
+            index += 1;
+        });
+    }
+
+    static void set_special_slices(
+        std::optional<Iris_meta_comment> const& metadata,
+        std::span<std::pmr::string const> const names,
+        std::span<iris::Type_reference> const types
+    )
+    {
+        for (std::size_t index = 0; index < names.size() && index < types.size(); ++index)
+            set_special_slices(metadata, names[index], types[index]);
     }
 
     std::optional<iris::Fundamental_type> to_fundamental_type(CXTypeKind const type_kind) noexcept
@@ -404,6 +439,93 @@ namespace iris::c
             return iris::create_c_string_type_reference();
 
         return iris::create_optional_type_reference({ iris::create_c_string_type_reference() });
+    }
+
+    // The Iris type of the structs that the exporter writes for Array_slice, Optional and Fixed_capacity_array.
+    // The type inside is read from the members, because the name of the struct does not have all of it.
+    static std::optional<iris::Type_reference> create_iris_builtin_type_reference(
+        C_declarations const& declarations,
+        CXType const struct_type,
+        std::string_view const struct_name
+    )
+    {
+        bool const is_array_slice = struct_name.starts_with("Array_slice_");
+        bool const is_optional = struct_name.starts_with("Optional_");
+        bool const is_fixed_capacity_array = struct_name.starts_with("Fixed_capacity_array_");
+        if (!is_array_slice && !is_optional && !is_fixed_capacity_array)
+            return std::nullopt;
+
+        std::pmr::vector<CXCursor> members;
+        clang_Type_visitFields(
+            struct_type,
+            [](CXCursor const member, CXClientData const client_data) -> CXVisitorResult
+            {
+                static_cast<std::pmr::vector<CXCursor>*>(client_data)->push_back(member);
+                return CXVisit_Continue;
+            },
+            &members
+        );
+
+        auto const find_member = [&](std::string_view const name) -> std::optional<CXCursor>
+        {
+            for (CXCursor const& member : members)
+            {
+                String const member_name = { clang_getCursorSpelling(member) };
+                if (member_name.string_view() == name)
+                    return member;
+            }
+            return std::nullopt;
+        };
+
+        std::optional<CXCursor> const value_member = find_member(is_optional ? "value" : (is_array_slice ? "data" : "values"));
+        std::optional<CXCursor> const other_member = find_member(is_optional ? "has_value" : (is_array_slice ? "size" : "length"));
+        if (members.size() != 2 || !value_member.has_value() || !other_member.has_value())
+            return std::nullopt;
+
+        // The nullability is around the type of the member.
+        CXType member_type = clang_getCursorType(value_member.value());
+        while (member_type.kind == CXType_Attributed)
+            member_type = clang_Type_getModifiedType(member_type);
+
+        if (is_array_slice)
+        {
+            if (member_type.kind != CXType_Pointer)
+                return std::nullopt;
+
+            std::optional<iris::Type_reference> element_type = create_type_reference(declarations, value_member.value(), clang_getPointeeType(member_type));
+            return iris::Type_reference
+            {
+                .data = iris::Array_slice_type
+                {
+                    .element_type = element_type.has_value() ? std::pmr::vector<iris::Type_reference>{std::move(*element_type)} : std::pmr::vector<iris::Type_reference>{},
+                    .is_mutable = false,
+                }
+            };
+        }
+
+        if (is_optional)
+        {
+            std::optional<iris::Type_reference> value_type = create_type_reference(declarations, value_member.value(), clang_getCursorType(value_member.value()));
+            if (!value_type.has_value())
+                return std::nullopt;
+            return iris::create_optional_type_reference({ std::move(*value_type) });
+        }
+
+        if (member_type.kind != CXType_ConstantArray)
+            return std::nullopt;
+
+        std::optional<iris::Type_reference> value_type = create_type_reference(declarations, value_member.value(), clang_getArrayElementType(member_type));
+        if (!value_type.has_value())
+            return std::nullopt;
+
+        return iris::Type_reference
+        {
+            .data = iris::Fixed_capacity_array_type
+            {
+                .value_type = { std::move(*value_type) },
+                .capacity = static_cast<std::uint64_t>(clang_getArraySize(member_type)),
+            }
+        };
     }
 
     std::optional<iris::Type_reference> create_array_parameter_type_reference(C_declarations const& declarations, CXCursor const cursor, CXType const array_type)
@@ -753,6 +875,13 @@ namespace iris::c
                 return iris::create_custom_type_reference(location->second.module_name, location->second.declaration_name);
             }
 
+            if (declarations.is_iris_declaration)
+            {
+                std::optional<iris::Type_reference> builtin_type = create_iris_builtin_type_reference(declarations, type, type_name);
+                if (builtin_type.has_value())
+                    return builtin_type;
+            }
+
             return iris::create_custom_type_reference(declarations.module_name, type_name);
         }
         case CXType_Void:
@@ -855,6 +984,7 @@ namespace iris::c
         std::pmr::vector<iris::Type_reference> alias_type;
         if (underlying_type_reference.has_value())
         {
+            set_special_slices(metadata, "type", *underlying_type_reference);
             alias_type.push_back(*underlying_type_reference);
         }
 
@@ -1366,10 +1496,15 @@ namespace iris::c
 
         std::optional<std::pmr::string> comment = create_function_comment(cursor);
 
+        set_special_slices(metadata, input_parameter_names, h_function_type.input_parameter_types);
+        if (!h_function_type.output_parameter_types.empty())
+            set_special_slices(metadata, "return", h_function_type.output_parameter_types[0]);
+
         iris::Function_declaration declaration
         {
             .name = function_name,
-            .unique_name = function_name,
+            // The symbol of the function, which is not its Iris name if Iris exported it.
+            .unique_name = std::pmr::string{cursor_spelling.string_view()},
             .type = std::move(h_function_type),
             .input_parameter_names = std::move(input_parameter_names),
             .output_parameter_names = std::move(output_parameter_names),
@@ -1555,6 +1690,8 @@ namespace iris::c
         std::optional<iris::Type_reference> type_reference = create_type_reference(declarations, cursor, variable_type);
         if (!type_reference.has_value())
             return std::nullopt;
+
+        set_special_slices(parse_iris_meta_comment(cursor), "type", type_reference.value());
 
         Header_source_location const cursor_location = get_cursor_source_location(
             cursor
@@ -2048,9 +2185,9 @@ namespace iris::c
             // indexing it is checked against that count.
             std::pmr::vector<std::pmr::string> raw_pointer_members;
 
-            std::optional<Iris_meta_comment> const meta_comment = parse_iris_meta_comment(cursor);
-            if (meta_comment.has_value())
-                raw_pointer_members.assign(meta_comment->raw_pointer_members.begin(), meta_comment->raw_pointer_members.end());
+            if (metadata.has_value())
+                raw_pointer_members.assign(metadata->raw_pointer_members.begin(), metadata->raw_pointer_members.end());
+            set_special_slices(metadata, struct_declaration.member_names, struct_declaration.member_types);
 
             for (std::size_t member_index = 0; member_index < struct_declaration.member_counted_by.size(); ++member_index)
             {
@@ -2237,10 +2374,9 @@ namespace iris::c
 
         assert(union_declaration.member_names.size() == union_declaration.member_types.size());
 
-        {
-            if (metadata.has_value())
-                unwrap_optional_pointer_members(union_declaration.member_names, union_declaration.member_types, metadata->raw_pointer_members);
-        }
+        if (metadata.has_value())
+            unwrap_optional_pointer_members(union_declaration.member_names, union_declaration.member_types, metadata->raw_pointer_members);
+        set_special_slices(metadata, union_declaration.member_names, union_declaration.member_types);
 
         return union_declaration;
     }
@@ -2359,6 +2495,20 @@ namespace iris::c
                 iris::Alias_type_declaration const& integer_alias_declaration = alias_type_declarations[integer_alias_index];
 
                 type.data = create_integer_type_from_fixed_width_integer_typedef_name(integer_alias_declaration.name);
+            }
+        }
+        else if (std::holds_alternative<iris::Array_slice_type>(type.data))
+        {
+            iris::Array_slice_type& data = std::get<iris::Array_slice_type>(type.data);
+
+            for (iris::Type_reference& reference : data.element_type)
+            {
+                convert_typedef_to_integer_type_if_necessary(
+                    reference,
+                    alias_type_declarations,
+                    integer_alias_names,
+                    integer_alias_indices
+                );
             }
         }
         else if (std::holds_alternative<iris::Constant_array_type>(type.data))
@@ -2708,6 +2858,11 @@ namespace iris::c
         {
             iris::Pointer_type const& pointer_type = std::get<iris::Pointer_type>(value_type.data);
             add_expression(statement, iris::create_null_pointer_expression());
+            return;
+        }
+        else if (std::holds_alternative<iris::Array_slice_type>(value_type.data) || std::holds_alternative<iris::Fixed_capacity_array_type>(value_type.data))
+        {
+            add_expression(statement, iris::Expression{ .data = iris::Instantiate_expression{} });
             return;
         }
         else if (std::holds_alternative<iris::Optional_type>(value_type.data))
@@ -3443,6 +3598,41 @@ namespace iris::c
         return true;
     }
 
+    // A declaration can point to a struct that comes later, so the Iris names of the structs and unions are
+    // needed before the declarations are read.
+    static void add_iris_struct_metadata(C_declarations& declarations, CXCursor const translation_unit_cursor)
+    {
+        auto const visitor = [](CXCursor const cursor, CXCursor, CXClientData const client_data) -> CXChildVisitResult
+        {
+            CXCursorKind const kind = clang_getCursorKind(cursor);
+            if ((kind != CXCursor_StructDecl && kind != CXCursor_UnionDecl) || !clang_isCursorDefinition(cursor))
+                return CXChildVisit_Continue;
+
+            std::optional<Iris_meta_comment> metadata = parse_iris_meta_comment(cursor);
+            if (!metadata.has_value())
+                return CXChildVisit_Continue;
+
+            String const c_name = { clang_getCursorSpelling(cursor) };
+            static_cast<C_declarations*>(client_data)->metadata_by_c_name[std::pmr::string{c_name.string_view()}] = Imported_declaration_metadata
+            {
+                .module_name = std::move(metadata->module_name),
+                .declaration_name = std::move(metadata->declaration_name),
+                .kind = std::move(metadata->kind)
+            };
+            return CXChildVisit_Continue;
+        };
+
+        clang_visitChildren(translation_unit_cursor, visitor, &declarations);
+    }
+
+    // The structs of Iris have another name in this module than in C, so remove_redundant_forward_declarations does
+    // not find them.
+    static bool is_forward_declaration_needed(C_declarations const& declarations, CXCursor const cursor)
+    {
+        String const c_name = { clang_getCursorSpelling(cursor) };
+        return !declarations.metadata_by_c_name.contains(std::pmr::string{c_name.string_view()});
+    }
+
     iris::Module import_header(
         std::string_view const header_name,
         std::filesystem::path const& header_path,
@@ -3469,6 +3659,8 @@ namespace iris::c
                     int i = 0;
                 }*/
             }
+
+            declarations->is_iris_declaration = parse_iris_meta_comment(current_cursor).has_value();
 
             // TODO add builtin typedefs?
             
@@ -3510,7 +3702,7 @@ namespace iris::c
 
                     declarations->struct_declarations.push_back(create_struct_declaration(*declarations, current_cursor));
                 }
-                else
+                else if (is_forward_declaration_needed(*declarations, current_cursor))
                 {
                     declarations->forward_declarations.push_back(create_forward_declaration(*declarations, current_cursor));
                 }
@@ -3521,7 +3713,7 @@ namespace iris::c
                 {
                     declarations->union_declarations.push_back(create_union_declaration(*declarations, current_cursor));
                 }
-                else
+                else if (is_forward_declaration_needed(*declarations, current_cursor))
                 {
                     declarations->forward_declarations.push_back(create_forward_declaration(*declarations, current_cursor));
                 }
@@ -3547,6 +3739,8 @@ namespace iris::c
         };
 
         CXCursor cursor = clang_getTranslationUnitCursor(unit);
+
+        add_iris_struct_metadata(declarations, cursor);
 
         clang_visitChildren(
             cursor,

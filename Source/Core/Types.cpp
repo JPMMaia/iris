@@ -1530,6 +1530,45 @@ namespace iris
         };
     }
 
+    void visit_array_slice_types(
+        Type_reference& type_reference,
+        std::function<void(Array_slice_type&)> const& visitor
+    )
+    {
+        auto const visit_all = [&](std::pmr::vector<Type_reference>& types) -> void
+        {
+            for (Type_reference& type : types)
+                visit_array_slice_types(type, visitor);
+        };
+
+        if (Array_slice_type* const array_slice_type = std::get_if<Array_slice_type>(&type_reference.data))
+        {
+            visitor(*array_slice_type);
+            visit_all(array_slice_type->element_type);
+        }
+        else if (Pointer_type* const pointer_type = std::get_if<Pointer_type>(&type_reference.data))
+        {
+            visit_all(pointer_type->element_type);
+        }
+        else if (Constant_array_type* const constant_array_type = std::get_if<Constant_array_type>(&type_reference.data))
+        {
+            visit_all(constant_array_type->value_type);
+        }
+        else if (Fixed_capacity_array_type* const fixed_capacity_array_type = std::get_if<Fixed_capacity_array_type>(&type_reference.data))
+        {
+            visit_all(fixed_capacity_array_type->value_type);
+        }
+        else if (Optional_type* const optional_type = std::get_if<Optional_type>(&type_reference.data))
+        {
+            visit_all(optional_type->value_type);
+        }
+        else if (Function_pointer_type* const function_pointer_type = std::get_if<Function_pointer_type>(&type_reference.data))
+        {
+            visit_all(function_pointer_type->type.input_parameter_types);
+            visit_all(function_pointer_type->type.output_parameter_types);
+        }
+    }
+
     std::optional<iris::Struct_declaration> try_get_builtin_struct_declaration(Type_reference const& type_reference)
     {
         if (std::holds_alternative<iris::Fixed_capacity_array_type>(type_reference.data))

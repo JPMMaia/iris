@@ -950,12 +950,17 @@ namespace iris::compiler
             {}
         );
 
-        std::array<std::string_view, 4> const passing_tests
+        std::array<std::string_view, 9> const passing_tests
         {
             "test_enum_values_have_the_same_numbers_in_cpp",
             "test_enum_values_come_back_from_cpp",
             "test_enum_members_come_back_from_cpp",
             "test_union_comes_back_from_cpp",
+            "test_slices_and_optionals_are_passed_to_cpp",
+            "test_cpp_changes_a_mutable_slice",
+            "test_slices_and_optionals_come_back_from_cpp",
+            "test_fixed_capacity_arrays_and_members_come_back_from_cpp",
+            "test_cpp_calls_iris_with_slices_and_optionals",
         };
 
         for (std::string_view const test_name : passing_tests)

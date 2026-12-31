@@ -43,6 +43,66 @@ function test_union_comes_back_from_cpp() -> ()
     check(payload.box.width == 2.0f32);
 }
 
+@test
+function test_slices_and_optionals_are_passed_to_cpp() -> ()
+{
+    var values: Constant_array::<Float32, 3> = [1.0f32, 2.0f32, 3.0f32];
+    check(c_interface.sum(values, {}) == 6.0f32);
+    check(c_interface.sum(values, create_optional(10.0f32)) == 16.0f32);
+}
+
+@test
+function test_cpp_changes_a_mutable_slice() -> ()
+{
+    mutable values: Constant_array::<Float32, 2> = [1.0f32, 2.0f32];
+    c_interface.scale(values, 3.0f32);
+    check(values[0] == 3.0f32);
+    check(values[1] == 6.0f32);
+}
+
+@test
+function test_slices_and_optionals_come_back_from_cpp() -> ()
+{
+    var values: Constant_array::<Float32, 3> = [1.0f32, 2.0f32, 3.0f32];
+    var last = c_interface.skip(values, 2u64);
+    check(last.length == 1u64);
+    check(last[0u64] == 3.0f32);
+
+    var kinds: Constant_array::<shapes.Kind, 2> = [shapes.Kind.Box, shapes.Kind.Negative];
+    var negative = c_interface.find_kind(kinds, -3);
+    check(negative.has_value);
+    check(negative.value == shapes.Kind.Negative);
+
+    var missing = c_interface.find_kind(kinds, 1);
+    check(!missing.has_value);
+}
+
+@test
+function test_fixed_capacity_arrays_and_members_come_back_from_cpp() -> ()
+{
+    var numbers = c_interface.push(c_interface.push({}, 4), 5);
+    check(numbers.length == 2u64);
+    check(numbers[1u64] == 5);
+
+    var points: Constant_array::<Float32, 2> = [1.0f32, 2.0f32];
+    var track = c_interface.create_track(points);
+    check(track.points.length == 2u64);
+    check(track.points[1u64] == 2.0f32);
+    check(track.limit.value == 5.0f32);
+    check(track.recent[0u64] == 7);
+}
+
+@test
+function test_cpp_calls_iris_with_slices_and_optionals() -> ()
+{
+    var values: Constant_array::<Float32, 3> = [1.0f32, 9.0f32, 3.0f32];
+    check(c_interface.get_maximum_with_iris(values, {}).value == 9.0f32);
+    check(c_interface.get_maximum_with_iris(values, create_optional(4.0f32)).value == 4.0f32);
+
+    var empty: Array_slice::<Float32> = {};
+    check(!c_interface.get_maximum_with_iris(empty, {}).has_value);
+}
+
 @unique_name("main")
 export function main() -> (result: Int32)
 {

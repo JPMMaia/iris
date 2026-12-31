@@ -5,6 +5,7 @@ import iris.common.filesystem;
 import iris.core;
 import iris.core.declarations;
 import iris.core.expressions;
+import iris.core.formatter;
 import iris.core.types;
 import iris.c_header_converter;
 import iris.c_header_exporter;
@@ -2460,6 +2461,7 @@ struct maia_runtime_scene_Camera maia_runtime_scene_create_camera(void);
         CHECK(camera.name == "Camera");
 
         iris::Function_declaration const& create_camera = iris::c::find_function_declaration(header_module, "create_camera");
+        CHECK(create_camera.unique_name == "maia_runtime_scene_create_camera");
         REQUIRE(create_camera.type.output_parameter_types.size() == 1);
         CHECK(create_camera.type.output_parameter_types[0] == iris::create_custom_type_reference("maia.runtime.scene", "Camera"));
     }
@@ -2701,6 +2703,127 @@ export function f(list: *library.My_list, nothing: *library.Nothing, flags: Flag
         CAPTURE(header.content);
         CHECK(header.content.contains("typedef Flags app_Flags;\n"));
         CHECK(header.content.contains("app_f(My_list const* IRIS_NONNULL list, Nothing const* IRIS_NONNULL nothing, app_Flags flags);"));
+    }
+
+    TEST_CASE("Slices, optionals and arrays keep their types when an exported header is imported", "[C_header_importer][Array_slice][Optional]")
+    {
+        std::string_view const source = R"(module my_library.shapes;
+
+import my_library.geometry as geometry;
+
+export using Boxes = Array_slice::<mutable geometry.Box>;
+export using Id = Uint32;
+export using Visit = function<(items: Array_slice::<mutable Int32>, count: Optional::<Int32>) -> (result: Array_slice::<Id>)>;
+
+export enum Kind
+{
+    Circle,
+}
+
+export struct Node
+{
+    children: Array_slice::<Node> = {};
+    later: Array_slice::<mutable Later> = {};
+    maybe_later: Optional::<*Optional::<Later>> = {};
+    next: *mutable Later = null;
+    owned_items: Array_slice::<owned Int32> = {};
+    rows: Array_slice::<Array_slice::<mutable Int32>> = {};
+    kinds: Array_slice::<Kind> = {};
+    kind: Optional::<Kind> = {};
+    grid: Constant_array::<Optional::<Int32>, 3> = {};
+    boxes: Boxes = {};
+}
+
+export struct Later
+{
+    nodes: Fixed_capacity_array::<Int32, 4> = {};
+    pointers: Fixed_capacity_array::<Optional::<*Node>, 2> = {};
+    names: Array_slice::<C_string> = {};
+    name: Optional::<C_string> = {};
+}
+
+export union Payload
+{
+    items: Array_slice::<mutable Float32>;
+    count: Optional::<Float32>;
+}
+
+export function f_1(a: Array_slice::<Float32>, b: Array_slice::<mutable Float32>, c: Array_slice::<*Node>, d: Array_slice::<*mutable Node>, e: Array_slice::<Constant_array::<Int32, 2>>) -> (result: Array_slice::<mutable Node>);
+export function f_2(a: Optional::<Node>, b: Fixed_capacity_array::<geometry.Box, 2>, c: Array_slice::<Id>, d: Visit, e: *Array_slice::<mutable Kind>) -> (result: Optional::<Array_slice::<mutable Int32>>);
+)";
+
+        iris::Module const header_module = export_and_import("builtin_types_round_trip", source, g_geometry_source);
+        std::optional<iris::Module> const core_module = iris::parser::parse_and_convert_to_module(source, std::nullopt, {}, {});
+        REQUIRE(core_module.has_value());
+
+        auto const check_types = [&](std::string_view const name, std::span<iris::Type_reference const> const types, std::span<iris::Type_reference const> const expected_types) -> void
+        {
+            CAPTURE(name);
+            REQUIRE(!types.empty());
+            REQUIRE(types.size() == expected_types.size());
+            for (std::size_t index = 0; index < types.size(); ++index)
+            {
+                CAPTURE(index);
+                std::string const type = std::string{iris::format_type_reference({}, types[index], {}, {})};
+                std::string const expected_type = std::string{iris::format_type_reference({}, expected_types[index], {}, {})};
+                CHECK(type == expected_type);
+                CHECK(types[index] == expected_types[index]);
+            }
+        };
+
+        for (iris::Struct_declaration const& declaration : core_module->export_declarations.struct_declarations)
+            check_types(declaration.name, iris::c::find_struct_declaration(header_module, declaration.name).member_types, declaration.member_types);
+
+        for (iris::Union_declaration const& declaration : core_module->export_declarations.union_declarations)
+            check_types(declaration.name, iris::c::find_union_declaration(header_module, declaration.name).member_types, declaration.member_types);
+
+        for (iris::Function_declaration const& declaration : core_module->export_declarations.function_declarations)
+        {
+            iris::Function_type const& type = iris::c::find_function_declaration(header_module, declaration.name).type;
+            check_types(declaration.name, type.input_parameter_types, declaration.type.input_parameter_types);
+            check_types(declaration.name, type.output_parameter_types, declaration.type.output_parameter_types);
+        }
+
+        for (iris::Alias_type_declaration const& declaration : core_module->export_declarations.alias_type_declarations)
+        {
+            std::pmr::vector<iris::Alias_type_declaration> const& aliases = header_module.export_declarations.alias_type_declarations;
+            auto const location = std::ranges::find_if(aliases, [&](iris::Alias_type_declaration const& alias) -> bool { return alias.name == declaration.name; });
+            REQUIRE(location != aliases.end());
+            check_types(declaration.name, location->type, declaration.type);
+        }
+
+        // Only the definition of Later is left.
+        for (iris::Forward_declaration const& declaration : header_module.export_declarations.forward_declarations)
+            CHECK(!declaration.name.contains("Later"));
+    }
+
+    TEST_CASE("Handwritten declarations keep the structs of slices and optionals", "[C_header_importer][Array_slice][Optional]")
+    {
+        std::filesystem::path const root_directory_path = std::filesystem::temp_directory_path() / "c_header_importer" / "handwritten_slices";
+        std::filesystem::create_directories(root_directory_path);
+        std::filesystem::path const header_path = root_directory_path / "library.h";
+        iris::common::write_to_file(header_path, R"(
+struct Array_slice_Float32 { float* data; unsigned long long size; };
+struct Optional_Float32 { float value; _Bool has_value; };
+
+void handwritten(struct Array_slice_Float32 a, struct Optional_Float32 b);
+
+/** IRIS_META v=1 module=c.library name=from_iris kind=function mutable_slices=a */
+void from_iris(struct Array_slice_Float32 a, struct Optional_Float32 b);
+)");
+
+        std::optional<iris::Module> const header_module = iris::c::import_header("c.library", header_path, {});
+        REQUIRE(header_module.has_value());
+
+        iris::Function_type const& handwritten = iris::c::find_function_declaration(header_module.value(), "handwritten").type;
+        CHECK(handwritten.input_parameter_types[0] == iris::create_custom_type_reference("c.library", "Array_slice_Float32"));
+        CHECK(handwritten.input_parameter_types[1] == iris::create_custom_type_reference("c.library", "Optional_Float32"));
+
+        iris::Function_type const& from_iris = iris::c::find_function_declaration(header_module.value(), "from_iris").type;
+        iris::Array_slice_type const& slice = std::get<iris::Array_slice_type>(from_iris.input_parameter_types[0].data);
+        CHECK(slice.is_mutable);
+        CHECK(!slice.is_owned);
+        CHECK(std::holds_alternative<iris::Optional_type>(from_iris.input_parameter_types[1].data));
     }
 
     TEST_CASE("Lambdas keep their types when an exported header is imported", "[C_header_importer][Lambda]")

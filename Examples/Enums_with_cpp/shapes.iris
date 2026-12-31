@@ -24,4 +24,35 @@ export struct Holder
     maybe_kind: Optional::<Kind> = {};
 }
 
+export struct Track
+{
+    points: Array_slice::<Float32> = {};
+    limit: Optional::<Float32> = {};
+    recent: Fixed_capacity_array::<Int32, 4> = {};
+}
+
+export function get_maximum(values: Array_slice::<Float32>, limit: Optional::<Float32>) -> (result: Optional::<Float32>)
+{
+    if values.length == 0u64
+    {
+        return {};
+    }
+
+    mutable maximum = values[0u64];
+    for index in 1u64 to values.length
+    {
+        if values[index] > maximum
+        {
+            maximum = values[index];
+        }
+    }
+
+    if limit.has_value && maximum > limit.value
+    {
+        return limit;
+    }
+
+    return create_optional(maximum);
+}
+
 export lambda Measure(box: geometry.Box, kind: Kind) -> (result: Int32);
