@@ -2095,13 +2095,21 @@ namespace iris::compiler
                         // A case that does not end with `break` goes on with the next one.
                         std::array<std::uint32_t, 2> const predecessors{ value_block, m_current_block };
                         m_current_block = create_flow_block(predecessors);
+
+                        std::size_t const variable_count = scope.variables.size();
+                        if (pair.binding_name.has_value())
+                            declare_switch_case_binding(context, scope, switch_expression, pair);
                         walk_statements(pair.statements, scope);
+                        if (scope.variables.size() > variable_count)
+                            leave_scope(scope, variable_count, scope.pipelines.size());
                     }
                     add_flow_edge(m_current_block, after_block);
 
                     // An enum can have a number that is not one of its values, for example one that C code gave it.
                     // No case runs for it, and the function aborts if it ends there.
-                    bool const aborts_without_case = m_is_end_of_function && is_enum(context, scope, switch_expression.value.expression_index);
+                    // With a tagged union it aborts at once.
+                    bool const is_tagged_union = find_switched_tagged_union(m_declaration_database, get_type(context, scope, switch_expression.value.expression_index)) != nullptr;
+                    bool const aborts_without_case = is_tagged_union || (m_is_end_of_function && is_enum(context, scope, switch_expression.value.expression_index));
                     if (!has_default && !aborts_without_case)
                         add_flow_edge(value_block, after_block);
 
@@ -2153,6 +2161,27 @@ namespace iris::compiler
                             add_diagnostic({ .source_range = expression.source_range }, "This call returns memory that the caller owns, and nothing stores it, so it is never freed.");
                     }
                 }
+            }
+
+            // `radius` in `case Shape.circle as radius:`, which is a copy of the member, or a pointer to it.
+            void declare_switch_case_binding(
+                Statement_context& context,
+                Scope& scope,
+                iris::Switch_expression const& switch_expression,
+                iris::Switch_case_expression_pair const& pair
+            )
+            {
+                std::size_t const value_index = switch_expression.value.expression_index;
+                std::optional<iris::Type_reference> const type = get_switch_case_binding_type(m_declaration_database, context.statement, pair, get_type(context, scope, value_index));
+                if (!type.has_value())
+                    return;
+
+                Node const value = m_pointer_types.holds_pointer(type.value()) ? get_value(context, scope, value_index) : g_empty_node;
+
+                scope.variables.push_back(create_variable(pair.binding_name.value(), type.value(), false, false, pair.binding_source_position));
+                add_local_variables(scope);
+                add_copy(m_variables[m_scope_variables.back()].contents, value);
+                add_flow_event({ .kind = Flow_event_kind::Assign, .variable = m_scope_variables.back(), .value = value }, scope);
             }
 
             // Walks the body of a loop. The current block decides whether the loop goes on.

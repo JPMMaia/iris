@@ -1,0 +1,31 @@
+module Tagged_union_switch;
+
+export tagged_union Shape
+{
+    none;
+    circle: Float32;
+    width: Int32;
+}
+
+export function get_radius(shape: Shape) -> (radius: Float32)
+{
+    switch shape
+    {
+    case Shape.circle as radius:
+        return radius;
+    case Shape.width:
+    case Shape.none:
+        return 0.0f32;
+    }
+}
+
+export function get_width(shape: *Shape) -> (width: Int32)
+{
+    switch *shape
+    {
+    case Shape.width as width:
+        return width;
+    default:
+        return 0;
+    }
+}

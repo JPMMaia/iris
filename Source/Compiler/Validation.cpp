@@ -10413,10 +10413,97 @@ namespace iris::compiler
         return {};
     }
 
+    // Whether what comes after the statements can run. It is exact enough for a case of a switch, which goes on with
+    // the next case then.
+    static bool can_reach_end_of_statements(std::span<iris::Statement const> const statements)
+    {
+        for (std::size_t index = statements.size(); index > 0; --index)
+        {
+            iris::Statement const& statement = statements[index - 1];
+            if (statement.expressions.empty() || std::holds_alternative<iris::Comment_expression>(statement.expressions[0].data))
+                continue;
+
+            iris::Expression const& expression = statement.expressions[0];
+
+            if (std::holds_alternative<iris::Block_expression>(expression.data))
+                return can_reach_end_of_statements(std::get<iris::Block_expression>(expression.data).statements);
+
+            if (std::holds_alternative<iris::If_expression>(expression.data))
+            {
+                std::span<iris::Condition_statement_pair const> const series = std::get<iris::If_expression>(expression.data).series;
+                bool const has_else = !series.empty() && !series.back().condition.has_value();
+                return !has_else || std::ranges::any_of(series, [](iris::Condition_statement_pair const& pair) -> bool { return can_reach_end_of_statements(pair.then_statements); });
+            }
+
+            return
+                !std::holds_alternative<iris::Break_expression>(expression.data) &&
+                !std::holds_alternative<iris::Continue_expression>(expression.data) &&
+                !std::holds_alternative<iris::Return_expression>(expression.data);
+        }
+
+        return true;
+    }
+
+    // `as radius` in `case Shape.circle as radius:`.
+    static std::optional<iris::compiler::Diagnostic> validate_switch_case_binding(
+        Validate_expression_parameters const& parameters,
+        iris::Switch_expression const& expression,
+        std::size_t const case_index,
+        std::optional<iris::Type_reference> const& value_type
+    )
+    {
+        Switch_case_expression_pair const& pair = expression.cases[case_index];
+        std::string_view const name = pair.binding_name.value();
+
+        auto const create_binding_error = [&](std::string_view const message) -> iris::compiler::Diagnostic
+        {
+            return create_error_diagnostic(
+                parameters.core_module.source_file_path,
+                create_source_range_from_source_position(pair.binding_source_position, name.size()),
+                message
+            );
+        };
+
+        iris::Tagged_union_declaration const* const tagged_union = find_switched_tagged_union(parameters.declaration_database, value_type);
+        if (tagged_union == nullptr)
+            return create_binding_error(std::format("'as {}' needs a switch over a tagged union.", name));
+
+        std::optional<std::string_view> const member_name = get_switch_case_member_name(parameters.statement, pair);
+        if (!member_name.has_value() || !is_enum_member_expression(parameters.declaration_database, parameters.core_module.name, parameters.statement, pair.case_value.value()))
+            return create_binding_error(std::format("'as {}' needs a case with the name of a member, such as '{}.{}'.", name, tagged_union->name, tagged_union->member_names[0]));
+
+        // The type of the case value is reported on its own.
+        if (!find_member_index(*tagged_union, member_name.value()).has_value())
+            return std::nullopt;
+
+        if (!get_switch_case_binding_type(parameters.declaration_database, parameters.statement, pair, value_type).has_value())
+            return create_binding_error(std::format("'{}.{}' carries no data, so its case cannot have 'as {}'.", tagged_union->name, member_name.value(), name));
+
+        if (case_index > 0 && can_reach_end_of_statements(expression.cases[case_index - 1].statements))
+            return create_binding_error(std::format("The case before this one goes on here, and then '{}' may not be the active member. End that case with 'break;'.", member_name.value()));
+
+        if (find_variable_from_scope(parameters.scope, name) != nullptr)
+            return create_binding_error(std::format("Duplicate variable name '{}'.", name));
+
+        if (is_non_void_pointer(value_type.value()))
+        {
+            return create_memory_safety_diagnostic(
+                parameters.core_module,
+                parameters.scope,
+                parameters.declaration_database,
+                create_source_range_from_source_position(pair.binding_source_position, name.size()),
+                "A pointer to a member of a tagged union can be used after another member becomes the active one. Copy the member, or do it in an unsafe block."
+            );
+        }
+
+        return std::nullopt;
+    }
+
     static std::pmr::vector<iris::compiler::Diagnostic> validate_enum_switch_cases(
         Validate_expression_parameters const& parameters,
         iris::Switch_expression const& expression,
         iris::Type_reference const& type,
+        iris::Type_reference const& type_to_name,
         bool const has_default_case
     )
     {
@@ -10456,7 +10543,7 @@ namespace iris::compiler
 
         if (!has_default_case && !cases.missing_values.empty())
         {
-            std::pmr::string const enum_name = iris::format_type_reference(parameters.core_module.dependencies, type, parameters.temporaries_allocator, parameters.temporaries_allocator);
+            std::pmr::string const enum_name = iris::format_type_reference(parameters.core_module.dependencies, type_to_name, parameters.temporaries_allocator, parameters.temporaries_allocator);
             diagnostics.push_back(
                 create_error_diagnostic(
                     parameters.core_module.source_file_path,
@@ -10475,7 +10562,11 @@ namespace iris::compiler
         std::optional<iris::Source_range> const& source_range
     )
     {
-        std::optional<Type_reference> const type_optional = get_expression_type_from_type_info(parameters.expression_types, expression.value);
+        std::optional<Type_reference> const value_type = get_expression_type_from_type_info(parameters.expression_types, expression.value);
+
+        // The cases of a tagged union are the values of its tag.
+        iris::Tagged_union_declaration const* const tagged_union = find_switched_tagged_union(parameters.declaration_database, value_type);
+        std::optional<Type_reference> const type_optional = tagged_union != nullptr ? std::optional<Type_reference>{tagged_union->tag_type} : value_type;
 
         if (!type_optional.has_value() || (!is_enum_type(parameters.declaration_database, type_optional.value()) && !is_integer(type_optional.value())))
         {
@@ -10488,7 +10579,7 @@ namespace iris::compiler
                     parameters.core_module.source_file_path,
                     value_expression.source_range,
                     std::format(
-                        "Switch condition type is '{}' but expected an integer or an enum value.",
+                        "Switch condition type is '{}' but expected an integer, an enum value or a tagged union.",
                         provided_type_name
                     )
                 )
@@ -10503,18 +10594,15 @@ namespace iris::compiler
         Scope new_scope = parameters.scope;
         new_scope.blocks.push_back(&expression);
 
-        for (Switch_case_expression_pair const& pair : expression.cases)
+        for (std::size_t case_index = 0; case_index < expression.cases.size(); ++case_index)
         {
+            Switch_case_expression_pair const& pair = expression.cases[case_index];
+
             if (pair.binding_name.has_value())
             {
-                has_valid_cases = false;
-                diagnostics.push_back(
-                    create_error_diagnostic(
-                        parameters.core_module.source_file_path,
-                        create_source_range_from_source_position(pair.binding_source_position, pair.binding_name->size()),
-                        std::format("'as {}' needs a switch over a tagged union.", pair.binding_name.value())
-                    )
-                );
+                std::optional<iris::compiler::Diagnostic> diagnostic = validate_switch_case_binding(parameters, expression, case_index, value_type);
+                if (diagnostic.has_value())
+                    diagnostics.push_back(std::move(diagnostic.value()));
             }
 
             if (!pair.case_value.has_value())
@@ -10572,6 +10660,9 @@ namespace iris::compiler
             }
 
             {
+                std::size_t const variable_count = new_scope.variables.size();
+                add_switch_case_binding_to_scope(parameters.core_module.name, parameters.function_declaration, new_scope, parameters.statement, expression, pair, parameters.declaration_database);
+
                 std::pmr::vector<iris::compiler::Diagnostic> const statements_diagnostics = validate_statements(
                     parameters.core_module,
                     parameters.function_declaration,
@@ -10582,13 +10673,21 @@ namespace iris::compiler
                 );
                 if (!statements_diagnostics.empty())
                     diagnostics.insert(diagnostics.end(), statements_diagnostics.begin(), statements_diagnostics.end());
+
+                new_scope.variables.erase(new_scope.variables.begin() + variable_count, new_scope.variables.end());
             }
         }
 
         // A case that is not valid can be the one that is missing.
         if (has_valid_cases && is_enum_type(parameters.declaration_database, type_optional.value()))
         {
-            std::pmr::vector<iris::compiler::Diagnostic> const case_diagnostics = validate_enum_switch_cases(parameters, expression, type_optional.value(), default_case_count > 0);
+            std::pmr::vector<iris::compiler::Diagnostic> const case_diagnostics = validate_enum_switch_cases(
+                parameters,
+                expression,
+                type_optional.value(),
+                tagged_union != nullptr && is_non_void_pointer(value_type.value()) ? remove_pointer(value_type.value()).value() : value_type.value(),
+                default_case_count > 0
+            );
             diagnostics.insert(diagnostics.begin(), case_diagnostics.begin(), case_diagnostics.end());
         }
 

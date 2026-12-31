@@ -8853,6 +8853,85 @@ namespace iris::compiler
         };
     }
 
+    // The tagged union of `switch shape`, `switch &shape` or `switch create_shape()`.
+    struct Switched_tagged_union
+    {
+        Declaration declaration;
+        Value_and_type place;
+        bool is_pointer;
+        bool is_mutable;
+    };
+
+    static std::optional<Switched_tagged_union> create_switched_tagged_union(
+        Value_and_type const& value,
+        std::size_t const value_index,
+        Statement const& statement,
+        Expression_parameters const& parameters
+    )
+    {
+        if (find_switched_tagged_union(parameters.declaration_database, value.type) == nullptr)
+            return std::nullopt;
+
+        bool const is_pointer = is_non_void_pointer(value.type.value());
+        Type_reference const type = is_pointer ? remove_pointer(value.type.value()).value() : value.type.value();
+
+        std::optional<Declaration> const declaration = find_underlying_declaration(parameters.declaration_database, type);
+        if (!declaration.has_value())
+            return std::nullopt;
+
+        llvm::Value* place = is_pointer ? load_if_needed(value, value_index, statement, parameters).value : value.value;
+        if (!place->getType()->isPointerTy())
+        {
+            llvm::AllocaInst* const storage = create_alloca_instruction(parameters.llvm_builder, parameters.llvm_data_layout, *parameters.llvm_parent_function, place->getType());
+            create_store_instruction(parameters.llvm_builder, parameters.llvm_data_layout, place, storage);
+            place = storage;
+        }
+
+        return Switched_tagged_union
+        {
+            .declaration = declaration.value(),
+            .place = { .name = "", .value = place, .type = type },
+            .is_pointer = is_pointer,
+            .is_mutable = is_pointer && std::get<Pointer_type>(value.type->data).is_mutable,
+        };
+    }
+
+    // `radius` in `case Shape.circle as radius:`.
+    static Value_and_type create_switch_case_binding(
+        Switched_tagged_union const& tagged_union,
+        Switch_case_expression_pair const& switch_case,
+        Statement const& statement,
+        Expression_parameters const& parameters
+    )
+    {
+        llvm::IRBuilder<>& llvm_builder = parameters.llvm_builder;
+        llvm::DataLayout const& llvm_data_layout = parameters.llvm_data_layout;
+
+        std::optional<std::string_view> const member_name = get_switch_case_member_name(statement, switch_case);
+        if (!member_name.has_value())
+            throw Compile_error{ std::format("'as {}' needs a case with the name of a member!", switch_case.binding_name.value()), parameters.source_position };
+
+        Value_and_type const member = create_access_tagged_union_member_without_check(tagged_union.place, tagged_union.declaration, member_name.value(), parameters);
+
+        Type_reference const type = tagged_union.is_pointer ? create_pointer_type_type_reference({ member.type.value() }, tagged_union.is_mutable) : member.type.value();
+        llvm::Type* const llvm_type = type_reference_to_llvm_type(parameters.llvm_context, llvm_data_layout, type, parameters.type_database);
+        llvm::Value* const value = tagged_union.is_pointer ? member.value : create_load_instruction(llvm_builder, llvm_data_layout, llvm_type, member.value);
+
+        llvm::AllocaInst* const variable = create_alloca_instruction(llvm_builder, llvm_data_layout, *parameters.llvm_parent_function, llvm_type, switch_case.binding_name->c_str());
+        create_store_instruction(llvm_builder, llvm_data_layout, value, variable);
+
+        if (parameters.debug_info != nullptr)
+            create_local_variable_debug_description(*parameters.debug_info, parameters, switch_case.binding_name.value(), variable, type);
+
+        return Value_and_type
+        {
+            .name = switch_case.binding_name.value(),
+            .value = variable,
+            .type = type,
+            .is_immutable_variable = true
+        };
+    }
+
     Value_and_type create_switch_expression_value(
         Switch_expression const& expression,
         Statement const& statement,
@@ -8884,15 +8963,27 @@ namespace iris::compiler
             case_blocks[case_index] = case_block;
         }
 
-        if (default_case_block == nullptr)
-            default_case_block = after_block;
-
         std::uint64_t const number_of_cases = static_cast<std::uint64_t>(expression.cases.size());
 
         if (parameters.debug_info != nullptr)
             set_debug_location(parameters.llvm_builder, *parameters.debug_info, parameters.source_position);
 
-        Value_and_type const& switch_value = create_loaded_expression_value(expression.value.expression_index, statement, parameters);
+        Value_and_type const value = create_expression_value(expression.value.expression_index, statement, parameters);
+        std::optional<Switched_tagged_union> const tagged_union = create_switched_tagged_union(value, expression.value.expression_index, statement, parameters);
+
+        Value_and_type const switch_value =
+            tagged_union.has_value() ?
+            Value_and_type{ .name = "", .value = load_tag(tagged_union->place, tagged_union->declaration, parameters), .type = std::get<Tagged_union_declaration const*>(tagged_union->declaration.data)->tag_type } :
+            load_if_needed(value, expression.value.expression_index, statement, parameters);
+
+        // Every member has a case when there is no default, so any other tag was not written by Iris.
+        llvm::BasicBlock* invalid_tag_block = nullptr;
+        if (default_case_block == nullptr)
+        {
+            if (tagged_union.has_value() && parameters.enable_tagged_union_checks)
+                invalid_tag_block = llvm::BasicBlock::Create(llvm_context, "switch_invalid_tag", llvm_parent_function);
+            default_case_block = invalid_tag_block != nullptr ? invalid_tag_block : after_block;
+        }
 
         llvm::SwitchInst* switch_instruction = llvm_builder.CreateSwitch(switch_value.value, default_case_block, number_of_cases);
 
@@ -8914,6 +9005,20 @@ namespace iris::compiler
             }
         }
 
+        if (invalid_tag_block != nullptr)
+        {
+            llvm_builder.SetInsertPoint(invalid_tag_block);
+            create_check_failure_instructions(
+                std::format(
+                    "The tag of a '{}' is not one of its members in '{}.{}'!",
+                    std::get<Tagged_union_declaration const*>(tagged_union->declaration.data)->name,
+                    parameters.core_module.name,
+                    parameters.function_declaration.has_value() && *parameters.function_declaration ? (*parameters.function_declaration)->name : "?"
+                ),
+                parameters
+            );
+        }
+
         std::pmr::vector<Block_info> all_block_infos{ block_infos.begin(), block_infos.end() };
         all_block_infos.push_back({ .block_type = Block_type::Switch, .repeat_block = nullptr, .after_block = after_block });
 
@@ -8929,6 +9034,14 @@ namespace iris::compiler
             Expression_parameters new_parameters = parameters;
             new_parameters.blocks = all_block_infos;
             new_parameters.defer_expressions_per_block = defer_expressions_per_block;
+
+            std::pmr::vector<Value_and_type> local_variables;
+            if (tagged_union.has_value() && switch_case.binding_name.has_value())
+            {
+                local_variables.assign(parameters.local_variables.begin(), parameters.local_variables.end());
+                local_variables.push_back(create_switch_case_binding(tagged_union.value(), switch_case, statement, parameters));
+                new_parameters.local_variables = local_variables;
+            }
 
             create_statement_values(
                 switch_case.statements,

@@ -338,6 +338,184 @@ function run(shape: Shape, pointer: *mutable Shape) -> ()
         );
     }
 
+    // ---- Switch ----
+
+    TEST_CASE("A switch over a tagged union binds the member of its case", "[Validation][Tagged_union][Switch_expression]")
+    {
+        test_accepted_tagged_union(R"(
+function area(shape: Shape) -> (result: Float32)
+{
+    switch shape
+    {
+    case Shape.none:
+        return 0.0f32;
+    case Shape.circle as radius:
+        return radius * radius;
+    case Shape.box as box:
+        return box.width * box.height;
+    }
+}
+
+function change(shape: *mutable Shape) -> ()
+{
+    unsafe
+    {
+        switch shape
+        {
+        case Shape.none:
+        case Shape_tag.box:
+            break;
+        case Shape.circle as radius:
+            *radius = 2.0f32;
+        }
+    }
+    switch *shape
+    {
+    case Shape.box as box:
+        use(box.width);
+    default:
+    }
+}
+
+lambda Getter() -> (value: Float32);
+
+function lambdas(shape: Shape) -> ()
+{
+    switch create()
+    {
+    case Shape.circle as radius:
+    {
+        var get: Getter = lambda() => radius;
+        use(get());
+        break;
+    }
+    case Shape.box as radius:
+        use(radius.width);
+        break;
+    case Shape.none:
+    }
+}
+)");
+    }
+
+    TEST_CASE("A switch over a tagged union reports invalid cases", "[Validation][Tagged_union][Switch_expression]")
+    {
+        test_tagged_union(R"(
+function run(shape: Shape, pointer: *Shape, radius: Float32) -> ()
+{
+    switch shape
+    {
+    case Shape.circle as value:
+    }
+    switch pointer
+    {
+    case Shape.circle:
+    case Shape.none:
+    case Shape.circle:
+    default:
+    }
+    switch shape
+    {
+    case Shape.none as nothing:
+        break;
+    case Shape.circle as radius:
+        use(1.0f32);
+    case Shape.box as box:
+        use(box.width);
+        use(box);
+        break;
+    }
+    switch pointer
+    {
+    case Shape.circle as value:
+        use(*value);
+        break;
+    default:
+    }
+    switch shape
+    {
+    case Shape.circle as value:
+        value = 2.0f32;
+        break;
+    case 1:
+    default:
+    }
+}
+)",
+            {
+                "4: The switch has no case for 'Shape.none' and 'Shape.box'. Add the missing cases, or a 'default:' case.",
+                "12: This value already has a case on line 10.",
+                "17: 'Shape.none' carries no data, so its case cannot have 'as nothing'.",
+                "19: Duplicate variable name 'radius'.",
+                "21: The case before this one goes on here, and then 'box' may not be the active member. End that case with 'break;'.",
+                "23: Argument 0 type is 'Float32' but 'Box' was provided.",
+                "28: A pointer to a member of a tagged union can be used after another member becomes the active one. Copy the member, or do it in an unsafe block.",
+                "36: Cannot modify non-mutable value.",
+                "38: Switch case value type 'Int32' does not match switch condition type 'Shape_tag'.",
+            }
+        );
+
+        test_tagged_union(R"(
+function run(shape: Shape) -> ()
+{
+    switch shape
+    {
+    case Shape.circle as value:
+        break;
+    default:
+        use(value);
+    }
+}
+)",
+            {
+                "9: Variable 'value' does not exist.",
+            }
+        );
+
+        test_tagged_union(R"(
+function run(shape: Shape) -> ()
+{
+    switch shape
+    {
+    case Shape.square:
+    default:
+    }
+}
+)",
+            {
+                "6: Member 'square' does not exist in the type 'Shape'.",
+            }
+        );
+    }
+
+    TEST_CASE("Pointers in the members of a tagged union keep where they point", "[Validation][Tagged_union][Lifetimes]")
+    {
+        test_tagged_union(R"(
+tagged_union Text
+{
+    none;
+    view: Array_slice::<Int32>;
+}
+
+function get_view() -> (result: Array_slice::<Int32>)
+{
+    var values: Constant_array::<Int32, 2> = [1, 2];
+    var text: Text = { view: values };
+    switch text
+    {
+    case Text.view as view:
+        return view;
+    default:
+        return {};
+    }
+}
+)",
+            {
+                "15: Returning a pointer to local variable 'values', which is destroyed when the function returns.",
+            }
+        );
+    }
+
     TEST_CASE("Tagged unions cannot own memory yet", "[Validation][Tagged_union]")
     {
         test_tagged_union(R"(

@@ -2057,6 +2057,22 @@ attributes #1 = {{ nocallback nofree nounwind willreturn memory(argmem: readwrit
     }
   }
 
+  // A case already knows the active member, so its variable needs no check. Only a switch without a default case can
+  // meet a tag that is not a member.
+  TEST_CASE("Compile switch over tagged unions", "[LLVM_IR]")
+  {
+    for (bool const enable_tagged_union_checks : { false, true })
+    {
+      std::string const llvm_ir = create_llvm_ir_body("tagged_union_switch.iris", {}, { .enable_tagged_union_checks = enable_tagged_union_checks });
+
+      CAPTURE(enable_tagged_union_checks);
+      CAPTURE(llvm_ir);
+      CHECK(!llvm_ir.contains("that does not hold"));
+      CHECK(llvm_ir.contains("The tag of a 'Shape' is not one of its members in 'Tagged_union_switch.get_radius'!") == enable_tagged_union_checks);
+      CHECK(!llvm_ir.contains("in 'Tagged_union_switch.get_width'!"));
+    }
+  }
+
   // The type of a union is the type of its largest member. A value of that type does not have its padding,
   // which can be data of another member.
   TEST_CASE("Compile copies of unions with all their bytes", "[LLVM_IR]")

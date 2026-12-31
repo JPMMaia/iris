@@ -654,6 +654,37 @@ namespace iris::compiler
         iris::Declaration_database const& declaration_database
     );
 
+    // `Shape.circle` in `case Shape.circle as radius:` is about the member `circle`.
+    export std::optional<std::string_view> get_switch_case_member_name(
+        iris::Statement const& statement,
+        iris::Switch_case_expression_pair const& switch_case
+    );
+
+    // The type of `radius` in `case Shape.circle as radius:`. It is the type of the member in `switch shape`, and a
+    // pointer to it in `switch &shape`. `value_type` is the type of what the switch is over.
+    export std::optional<iris::Type_reference> get_switch_case_binding_type(
+        iris::Declaration_database const& declaration_database,
+        iris::Statement const& statement,
+        iris::Switch_case_expression_pair const& switch_case,
+        std::optional<iris::Type_reference> const& value_type
+    );
+
+    // The tagged union that a switch is over, directly or through a pointer.
+    export iris::Tagged_union_declaration const* find_switched_tagged_union(
+        iris::Declaration_database const& declaration_database,
+        std::optional<iris::Type_reference> const& value_type
+    );
+
+    export void add_switch_case_binding_to_scope(
+        std::string_view const module_name,
+        iris::Function_declaration const* const function_declaration,
+        Scope& scope,
+        iris::Statement const& statement,
+        iris::Switch_expression const& switch_expression,
+        iris::Switch_case_expression_pair const& switch_case,
+        iris::Declaration_database const& declaration_database
+    );
+
     export template <typename Function>
     void visit_statements_using_scope(
         std::string_view const module_name,
@@ -808,7 +839,12 @@ namespace iris::compiler
                     iris::Switch_expression const& switch_expression = std::get<iris::Switch_expression>(expression.data);
 
                     for (iris::Switch_case_expression_pair const& pair : switch_expression.cases)
+                    {
+                        std::size_t const variable_count = scope.variables.size();
+                        add_switch_case_binding_to_scope(module_name, function_declaration, scope, statement, switch_expression, pair, declaration_database);
                         visit_statements_using_scope(module_name, function_declaration, scope, pair.statements, declaration_database, callback);
+                        scope.variables.erase(scope.variables.begin() + variable_count, scope.variables.end());
+                    }
                 }
                 else if (std::holds_alternative<iris::Variable_declaration_expression>(expression.data))
                 {

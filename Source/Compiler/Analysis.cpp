@@ -1453,8 +1453,12 @@ namespace iris::compiler
             iris::Switch_expression& data = std::get<iris::Switch_expression>(expression.data);
             for (iris::Switch_case_expression_pair& pair : data.cases)
             {
+                std::size_t const bound_count = collector.bound_names.size();
+                if (pair.binding_name.has_value())
+                    collector.bound_names.push_back(pair.binding_name.value());
                 for (iris::Statement& nested_statement : pair.statements)
                     collect_captures_from_statement(collector, nested_statement);
+                collector.bound_names.resize(bound_count);
             }
             return;
         }
@@ -1799,6 +1803,9 @@ namespace iris::compiler
             iris::Switch_expression& data = std::get<iris::Switch_expression>(expression.data);
             for (iris::Switch_case_expression_pair& serie : data.cases)
             {
+                std::size_t const original_count = scope.variables.size();
+                add_switch_case_binding_to_scope(core_module.name, function_declaration, scope, statement, data, serie, declaration_database);
+
                 process_block(
                     result,
                     core_module,
@@ -1809,6 +1816,8 @@ namespace iris::compiler
                     options,
                     temporaries_allocator
                 );
+
+                scope.variables.erase(scope.variables.begin() + original_count, scope.variables.end());
             }
         }
         else if (std::holds_alternative<iris::Ternary_condition_expression>(expression.data))
@@ -5549,6 +5558,81 @@ namespace iris::compiler
             return nullptr;
 
         return &(*location);
+    }
+
+    iris::Tagged_union_declaration const* find_switched_tagged_union(
+        iris::Declaration_database const& declaration_database,
+        std::optional<iris::Type_reference> const& value_type
+    )
+    {
+        if (!value_type.has_value())
+            return nullptr;
+
+        if (is_non_void_pointer(value_type.value()))
+            return iris::find_tagged_union(declaration_database, remove_pointer(value_type.value()).value());
+
+        return iris::find_tagged_union(declaration_database, value_type.value());
+    }
+
+    std::optional<std::string_view> get_switch_case_member_name(
+        iris::Statement const& statement,
+        iris::Switch_case_expression_pair const& switch_case
+    )
+    {
+        if (!switch_case.case_value.has_value())
+            return std::nullopt;
+
+        iris::Expression const& expression = statement.expressions[switch_case.case_value->expression_index];
+        if (!std::holds_alternative<iris::Access_expression>(expression.data))
+            return std::nullopt;
+
+        return std::get<iris::Access_expression>(expression.data).member_name;
+    }
+
+    std::optional<iris::Type_reference> get_switch_case_binding_type(
+        iris::Declaration_database const& declaration_database,
+        iris::Statement const& statement,
+        iris::Switch_case_expression_pair const& switch_case,
+        std::optional<iris::Type_reference> const& value_type
+    )
+    {
+        iris::Tagged_union_declaration const* const tagged_union = find_switched_tagged_union(declaration_database, value_type);
+        std::optional<std::string_view> const member_name = get_switch_case_member_name(statement, switch_case);
+        if (tagged_union == nullptr || !member_name.has_value() || member_name.value() == "tag")
+            return std::nullopt;
+
+        std::optional<iris::Type_reference> member_type = iris::get_member_type(*tagged_union, member_name.value());
+        if (!member_type.has_value() || !is_non_void_pointer(value_type.value()))
+            return member_type;
+
+        return create_pointer_type_type_reference({ std::move(member_type.value()) }, std::get<iris::Pointer_type>(value_type->data).is_mutable);
+    }
+
+    void add_switch_case_binding_to_scope(
+        std::string_view const module_name,
+        iris::Function_declaration const* const function_declaration,
+        Scope& scope,
+        iris::Statement const& statement,
+        iris::Switch_expression const& switch_expression,
+        iris::Switch_case_expression_pair const& switch_case,
+        iris::Declaration_database const& declaration_database
+    )
+    {
+        if (!switch_case.binding_name.has_value())
+            return;
+
+        std::optional<iris::Type_reference> const value_type = get_expression_type(
+            module_name,
+            function_declaration,
+            scope,
+            statement,
+            statement.expressions[switch_expression.value.expression_index],
+            std::nullopt,
+            declaration_database
+        );
+        std::optional<iris::Type_reference> binding_type = get_switch_case_binding_type(declaration_database, statement, switch_case, value_type);
+        if (binding_type.has_value())
+            scope.variables.push_back(create_variable(switch_case.binding_name.value(), std::move(binding_type.value()), false, false, switch_case.binding_source_position));
     }
 
     Enum_switch_cases find_enum_switch_cases(
