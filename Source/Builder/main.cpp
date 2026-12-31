@@ -223,8 +223,12 @@ void add_runtime_check_arguments(argparse::ArgumentParser& command)
         .help("Disable the check that aborts when .value is read from an empty Optional")
         .flag();
 
+    command.add_argument("--no-tagged-union-checks")
+        .help("Disable the check that aborts when a member of a tagged union is accessed and is not the active one")
+        .flag();
+
     command.add_argument("--no-runtime-checks")
-        .help("Disable every runtime check: bounds, decimal overflow, function contracts and optional checks. Overrides the other switches and the presets.")
+        .help("Disable every runtime check: bounds, decimal overflow, function contracts, optional and tagged union checks. Overrides the other switches and the presets.")
         .flag();
 }
 
@@ -394,6 +398,7 @@ struct Runtime_check_arguments
     std::optional<bool> decimal_overflow_checks;
     iris::compiler::Contract_options contract_options = iris::compiler::Contract_options::Log_error_and_abort;
     bool optional_checks = true;
+    bool tagged_union_checks = true;
 };
 
 Runtime_check_arguments get_runtime_check_arguments(
@@ -409,6 +414,7 @@ Runtime_check_arguments get_runtime_check_arguments(
             .decimal_overflow_checks = false,
             .contract_options = iris::compiler::Contract_options::Disabled,
             .optional_checks = false,
+            .tagged_union_checks = false,
         };
     }
 
@@ -418,6 +424,7 @@ Runtime_check_arguments get_runtime_check_arguments(
         .decimal_overflow_checks = get_decimal_overflow_checks(subprogram),
         .contract_options = get_effective_function_contract_options_argument(subprogram, presets),
         .optional_checks = !subprogram.get<bool>("--no-optional-checks"),
+        .tagged_union_checks = !subprogram.get<bool>("--no-tagged-union-checks"),
     };
 }
 
@@ -485,6 +492,7 @@ iris::compiler::Compilation_options create_compilation_options(
         .enable_bounds_checks = runtime_checks.bounds_checks,
         .enable_decimal_overflow_checks = runtime_checks.decimal_overflow_checks.value_or(!no_debug),
         .enable_optional_checks = runtime_checks.optional_checks,
+        .enable_tagged_union_checks = runtime_checks.tagged_union_checks,
     };
 
     return compilation_options;

@@ -182,6 +182,7 @@ namespace iris
     bool enable_bounds_checks = false;
     bool enable_decimal_overflow_checks = false;
     bool enable_optional_checks = true;
+    bool enable_tagged_union_checks = true;
     bool is_test_mode = false;
     // Compiles with the O2 pipeline that optimized builds use (create_llvm_module runs it).
     bool is_optimized = false;
@@ -238,6 +239,7 @@ namespace iris
       .enable_bounds_checks = test_options.enable_bounds_checks,
       .enable_decimal_overflow_checks = test_options.enable_decimal_overflow_checks,
       .enable_optional_checks = test_options.enable_optional_checks,
+      .enable_tagged_union_checks = test_options.enable_tagged_union_checks,
       .is_test_mode = test_options.is_test_mode,
     };
 
@@ -2039,6 +2041,32 @@ attributes #1 = {{ nocallback nofree nounwind willreturn memory(argmem: readwrit
         CHECK(count_check_failures(llvm_ir) == (enable_optional_checks ? 2u : 0u));
       }
     }
+  }
+
+  TEST_CASE("Compile checks of tagged unions follow enable_tagged_union_checks", "[LLVM_IR]")
+  {
+    for (bool const enable_tagged_union_checks : { false, true })
+    {
+      std::string const llvm_ir = create_llvm_ir_body("tagged_union_checks.iris", {}, { .enable_tagged_union_checks = enable_tagged_union_checks });
+
+      CAPTURE(enable_tagged_union_checks);
+      CHECK(llvm_ir.contains("Accessed '.circle' of a 'Shape' that does not hold 'circle' in 'Tagged_union_checks.read_member'!") == enable_tagged_union_checks);
+      CHECK(llvm_ir.contains("Accessed '.circle' of a 'Shape' that does not hold 'circle' in 'Tagged_union_checks.write_member'!") == enable_tagged_union_checks);
+      // Reading the tag needs no check.
+      CHECK(!llvm_ir.contains("'Tagged_union_checks.read_tag'!"));
+    }
+  }
+
+  // The type of a union is the type of its largest member. A value of that type does not have its padding,
+  // which can be data of another member.
+  TEST_CASE("Compile copies of unions with all their bytes", "[LLVM_IR]")
+  {
+    std::string const llvm_ir = create_llvm_ir_body("union_copies.iris", {});
+
+    CAPTURE(llvm_ir);
+    CHECK(!llvm_ir.contains("store %union.Union_copies_Data"));
+    CHECK(!llvm_ir.contains("store %struct.Union_copies_Holder"));
+    CHECK(!llvm_ir.contains("phi %union.Union_copies_Data"));
   }
 
   TEST_CASE("Compile Optional pointer assigned from null and from pointers", "[LLVM_IR]")

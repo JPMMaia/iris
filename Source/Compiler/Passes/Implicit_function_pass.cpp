@@ -49,20 +49,26 @@ namespace iris::compiler
             std::optional<Declaration> const declaration = find_underlying_declaration(declaration_database, declaration_type.value());
             if (declaration.has_value())
             {
-                if (std::holds_alternative<iris::Struct_declaration const*>(declaration->data))
+                bool const is_struct = std::holds_alternative<iris::Struct_declaration const*>(declaration->data);
+                bool const is_tagged_union = std::holds_alternative<iris::Tagged_union_declaration const*>(declaration->data);
+                if (is_struct || is_tagged_union)
                 {
-                    iris::Struct_declaration const& struct_declaration = *std::get<iris::Struct_declaration const*>(declaration->data);
+                    std::span<std::pmr::string const> const member_names =
+                        is_struct ?
+                        std::get<iris::Struct_declaration const*>(declaration->data)->member_names :
+                        std::get<iris::Tagged_union_declaration const*>(declaration->data)->member_names;
 
-                    auto const member_location = std::find(
-                        struct_declaration.member_names.begin(),
-                        struct_declaration.member_names.end(),
-                        access_expression_member_name
-                    );
-
-                    if (member_location != struct_declaration.member_names.end())
+                    bool const is_member =
+                        std::ranges::find(member_names, access_expression_member_name) != member_names.end() ||
+                        (is_tagged_union && access_expression_member_name == "tag");
+                    if (is_member)
                         return std::nullopt;
 
-                    std::pmr::string const declaration_module_name = get_type_module_name(declaration->module_name, struct_declaration.name);
+                    std::string_view const declaration_name =
+                        is_struct ?
+                        std::string_view{std::get<iris::Struct_declaration const*>(declaration->data)->name} :
+                        std::string_view{std::get<iris::Tagged_union_declaration const*>(declaration->data)->name};
+                    std::pmr::string const declaration_module_name = get_type_module_name(declaration->module_name, declaration_name);
                     iris::Module_dependencies const& dependencies = get_module_dependencies(declaration_database, module_name);
                     iris::Import_module_with_alias const* const import_module_with_alias = iris::find_import_module_with_module_name(
                         dependencies,

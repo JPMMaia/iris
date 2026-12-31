@@ -1374,7 +1374,7 @@ namespace iris::compiler
                         else
                         {
                             // An aggregate computed as a value, such as a ternary's result, has no address to copy from.
-                            llvm_builder.CreateAlignedStore(original_argument, alloca_instruction, original_argument_alignment);
+                            create_argument_store_instruction(llvm_builder, llvm_data_layout, original_argument, alloca_instruction, original_argument_alignment);
                         }
 
                         transformed_arguments.values.push_back(alloca_instruction);
@@ -1888,7 +1888,7 @@ namespace iris::compiler
                 }
                 else
                 {
-                    llvm_builder.CreateAlignedStore(value_to_return.value, return_argument, return_alignment);
+                    create_argument_store_instruction(llvm_builder, llvm_data_layout, value_to_return.value, return_argument, return_alignment);
 
                     llvm::Value* const return_instruction = llvm_builder.CreateRetVoid();
                     return return_instruction;
@@ -1936,7 +1936,7 @@ namespace iris::compiler
             return llvm_value;
 
         llvm::AllocaInst* const alloca_instruction = create_alloca_instruction(llvm_builder, llvm_data_layout, llvm_parent_function, llvm_type);
-        llvm_builder.CreateAlignedStore(llvm_value, alloca_instruction, llvm_data_layout.getABITypeAlign(llvm_type));
+        create_argument_store_instruction(llvm_builder, llvm_data_layout, llvm_value, alloca_instruction, llvm_data_layout.getABITypeAlign(llvm_type));
         return alloca_instruction;
     }
 
@@ -1967,7 +1967,7 @@ namespace iris::compiler
             }
             else
             {
-                llvm_builder.CreateAlignedStore(source_llvm_value, storage, storage_alignment);
+                create_argument_store_instruction(llvm_builder, llvm_data_layout, source_llvm_value, storage, storage_alignment);
             }
 
             if (convertion_type == Convertion_type::From_original_to_abi)
@@ -2481,9 +2481,15 @@ namespace iris::compiler
             return;
         }
 
-        if (std::holds_alternative<iris::Struct_declaration const*>(declaration->data))
+        bool const is_tagged_union = std::holds_alternative<iris::Tagged_union_declaration const*>(declaration->data);
+
+        if (std::holds_alternative<iris::Struct_declaration const*>(declaration->data) || is_tagged_union)
         {
-            Struct_declaration const* const struct_declaration = std::get<iris::Struct_declaration const*>(declaration->data);
+            iris::Struct_declaration const tagged_union_struct =
+                is_tagged_union ?
+                create_tagged_union_struct_declaration(module_name, *std::get<iris::Tagged_union_declaration const*>(declaration->data)) :
+                iris::Struct_declaration{};
+            Struct_declaration const* const struct_declaration = is_tagged_union ? &tagged_union_struct : std::get<iris::Struct_declaration const*>(declaration->data);
 
             clang::RecordDecl* record_declaration = nullptr;
             auto const struct_location = clang_declarations.struct_declarations.find(declaration_name);
@@ -3246,7 +3252,7 @@ namespace iris::compiler
 
                     return clang_ast_context.getCanonicalTypeDeclType(enum_declaration);
                 }
-                else if (std::holds_alternative<iris::Struct_declaration const*>(declaration->data))
+                else if (std::holds_alternative<iris::Struct_declaration const*>(declaration->data) || std::holds_alternative<iris::Tagged_union_declaration const*>(declaration->data))
                 {
                     Clang_module_declarations const& clang_declarations = clang_declaration_database.map.at(custom_type_reference.module_reference.name);
                     auto const location = clang_declarations.struct_declarations.find(custom_type_reference.name);

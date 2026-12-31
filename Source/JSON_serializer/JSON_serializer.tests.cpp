@@ -1599,6 +1599,10 @@ namespace iris
                     "size": 0,
                     "elements": []
                 }},
+                "tagged_union_declarations": {{
+                    "size": 0,
+                    "elements": []
+                }},
                 "function_declarations": {{
                     "size": 1,
                     "elements": [

@@ -617,6 +617,15 @@ namespace iris::parser
             else
                 core_module.internal_declarations.union_declarations.push_back(std::move(declaration));
         }
+        else if (declaration_type == "Tagged_union")
+        {
+            Tagged_union_declaration declaration = node_to_tagged_union_declaration(module_info, tree, declaration_value_node.value(), declaration_attributes.unique_name, comment, output_allocator, temporaries_allocator);
+
+            Module_declarations& declarations = is_export ? core_module.export_declarations : core_module.internal_declarations;
+            if (declaration.is_tag_generated)
+                declarations.enum_declarations.push_back(create_tag_enum_declaration(declaration, output_allocator));
+            declarations.tagged_union_declarations.push_back(std::move(declaration));
+        }
     }
 
     std::pmr::vector<iris::Type_reference> parameter_nodes_to_type_references(
@@ -2009,6 +2018,108 @@ namespace iris::parser
         return output;
     }
 
+    iris::Tagged_union_declaration node_to_tagged_union_declaration(
+        Module_info const& module_info,
+        Parse_tree const& tree,
+        Parse_node const& node,
+        std::optional<std::string_view> const unique_name,
+        std::optional<std::pmr::string> const& comment,
+        std::pmr::polymorphic_allocator<> const& output_allocator,
+        std::pmr::polymorphic_allocator<> const& temporaries_allocator
+    )
+    {
+        iris::Tagged_union_declaration output{ .is_tag_generated = true };
+
+        // An expression in a type constructor has no name.
+        std::optional<Parse_node> const name_node = get_child_node(tree, node, "Tagged_union_name");
+        if (name_node.has_value())
+            output.name = create_string(get_node_value(tree, name_node.value()), output_allocator);
+
+        output.source_location = get_declaration_source_range(module_info.source_file_path, node, name_node);
+
+        if (unique_name.has_value())
+            output.unique_name = create_string(unique_name.value(), output_allocator);
+
+        if (comment.has_value())
+            output.comment = create_string(comment.value(), output_allocator);
+
+        auto const get_type = [&](std::optional<Parse_node> const& parent_node) -> std::optional<Type_reference>
+        {
+            if (!parent_node.has_value())
+                return std::nullopt;
+
+            std::optional<Parse_node> const type_node = get_child_node(tree, parent_node.value(), 0);
+            if (!type_node.has_value())
+                return std::nullopt;
+
+            return node_to_type_reference(module_info, tree, type_node.value(), output_allocator, temporaries_allocator);
+        };
+
+        std::optional<Type_reference> tag_type = get_type(get_child_node(tree, node, "Tagged_union_tag_type"));
+        if (tag_type.has_value())
+        {
+            output.tag_type = std::move(tag_type.value());
+            output.is_tag_generated = false;
+        }
+        else
+        {
+            output.tag_type = create_custom_type_reference(module_info.module_name, std::format("{}_tag", output.name));
+        }
+
+        output.member_types = std::pmr::vector<std::optional<Type_reference>>{output_allocator};
+        output.member_names = std::pmr::vector<std::pmr::string>{output_allocator};
+        output.member_comments = std::pmr::vector<Indexed_comment>{output_allocator};
+        output.member_source_positions = std::pmr::vector<Source_position>{output_allocator};
+
+        std::optional<Parse_node> const members_node = get_child_node(tree, node, "Tagged_union_members");
+        if (!members_node.has_value())
+            return output;
+
+        for (Parse_node const& member_node : get_child_nodes(tree, members_node.value(), "Tagged_union_member", temporaries_allocator))
+        {
+            std::optional<Parse_node> const member_name_node = get_child_node(tree, member_node, "Tagged_union_member_name");
+            if (!member_name_node.has_value())
+                continue;
+
+            std::optional<std::pmr::string> member_comment = extract_leading_comment(tree, member_node, output_allocator, temporaries_allocator);
+            if (member_comment.has_value())
+                output.member_comments.push_back({ .index = output.member_names.size(), .comment = std::move(member_comment.value()) });
+
+            output.member_names.push_back(create_string(get_node_value(tree, member_name_node.value()), output_allocator));
+            output.member_types.push_back(get_type(get_child_node(tree, member_node, "Tagged_union_member_type")));
+            output.member_source_positions->push_back(get_node_start_source_position(member_name_node.value()));
+        }
+
+        return output;
+    }
+
+    iris::Enum_declaration create_tag_enum_declaration(
+        iris::Tagged_union_declaration const& declaration,
+        std::pmr::polymorphic_allocator<> const& output_allocator
+    )
+    {
+        iris::Enum_declaration output{};
+        output.name = create_string(std::get<Custom_type_reference>(declaration.tag_type.data).name, output_allocator);
+        if (declaration.unique_name.has_value())
+            output.unique_name = create_string(std::format("{}_tag", declaration.unique_name.value()), output_allocator);
+        output.source_location = declaration.source_location;
+
+        output.values = std::pmr::vector<iris::Enum_value>{output_allocator};
+        output.values.reserve(declaration.member_names.size());
+        for (std::size_t index = 0; index < declaration.member_names.size(); ++index)
+        {
+            iris::Enum_value value{ .name = create_string(declaration.member_names[index], output_allocator) };
+            if (declaration.member_source_positions.has_value())
+            {
+                std::optional<std::filesystem::path> const file_path = declaration.source_location.has_value() ? declaration.source_location->file_path : std::nullopt;
+                value.source_location = source_position_to_source_location(file_path, declaration.member_source_positions.value()[index]);
+            }
+            output.values.push_back(std::move(value));
+        }
+
+        return output;
+    }
+
     iris::Statement node_to_statement(
         Module_info const& module_info,
         Parse_tree const& tree,
@@ -2208,6 +2319,13 @@ namespace iris::parser
         else if (expression_type == "Expression_struct")
         {
             expression.data = node_to_expression_struct(statement, module_info, tree, expression_node, output_allocator, temporaries_allocator);
+        }
+        else if (expression_type == "Expression_tagged_union")
+        {
+            expression.data = iris::Tagged_union_expression
+            {
+                .declaration = node_to_tagged_union_declaration(module_info, tree, expression_node, std::nullopt, std::nullopt, output_allocator, temporaries_allocator),
+            };
         }
         else if (expression_type == "Expression_switch")
         {
@@ -3633,6 +3751,13 @@ namespace iris::parser
             {
                 output.case_value = node_to_expression(statement, module_info, tree, expression_node.value(), output_allocator, temporaries_allocator);
             }
+        }
+
+        std::optional<Parse_node> const binding_node = get_child_node(tree, node, "Expression_switch_case_binding");
+        if (binding_node.has_value())
+        {
+            output.binding_name = create_string(get_node_value(tree, binding_node.value()), output_allocator);
+            output.binding_source_position = get_node_start_source_position(binding_node.value());
         }
 
         // The case body is every Statement after the ':', plus the comment extras

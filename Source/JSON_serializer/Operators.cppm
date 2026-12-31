@@ -852,6 +852,25 @@ namespace iris::json::operators
             return output_stream;
         }
 
+        export std::istream& operator>>(std::istream& input_stream, Tagged_union_declaration& value)
+        {
+            JSON data{};
+            input_stream >> data;
+
+            from_json(data, value);
+
+            return input_stream;
+        }
+
+        export std::ostream& operator<<(std::ostream& output_stream, Tagged_union_declaration const& value)
+        {
+            JSON const data = to_json(value);
+
+            output_stream << data.dump(4) << '\n';
+
+            return output_stream;
+        }
+
         export std::istream& operator>>(std::istream& input_stream, Function_condition& value)
         {
             JSON data{};
@@ -1813,6 +1832,25 @@ namespace iris::json::operators
         }
 
         export std::ostream& operator<<(std::ostream& output_stream, Union_expression const& value)
+        {
+            JSON const data = to_json(value);
+
+            output_stream << data.dump(4) << '\n';
+
+            return output_stream;
+        }
+
+        export std::istream& operator>>(std::istream& input_stream, Tagged_union_expression& value)
+        {
+            JSON data{};
+            input_stream >> data;
+
+            from_json(data, value);
+
+            return input_stream;
+        }
+
+        export std::ostream& operator<<(std::ostream& output_stream, Tagged_union_expression const& value)
         {
             JSON const data = to_json(value);
 

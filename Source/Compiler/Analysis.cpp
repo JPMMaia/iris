@@ -2080,6 +2080,10 @@ namespace iris::compiler
                                         return struct_declaration.member_types[member_index];
                                     }
                                 }
+                                else if (std::holds_alternative<iris::Tagged_union_declaration>(storage.data))
+                                {
+                                    return get_member_type(std::get<iris::Tagged_union_declaration>(storage.data), member.member_name);
+                                }
                                 return std::nullopt;
                             }
                         }
@@ -2594,6 +2598,65 @@ namespace iris::compiler
         };
     }
 
+    bool is_tagged_union_type_name(
+        Declaration_database const& declaration_database,
+        std::string_view const module_name,
+        Scope const& scope,
+        iris::Statement const& statement,
+        iris::Expression_index const expression_index
+    )
+    {
+        iris::Expression const& expression = statement.expressions[expression_index.expression_index];
+
+        std::optional<Declaration> declaration = std::nullopt;
+        if (std::holds_alternative<iris::Variable_expression>(expression.data))
+        {
+            std::string_view const name = std::get<iris::Variable_expression>(expression.data).name;
+            if (find_variable_from_scope(scope, name) == nullptr)
+                declaration = find_underlying_declaration(declaration_database, module_name, name);
+        }
+        else if (std::holds_alternative<iris::Access_expression>(expression.data))
+        {
+            iris::Access_expression const& access_expression = std::get<iris::Access_expression>(expression.data);
+            iris::Expression const& module_alias = statement.expressions[access_expression.expression.expression_index];
+            if (std::holds_alternative<iris::Variable_expression>(module_alias.data))
+            {
+                std::string_view const alias_name = std::get<iris::Variable_expression>(module_alias.data).name;
+                if (find_variable_from_scope(scope, alias_name) == nullptr)
+                    declaration = find_underlying_declaration_using_import_alias(declaration_database, module_name, alias_name, access_expression.member_name);
+            }
+        }
+
+        return declaration.has_value() && std::holds_alternative<iris::Tagged_union_declaration const*>(declaration->data);
+    }
+
+    // `Shape.circle` is a value of the tag, and `shape.circle` is the member of the value `shape`.
+    static std::optional<Type_info> get_tagged_union_member_type_info(
+        iris::Tagged_union_declaration const& declaration,
+        std::string_view const member_name,
+        bool const is_type_name,
+        bool const is_mutable
+    )
+    {
+        if (is_type_name)
+        {
+            if (!find_member_index(declaration, member_name).has_value())
+                return std::nullopt;
+
+            return Type_info{ .type = declaration.tag_type, .is_mutable = false };
+        }
+
+        std::optional<iris::Type_reference> member_type = get_member_type(declaration, member_name);
+        if (!member_type.has_value())
+            return std::nullopt;
+
+        return Type_info
+        {
+            .type = std::move(member_type.value()),
+            .is_mutable = is_mutable && member_name != "tag",
+        };
+    }
+
     static std::optional<Type_info> get_access_expression_type_info(
         std::string_view const module_name,
         iris::Function_declaration const* const function_declaration,
@@ -2699,6 +2762,9 @@ namespace iris::compiler
                                 .is_mutable = false,
                             };
                         }
+
+                        if (std::holds_alternative<Tagged_union_declaration const*>(declaration_optional->data))
+                            return get_tagged_union_member_type_info(*std::get<Tagged_union_declaration const*>(declaration_optional->data), data.member_name, true, false);
                     }
                 }
             }
@@ -2898,6 +2964,11 @@ namespace iris::compiler
                         };
                     }
                 }
+                else if (std::holds_alternative<iris::Tagged_union_declaration>(storage.data))
+                {
+                    bool const is_type_name = is_tagged_union_type_name(declaration_database, module_name, scope, statement, data.expression);
+                    return get_tagged_union_member_type_info(std::get<iris::Tagged_union_declaration>(storage.data), data.member_name, is_type_name, type_info->is_mutable);
+                }
             }
             
             std::optional<Declaration> const declaration = find_underlying_declaration(
@@ -2906,6 +2977,14 @@ namespace iris::compiler
             );
             if (!declaration.has_value())
                 return std::nullopt;
+
+            if (std::holds_alternative<Tagged_union_declaration const*>(declaration->data))
+            {
+                bool const is_type_name = is_tagged_union_type_name(declaration_database, module_name, scope, statement, data.expression);
+                std::optional<Type_info> member_type_info = get_tagged_union_member_type_info(*std::get<Tagged_union_declaration const*>(declaration->data), data.member_name, is_type_name, type_info->is_mutable);
+                if (member_type_info.has_value())
+                    return member_type_info;
+            }
 
             std::optional<Type_reference> const member_type = get_declaration_member_type(
                 declaration.value(),
@@ -2989,6 +3068,10 @@ namespace iris::compiler
                     .type = custom_type_reference,
                     .is_mutable = false,
                 };
+            }
+            else if (std::holds_alternative<iris::Tagged_union_declaration>(storage.data))
+            {
+                return get_tagged_union_member_type_info(std::get<iris::Tagged_union_declaration>(storage.data), data.member_name, false, type_info->is_mutable);
             }
         }
 
@@ -3910,6 +3993,10 @@ namespace iris::compiler
                     };
                 }
             }
+            else if (std::holds_alternative<iris::Tagged_union_declaration>(storage.data))
+            {
+                return get_tagged_union_member_type_info(std::get<iris::Tagged_union_declaration>(storage.data), data.member_name, false, pointer_type.is_mutable);
+            }
         }
 
         std::optional<Declaration> const declaration = find_underlying_declaration(declaration_database, left_side_value_type.value());
@@ -3931,10 +4018,12 @@ namespace iris::compiler
             return implicit_function_type;
         }
 
+        bool const is_tag = std::holds_alternative<iris::Tagged_union_declaration const*>(declaration->data) && data.member_name == "tag";
+
         return Type_info
         {
             .type = std::move(member_type.value()),
-            .is_mutable = pointer_type.is_mutable,
+            .is_mutable = pointer_type.is_mutable && !is_tag,
         };
     }
 
@@ -4350,7 +4439,7 @@ namespace iris::compiler
         if (!declaration.has_value())
             return std::nullopt;
 
-        if (std::holds_alternative<iris::Struct_declaration const*>(declaration->data) || std::holds_alternative<iris::Union_declaration const*>(declaration->data) || std::holds_alternative<iris::Type_constructor const*>(declaration->data) || std::holds_alternative<iris::Enum_declaration const*>(declaration->data))
+        if (std::holds_alternative<iris::Struct_declaration const*>(declaration->data) || std::holds_alternative<iris::Union_declaration const*>(declaration->data) || std::holds_alternative<iris::Tagged_union_declaration const*>(declaration->data) || std::holds_alternative<iris::Type_constructor const*>(declaration->data) || std::holds_alternative<iris::Enum_declaration const*>(declaration->data))
         {
             return Type_info
             {
@@ -5254,6 +5343,10 @@ namespace iris::compiler
             std::size_t const member_index = std::distance(union_declaration.member_names.begin(), location);
             return union_declaration.member_types[member_index];
         }
+        else if (std::holds_alternative<iris::Tagged_union_declaration const*>(declaration.data))
+        {
+            return get_member_type(*std::get<iris::Tagged_union_declaration const*>(declaration.data), member_name);
+        }
         else
         {
             return std::nullopt;
@@ -5329,6 +5422,28 @@ namespace iris::compiler
                 };
 
                 members.push_back(std::move(member_info));
+            }
+        }
+        else if (std::holds_alternative<Tagged_union_declaration const*>(declaration.data))
+        {
+            Tagged_union_declaration const& tagged_union = *std::get<Tagged_union_declaration const*>(declaration.data);
+
+            for (std::size_t member_index = 0; member_index < tagged_union.member_types.size(); ++member_index)
+            {
+                if (!tagged_union.member_types[member_index].has_value())
+                    continue;
+
+                members.push_back(
+                    Declaration_member_info
+                    {
+                        .member_name = tagged_union.member_names[member_index],
+                        .member_type = tagged_union.member_types[member_index].value(),
+                        .member_source_position =
+                            tagged_union.member_source_positions.has_value() ?
+                            std::optional<Source_position>{tagged_union.member_source_positions.value()[member_index]} :
+                            std::optional<Source_position>{std::nullopt},
+                    }
+                );
             }
         }
 

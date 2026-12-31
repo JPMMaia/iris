@@ -412,6 +412,25 @@ namespace iris
         friend bool operator==(Union_declaration const&, Union_declaration const&) = default;
     };
 
+    // A union with a tag that says which member is active.
+    export struct Tagged_union_declaration
+    {
+        std::pmr::string name;
+        std::optional<std::pmr::string> unique_name;
+        Type_reference tag_type;
+        // True if the enum of the tag was not written in the source. It is still in the enum declarations of the module.
+        bool is_tag_generated;
+        // No type for a member that carries no data.
+        std::pmr::vector<std::optional<Type_reference>> member_types;
+        std::pmr::vector<std::pmr::string> member_names;
+        std::optional<std::pmr::string> comment;
+        std::pmr::vector<Indexed_comment> member_comments;
+        std::optional<Source_range_location> source_location;
+        std::optional<std::pmr::vector<Source_position>> member_source_positions;
+
+        friend bool operator==(Tagged_union_declaration const&, Tagged_union_declaration const&) = default;
+    };
+
     export struct Function_condition
     {
         std::pmr::string description;
@@ -913,6 +932,9 @@ namespace iris
     export struct Switch_case_expression_pair
     {
         std::optional<Expression_index> case_value;
+        // The name in `case Shape.circle as radius:`.
+        std::optional<std::pmr::string> binding_name;
+        std::optional<Source_position> binding_source_position;
         std::pmr::vector<Statement> statements;
 
         friend bool operator==(Switch_case_expression_pair const&, Switch_case_expression_pair const&) = default;
@@ -969,6 +991,13 @@ namespace iris
         Union_declaration declaration;
 
         friend bool operator==(Union_expression const&, Union_expression const&) = default;
+    };
+
+    export struct Tagged_union_expression
+    {
+        Tagged_union_declaration declaration;
+
+        friend bool operator==(Tagged_union_expression const&, Tagged_union_expression const&) = default;
     };
 
     export struct Variable_declaration_expression
@@ -1048,7 +1077,8 @@ namespace iris
             For_each_expression,
             Pipeline_expression,
             Statement_block_expression,
-            Range_expression
+            Range_expression,
+            Tagged_union_expression
         > ;
 
         Data_type data;
@@ -1131,6 +1161,7 @@ namespace iris
         std::pmr::vector<Global_variable_declaration> global_variable_declarations;
         std::pmr::vector<Struct_declaration> struct_declarations;
         std::pmr::vector<Union_declaration> union_declarations;
+        std::pmr::vector<Tagged_union_declaration> tagged_union_declarations;
         std::pmr::vector<Function_declaration> function_declarations;
         std::pmr::vector<Function_constructor> function_constructors;
         std::pmr::vector<Type_constructor> type_constructors;
@@ -1146,6 +1177,7 @@ namespace iris
     {
         std::pmr::deque<Struct_declaration> struct_declarations;
         std::pmr::deque<Union_declaration> union_declarations;
+        std::pmr::deque<Tagged_union_declaration> tagged_union_declarations;
         std::pmr::deque<Function_declaration> function_declarations;
 
         friend bool operator==(Module_instanced_declarations const&, Module_instanced_declarations const&) = default;
@@ -1200,6 +1232,7 @@ namespace iris
     export std::optional<Lambda_declaration const*> find_lambda_declaration(Module const& module, std::string_view name);
     export std::optional<Struct_declaration const*> find_struct_declaration(Module const& module, std::string_view name);
     export std::optional<Union_declaration const*> find_union_declaration(Module const& module, std::string_view name);
+    export std::optional<Tagged_union_declaration const*> find_tagged_union_declaration(Module const& module, std::string_view name);
 
     export void add_import_usage(
         iris::Module_dependencies& dependencies,

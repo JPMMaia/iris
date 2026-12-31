@@ -490,6 +490,24 @@ namespace iris
 
     export template <typename Function_t>
         bool visit_type_references(
+            iris::Tagged_union_declaration const& declaration,
+            Function_t predicate
+        )
+    {
+        if (visit_type_references(declaration.tag_type, predicate))
+            return true;
+
+        for (std::optional<iris::Type_reference> const& type_reference : declaration.member_types)
+        {
+            if (type_reference.has_value() && visit_type_references(type_reference.value(), predicate))
+                return true;
+        }
+
+        return false;
+    }
+
+    export template <typename Function_t>
+        bool visit_type_references(
             iris::Lambda_declaration const& declaration,
             Function_t predicate
         )
@@ -679,6 +697,11 @@ namespace iris
                 Union_expression const& data = std::get<Union_expression>(expression.data);
                 return visit_type_references(data.declaration, predicate);
             }
+            else if (std::holds_alternative<Tagged_union_expression>(expression.data))
+            {
+                Tagged_union_expression const& data = std::get<Tagged_union_expression>(expression.data);
+                return visit_type_references(data.declaration, predicate);
+            }
             else if (std::holds_alternative<Variable_declaration_with_type_expression>(expression.data))
             {
                 Variable_declaration_with_type_expression const& data = std::get<Variable_declaration_with_type_expression>(expression.data);
@@ -766,6 +789,17 @@ namespace iris
         }
 
         for (Union_declaration const& declaration : declarations.union_declarations)
+        {
+            auto const predicate_with_name = [&](iris::Type_reference const& type_reference) -> bool
+            {
+                return predicate(declaration.name, type_reference);
+            };
+
+            if (visit_type_references(declaration, predicate_with_name))
+                return true;
+        }
+
+        for (Tagged_union_declaration const& declaration : declarations.tagged_union_declarations)
         {
             auto const predicate_with_name = [&](iris::Type_reference const& type_reference) -> bool
             {
@@ -931,7 +965,35 @@ namespace iris
             }
         }
 
+        for (Tagged_union_declaration const& declaration : core_module.export_declarations.tagged_union_declarations)
+        {
+            if (declaration.name == declaration_name)
+            {
+                auto const predicate_with_name = [&](iris::Type_reference const& type_reference) -> bool
+                {
+                    return predicate(declaration.name, type_reference);
+                };
+
+                visit_type_references(declaration, predicate_with_name);
+                return true;
+            }
+        }
+
         for (Union_declaration const& declaration : core_module.internal_declarations.union_declarations)
+        {
+            if (declaration.name == declaration_name)
+            {
+                auto const predicate_with_name = [&](iris::Type_reference const& type_reference) -> bool
+                {
+                    return predicate(declaration.name, type_reference);
+                };
+
+                visit_type_references(declaration, predicate_with_name);
+                return true;
+            }
+        }
+
+        for (Tagged_union_declaration const& declaration : core_module.internal_declarations.tagged_union_declarations)
         {
             if (declaration.name == declaration_name)
             {

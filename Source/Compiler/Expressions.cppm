@@ -68,6 +68,7 @@ namespace iris::compiler
         bool enable_bounds_checks = false;
         bool enable_decimal_overflow_checks = false;
         bool enable_optional_checks = false;
+        bool enable_tagged_union_checks = false;
         std::optional<Source_position> source_position;
         std::span<Global_variable_declaration const* const> globals_being_folded;
         // Immutable Optional variables that an enclosing `if` found to have a value.

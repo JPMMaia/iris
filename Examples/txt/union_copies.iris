@@ -1,0 +1,34 @@
+module Union_copies;
+
+struct Padded
+{
+    small: Uint8 = 0u8;
+    big: Uint32 = 0u32;
+}
+
+// The bytes of 'bytes' are padding in 'padded'.
+export union Data
+{
+    padded: Padded;
+    bytes: Constant_array::<Uint8, 8>;
+}
+
+struct Holder
+{
+    first: Data = { padded: {} };
+    counter: Int32 = 0;
+}
+
+export function get_counter() -> (result: Int32);
+export function use(a: Data, holder: Holder) -> ();
+
+export function select(flag: Bool, a: *Data, b: *Data) -> (result: Data)
+{
+    return flag ? *a : *b;
+}
+
+export function pass(flag: Bool, a: Data, b: Data) -> ()
+{
+    var array: Constant_array::<Data, 2> = [a, select(flag, &a, &b)];
+    use(flag ? a : b, { first: array[1], counter: get_counter() });
+}

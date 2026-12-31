@@ -917,6 +917,38 @@ namespace iris::json
     }
 
     EXPORT template <>
+    JSON to_json(Tagged_union_declaration const& value)
+    {
+        JSON data;
+        data["name"] = to_json(value.name);
+        if (value.unique_name.has_value()) data["unique_name"] = to_json(value.unique_name);
+        data["tag_type"] = to_json(value.tag_type);
+        data["is_tag_generated"] = to_json(value.is_tag_generated);
+        data["member_types"] = to_json(value.member_types);
+        data["member_names"] = to_json(value.member_names);
+        if (value.comment.has_value()) data["comment"] = to_json(value.comment);
+        data["member_comments"] = to_json(value.member_comments);
+        if (value.source_location.has_value()) data["source_location"] = to_json(value.source_location);
+        if (value.member_source_positions.has_value()) data["member_source_positions"] = to_json(value.member_source_positions);
+        return data;
+    }
+
+    EXPORT template <>
+    void from_json(JSON const& data, Tagged_union_declaration& value)
+    {
+        from_json(data.at("name"), value.name);
+        if (data.contains("unique_name")) from_json(data.at("unique_name"), value.unique_name);
+        from_json(data.at("tag_type"), value.tag_type);
+        from_json(data.at("is_tag_generated"), value.is_tag_generated);
+        if (data.contains("member_types")) from_json(data.at("member_types"), value.member_types);
+        if (data.contains("member_names")) from_json(data.at("member_names"), value.member_names);
+        if (data.contains("comment")) from_json(data.at("comment"), value.comment);
+        if (data.contains("member_comments")) from_json(data.at("member_comments"), value.member_comments);
+        if (data.contains("source_location")) from_json(data.at("source_location"), value.source_location);
+        if (data.contains("member_source_positions")) from_json(data.at("member_source_positions"), value.member_source_positions);
+    }
+
+    EXPORT template <>
     JSON to_json(Function_condition const& value)
     {
         JSON data;
@@ -1721,6 +1753,8 @@ namespace iris::json
     {
         JSON data;
         if (value.case_value.has_value()) data["case_value"] = to_json(value.case_value);
+        if (value.binding_name.has_value()) data["binding_name"] = to_json(value.binding_name);
+        if (value.binding_source_position.has_value()) data["binding_source_position"] = to_json(value.binding_source_position);
         data["statements"] = to_json(value.statements);
         return data;
     }
@@ -1729,6 +1763,8 @@ namespace iris::json
     void from_json(JSON const& data, Switch_case_expression_pair& value)
     {
         if (data.contains("case_value")) from_json(data.at("case_value"), value.case_value);
+        if (data.contains("binding_name")) from_json(data.at("binding_name"), value.binding_name);
+        if (data.contains("binding_source_position")) from_json(data.at("binding_source_position"), value.binding_source_position);
         if (data.contains("statements")) from_json(data.at("statements"), value.statements);
     }
 
@@ -1806,6 +1842,20 @@ namespace iris::json
 
     EXPORT template <>
     void from_json(JSON const& data, Union_expression& value)
+    {
+        from_json(data.at("declaration"), value.declaration);
+    }
+
+    EXPORT template <>
+    JSON to_json(Tagged_union_expression const& value)
+    {
+        JSON data;
+        data["declaration"] = to_json(value.declaration);
+        return data;
+    }
+
+    EXPORT template <>
+    void from_json(JSON const& data, Tagged_union_expression& value)
     {
         from_json(data.at("declaration"), value.declaration);
     }
@@ -2020,6 +2070,7 @@ namespace iris::json
         data["global_variable_declarations"] = to_json(value.global_variable_declarations);
         data["struct_declarations"] = to_json(value.struct_declarations);
         data["union_declarations"] = to_json(value.union_declarations);
+        data["tagged_union_declarations"] = to_json(value.tagged_union_declarations);
         data["function_declarations"] = to_json(value.function_declarations);
         data["function_constructors"] = to_json(value.function_constructors);
         data["type_constructors"] = to_json(value.type_constructors);
@@ -2037,6 +2088,7 @@ namespace iris::json
         if (data.contains("global_variable_declarations")) from_json(data.at("global_variable_declarations"), value.global_variable_declarations);
         if (data.contains("struct_declarations")) from_json(data.at("struct_declarations"), value.struct_declarations);
         if (data.contains("union_declarations")) from_json(data.at("union_declarations"), value.union_declarations);
+        if (data.contains("tagged_union_declarations")) from_json(data.at("tagged_union_declarations"), value.tagged_union_declarations);
         if (data.contains("function_declarations")) from_json(data.at("function_declarations"), value.function_declarations);
         if (data.contains("function_constructors")) from_json(data.at("function_constructors"), value.function_constructors);
         if (data.contains("type_constructors")) from_json(data.at("type_constructors"), value.type_constructors);
@@ -2050,6 +2102,7 @@ namespace iris::json
         JSON data;
         data["struct_declarations"] = to_json(value.struct_declarations);
         data["union_declarations"] = to_json(value.union_declarations);
+        data["tagged_union_declarations"] = to_json(value.tagged_union_declarations);
         data["function_declarations"] = to_json(value.function_declarations);
         return data;
     }
@@ -2059,6 +2112,7 @@ namespace iris::json
     {
         if (data.contains("struct_declarations")) from_json(data.at("struct_declarations"), value.struct_declarations);
         if (data.contains("union_declarations")) from_json(data.at("union_declarations"), value.union_declarations);
+        if (data.contains("tagged_union_declarations")) from_json(data.at("tagged_union_declarations"), value.tagged_union_declarations);
         if (data.contains("function_declarations")) from_json(data.at("function_declarations"), value.function_declarations);
     }
 

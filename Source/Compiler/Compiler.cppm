@@ -84,6 +84,8 @@ namespace iris::compiler
         bool enable_decimal_overflow_checks = false;
         // Aborts when .value is read from an empty Optional.
         bool enable_optional_checks = true;
+        // Aborts when a member of a tagged union is accessed and is not the active one.
+        bool enable_tagged_union_checks = true;
         // Generation check on pool handle access. Nothing reads it yet: the switch exists ahead
         // of the handle pools (Plans/memory_safety.md, phase 6), so builds already key on it.
         bool is_test_mode = false;
@@ -195,6 +197,8 @@ namespace iris::compiler
     export struct Preprocessed_modules
     {
         std::pmr::vector<iris::Module> transformed_core_modules;
+        // Copies of the header modules that declare tagged unions, with the declarations of their layout.
+        std::pmr::vector<iris::Module> transformed_header_modules;
         std::pmr::vector<iris::Module const*> sorted_modules;
         Declaration_database declaration_database;
         Lambda_database lambda_database;

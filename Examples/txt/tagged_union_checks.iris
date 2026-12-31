@@ -1,0 +1,22 @@
+module Tagged_union_checks;
+
+export tagged_union Shape
+{
+    none;
+    circle: Float32;
+}
+
+export function read_member(shape: Shape) -> (result: Float32)
+{
+    return shape.circle;
+}
+
+export function write_member(shape: *mutable Shape) -> ()
+{
+    shape->circle = 2.0f32;
+}
+
+export function read_tag(shape: Shape) -> (result: Shape_tag)
+{
+    return shape.tag;
+}

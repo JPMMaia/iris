@@ -546,6 +546,36 @@ namespace iris::binary_serializer
     }
 
     template <>
+    void serialize(Serializer& serializer, Tagged_union_declaration const& value)
+    {
+        serialize(serializer, value.name);
+        serialize(serializer, value.unique_name);
+        serialize(serializer, value.tag_type);
+        serialize(serializer, value.is_tag_generated);
+        serialize(serializer, value.member_types);
+        serialize(serializer, value.member_names);
+        serialize(serializer, value.comment);
+        serialize(serializer, value.member_comments);
+        serialize(serializer, value.source_location);
+        serialize(serializer, value.member_source_positions);
+    }
+
+    template <>
+    void deserialize(Deserializer& deserializer, Tagged_union_declaration& value)
+    {
+        deserialize(deserializer, value.name);
+        deserialize(deserializer, value.unique_name);
+        deserialize(deserializer, value.tag_type);
+        deserialize(deserializer, value.is_tag_generated);
+        deserialize(deserializer, value.member_types);
+        deserialize(deserializer, value.member_names);
+        deserialize(deserializer, value.comment);
+        deserialize(deserializer, value.member_comments);
+        deserialize(deserializer, value.source_location);
+        deserialize(deserializer, value.member_source_positions);
+    }
+
+    template <>
     void serialize(Serializer& serializer, Function_condition const& value)
     {
         serialize(serializer, value.description);
@@ -1259,6 +1289,8 @@ namespace iris::binary_serializer
     void serialize(Serializer& serializer, Switch_case_expression_pair const& value)
     {
         serialize(serializer, value.case_value);
+        serialize(serializer, value.binding_name);
+        serialize(serializer, value.binding_source_position);
         serialize(serializer, value.statements);
     }
 
@@ -1266,6 +1298,8 @@ namespace iris::binary_serializer
     void deserialize(Deserializer& deserializer, Switch_case_expression_pair& value)
     {
         deserialize(deserializer, value.case_value);
+        deserialize(deserializer, value.binding_name);
+        deserialize(deserializer, value.binding_source_position);
         deserialize(deserializer, value.statements);
     }
 
@@ -1333,6 +1367,18 @@ namespace iris::binary_serializer
 
     template <>
     void deserialize(Deserializer& deserializer, Union_expression& value)
+    {
+        deserialize(deserializer, value.declaration);
+    }
+
+    template <>
+    void serialize(Serializer& serializer, Tagged_union_expression const& value)
+    {
+        serialize(serializer, value.declaration);
+    }
+
+    template <>
+    void deserialize(Deserializer& deserializer, Tagged_union_expression& value)
     {
         deserialize(deserializer, value.declaration);
     }
@@ -1524,6 +1570,7 @@ namespace iris::binary_serializer
         serialize(serializer, value.global_variable_declarations);
         serialize(serializer, value.struct_declarations);
         serialize(serializer, value.union_declarations);
+        serialize(serializer, value.tagged_union_declarations);
         serialize(serializer, value.function_declarations);
         serialize(serializer, value.function_constructors);
         serialize(serializer, value.type_constructors);
@@ -1540,6 +1587,7 @@ namespace iris::binary_serializer
         deserialize(deserializer, value.global_variable_declarations);
         deserialize(deserializer, value.struct_declarations);
         deserialize(deserializer, value.union_declarations);
+        deserialize(deserializer, value.tagged_union_declarations);
         deserialize(deserializer, value.function_declarations);
         deserialize(deserializer, value.function_constructors);
         deserialize(deserializer, value.type_constructors);
@@ -1552,6 +1600,7 @@ namespace iris::binary_serializer
     {
         serialize(serializer, value.struct_declarations);
         serialize(serializer, value.union_declarations);
+        serialize(serializer, value.tagged_union_declarations);
         serialize(serializer, value.function_declarations);
     }
 
@@ -1560,6 +1609,7 @@ namespace iris::binary_serializer
     {
         deserialize(deserializer, value.struct_declarations);
         deserialize(deserializer, value.union_declarations);
+        deserialize(deserializer, value.tagged_union_declarations);
         deserialize(deserializer, value.function_declarations);
     }
 

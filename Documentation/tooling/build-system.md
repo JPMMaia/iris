@@ -41,6 +41,7 @@ accept a switch for each check:
 | `--no-decimal-overflow-checks` | Decimal arithmetic overflow (`--decimal-overflow-checks` turns it on) | On in debug builds |
 | `--function-contracts disabled` | Preconditions and postconditions | On |
 | `--no-optional-checks` | Reading `.value` of an empty `Optional` | On |
+| `--no-tagged-union-checks` | Accessing a member of a tagged union that is not the active one | On |
 | `--no-runtime-checks` | All of the above. Overrides the other switches and `iris_presets.json` | — |
 
 `--function-contracts disabled` doesn't affect the `Optional` check: use `--no-optional-checks`.

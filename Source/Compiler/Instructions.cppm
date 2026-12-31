@@ -41,6 +41,20 @@ namespace iris::compiler
         llvm::Module& llvm_module
     );
 
+    // Whether `type` has a union, and loading it as a value loses bytes that can be data of a member of the union.
+    export bool loses_union_bytes_when_loaded(
+        llvm::DataLayout const& llvm_data_layout,
+        llvm::Type* const type
+    );
+
+    // Memory that is written once, before it is loaded. Storing the loaded value copies the bytes from this memory,
+    // wherever the store is.
+    export llvm::AllocaInst* create_unchanging_copy_alloca_instruction(
+        llvm::IRBuilder<>& llvm_builder,
+        llvm::DataLayout const& llvm_data_layout,
+        llvm::Type* const llvm_type
+    );
+
     export llvm::LoadInst* create_load_instruction(
         llvm::IRBuilder<>& llvm_builder,
         llvm::DataLayout const& llvm_data_layout,
@@ -60,6 +74,15 @@ namespace iris::compiler
         llvm::DataLayout const& llvm_data_layout,
         llvm::Value* const value,
         llvm::Value* const pointer
+    );
+
+    // Stores an argument or a result to pass it on, with all bytes of the unions in it.
+    export void create_argument_store_instruction(
+        llvm::IRBuilder<>& llvm_builder,
+        llvm::DataLayout const& llvm_data_layout,
+        llvm::Value* const value,
+        llvm::Value* const pointer,
+        llvm::Align const alignment
     );
 
     export void erase_dead_aggregate_loads(

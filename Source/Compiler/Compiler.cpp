@@ -533,6 +533,7 @@ namespace iris::compiler
                 .enable_bounds_checks = compilation_options.enable_bounds_checks,
                 .enable_decimal_overflow_checks = compilation_options.enable_decimal_overflow_checks,
                 .enable_optional_checks = compilation_options.enable_optional_checks,
+                .enable_tagged_union_checks = compilation_options.enable_tagged_union_checks,
                 .source_position = std::nullopt,
                 .temporaries_allocator = temporaries_allocator,
             };
@@ -2085,8 +2086,30 @@ namespace iris::compiler
             temporaries_allocator
         );
 
-        Declaration_database declaration_database = create_declaration_database();
+        std::pmr::vector<iris::Module> transformed_header_modules{ output_allocator };
+        transformed_header_modules.reserve(header_modules.size());
+
+        std::pmr::vector<iris::Module const*> used_header_modules{ temporaries_allocator };
+        used_header_modules.reserve(header_modules.size());
+
         for (iris::Module const* const header_module : header_modules)
+        {
+            bool const has_tagged_unions =
+                !header_module->export_declarations.tagged_union_declarations.empty() ||
+                !header_module->internal_declarations.tagged_union_declarations.empty();
+            if (!has_tagged_unions)
+            {
+                used_header_modules.push_back(header_module);
+                continue;
+            }
+
+            transformed_header_modules.push_back(*header_module);
+            add_tagged_union_layout_declarations(transformed_header_modules.back());
+            used_header_modules.push_back(&transformed_header_modules.back());
+        }
+
+        Declaration_database declaration_database = create_declaration_database();
+        for (iris::Module const* const header_module : used_header_modules)
             add_declarations(declaration_database, *header_module);
 
         Lambda_database lambda_database;
@@ -2099,7 +2122,7 @@ namespace iris::compiler
 
         std::pmr::vector<iris::Module const*> sorted_so_far{ temporaries_allocator };
         sorted_so_far.reserve(header_modules.size() + sorted_core_modules.size());
-        for (iris::Module const* const header_module : header_modules)
+        for (iris::Module const* const header_module : used_header_modules)
             sorted_so_far.push_back(header_module);
 
         std::pmr::vector<iris::Module> transformed_core_modules{ output_allocator };
@@ -2110,6 +2133,7 @@ namespace iris::compiler
             transformed_core_modules.push_back(*source_module);
             iris::Module& modified = transformed_core_modules.back();
             sorted_so_far.push_back(&modified);
+            add_tagged_union_layout_declarations(modified);
             add_declarations(declaration_database, modified);
 
             if constexpr (g_debug)
@@ -2154,6 +2178,7 @@ namespace iris::compiler
         return Preprocessed_modules
         {
             .transformed_core_modules = std::move(transformed_core_modules),
+            .transformed_header_modules = std::move(transformed_header_modules),
             .sorted_modules = std::move(sorted_so_far),
             .declaration_database = std::move(declaration_database),
             .lambda_database = std::move(lambda_database),

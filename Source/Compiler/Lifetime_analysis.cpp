@@ -927,6 +927,8 @@ namespace iris::compiler
                         return find_member(std::get<iris::Struct_declaration>(storage.data));
                     if (std::holds_alternative<iris::Union_declaration>(storage.data))
                         return find_member(std::get<iris::Union_declaration>(storage.data));
+                    if (std::holds_alternative<iris::Tagged_union_declaration>(storage.data))
+                        return iris::get_member_type(std::get<iris::Tagged_union_declaration>(storage.data), member_name);
                     return std::nullopt;
                 }
 
@@ -937,6 +939,8 @@ namespace iris::compiler
                     return find_member(*std::get<iris::Struct_declaration const*>(declaration->data));
                 if (std::holds_alternative<iris::Union_declaration const*>(declaration->data))
                     return find_member(*std::get<iris::Union_declaration const*>(declaration->data));
+                if (std::holds_alternative<iris::Tagged_union_declaration const*>(declaration->data))
+                    return iris::get_member_type(*std::get<iris::Tagged_union_declaration const*>(declaration->data), member_name);
                 return std::nullopt;
             }
 

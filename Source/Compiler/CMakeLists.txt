@@ -183,6 +183,7 @@ if(BUILD_TESTING)
       "main.tests.cpp"
       "Lifetime_analysis.tests.cpp"
       "Ownership.tests.cpp"
+      "Tagged_union.tests.cpp"
       "Validation.tests.cpp"
       "Validation_code_generation.tests.cpp"
    )

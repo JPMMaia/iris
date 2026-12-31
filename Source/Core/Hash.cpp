@@ -67,6 +67,15 @@ namespace iris
                 return;
             }
         }
+
+        {
+            std::optional<iris::Tagged_union_declaration const*> const declaration = find_tagged_union_declaration(core_module, declaration_name);
+            if (declaration)
+            {
+                update_hash(state, *declaration.value());
+                return;
+            }
+        }
     }
 
     static inline void update_hash(
@@ -481,6 +490,30 @@ namespace iris
 
     void update_hash(
         XXH64_state_t* const state,
+        iris::Tagged_union_declaration const& declaration
+    )
+    {
+        update_hash(state, declaration.name);
+
+        if (declaration.unique_name.has_value())
+            update_hash(state, *declaration.unique_name);
+
+        update_hash(state, declaration.tag_type);
+
+        for (std::optional<iris::Type_reference> const& type_reference : declaration.member_types)
+        {
+            if (type_reference.has_value())
+                update_hash(state, *type_reference);
+            else
+                update_hash(state, std::string_view{"-"});
+        }
+
+        for (std::pmr::string const& member_name : declaration.member_names)
+            update_hash(state, member_name);
+    }
+
+    void update_hash(
+        XXH64_state_t* const state,
         iris::Function_declaration const& declaration
     )
     {
@@ -605,6 +638,21 @@ namespace iris
     XXH64_hash_t hash_union_declaration(
         XXH64_state_t* const state,
         iris::Union_declaration const& declaration
+    )
+    {
+        XXH64_hash_t const seed = 0;
+        if (XXH64_reset(state, seed) == XXH_ERROR)
+            iris::common::print_message_and_exit("Could not reset xxhash state!");
+
+        update_hash(state, declaration);
+
+        XXH64_hash_t const hash = XXH64_digest(state);
+        return hash;
+    }
+
+    XXH64_hash_t hash_tagged_union_declaration(
+        XXH64_state_t* const state,
+        iris::Tagged_union_declaration const& declaration
     )
     {
         XXH64_hash_t const seed = 0;
@@ -751,9 +799,21 @@ namespace iris
             map.insert(std::make_pair(declaration.name, hash));
         }
 
+        for (Tagged_union_declaration const& declaration : core_module.export_declarations.tagged_union_declarations)
+        {
+            XXH64_hash_t const hash = hash_tagged_union_declaration(state, declaration);
+            map.insert(std::make_pair(declaration.name, hash));
+        }
+
         for (Union_declaration const& declaration : core_module.internal_declarations.union_declarations)
         {
             XXH64_hash_t const hash = hash_union_declaration(state, declaration);
+            map.insert(std::make_pair(declaration.name, hash));
+        }
+
+        for (Tagged_union_declaration const& declaration : core_module.internal_declarations.tagged_union_declarations)
+        {
+            XXH64_hash_t const hash = hash_tagged_union_declaration(state, declaration);
             map.insert(std::make_pair(declaration.name, hash));
         }
 

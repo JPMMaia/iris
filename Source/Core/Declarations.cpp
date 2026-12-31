@@ -169,6 +169,11 @@ namespace iris
             declarations.function_constructors,
             declarations.type_constructors
         );
+
+        // After the structs, because the struct with the layout of a tagged union has the same name.
+        Declaration_map& map = database.map[module_name.data()];
+        for (Tagged_union_declaration const& declaration : declarations.tagged_union_declarations)
+            map.insert_or_assign(declaration.name, Declaration{ .data = &declaration, .module_name = std::pmr::string{ module_name }, .is_export = are_export});
     }
 
     void add_declarations(
@@ -608,7 +613,7 @@ namespace iris
                     return std::nullopt;
 
                 return evaluate_enum_member(
-                    find_underlying_declaration_using_import_alias(parameters.database, parameters.module_name, std::get<Variable_expression>(module_alias.data).name, enum_access.member_name),
+                    find_enum_or_tag_enum(parameters.database, find_underlying_declaration_using_import_alias(parameters.database, parameters.module_name, std::get<Variable_expression>(module_alias.data).name, enum_access.member_name)),
                     access.member_name,
                     parameters
                 );
@@ -620,8 +625,8 @@ namespace iris
             std::string_view const left_name = std::get<Variable_expression>(left.data).name;
 
             // `Kind.Circle`
-            std::optional<Declaration> const enum_declaration = find_underlying_declaration(parameters.database, parameters.module_name, left_name);
-            if (enum_declaration.has_value() && std::holds_alternative<Enum_declaration const*>(enum_declaration->data))
+            std::optional<Declaration> const enum_declaration = find_enum_or_tag_enum(parameters.database, find_underlying_declaration(parameters.database, parameters.module_name, left_name));
+            if (enum_declaration.has_value())
                 return evaluate_enum_member(enum_declaration, access.member_name, parameters);
 
             // `alias.g_constant`
@@ -676,7 +681,8 @@ namespace iris
                 declaration = find_underlying_declaration_using_import_alias(database, module_name, module_alias->name, type_access->member_name);
         }
 
-        if (!declaration.has_value() || !std::holds_alternative<Enum_declaration const*>(declaration->data))
+        declaration = find_enum_or_tag_enum(database, declaration);
+        if (!declaration.has_value())
             return false;
 
         std::pmr::vector<Enum_value> const& values = std::get<Enum_declaration const*>(declaration->data)->values;
@@ -728,6 +734,145 @@ namespace iris
         return numbers;
     }
 
+    std::optional<Declaration> find_tag_enum(
+        Declaration_database const& database,
+        std::optional<Declaration> const& tagged_union_declaration
+    )
+    {
+        if (!tagged_union_declaration.has_value() || !std::holds_alternative<Tagged_union_declaration const*>(tagged_union_declaration->data))
+            return std::nullopt;
+
+        std::optional<Declaration> tag_declaration = find_underlying_declaration(database, std::get<Tagged_union_declaration const*>(tagged_union_declaration->data)->tag_type);
+        if (!tag_declaration.has_value() || !std::holds_alternative<Enum_declaration const*>(tag_declaration->data))
+            return std::nullopt;
+
+        return tag_declaration;
+    }
+
+    std::optional<Declaration> find_enum_or_tag_enum(
+        Declaration_database const& database,
+        std::optional<Declaration> const& declaration
+    )
+    {
+        if (declaration.has_value() && std::holds_alternative<Enum_declaration const*>(declaration->data))
+            return declaration;
+
+        return find_tag_enum(database, declaration);
+    }
+
+    Tagged_union_declaration const* find_tagged_union(
+        Declaration_database const& database,
+        Type_reference const& type_reference
+    )
+    {
+        std::optional<Declaration> const declaration = find_underlying_declaration(database, type_reference);
+        if (!declaration.has_value() || !std::holds_alternative<Tagged_union_declaration const*>(declaration->data))
+            return nullptr;
+
+        return std::get<Tagged_union_declaration const*>(declaration->data);
+    }
+
+    std::optional<std::size_t> find_member_index(
+        Tagged_union_declaration const& declaration,
+        std::string_view const member_name
+    )
+    {
+        auto const location = std::find(declaration.member_names.begin(), declaration.member_names.end(), member_name);
+        if (location == declaration.member_names.end())
+            return std::nullopt;
+
+        return static_cast<std::size_t>(std::distance(declaration.member_names.begin(), location));
+    }
+
+    std::optional<Type_reference> get_member_type(
+        Tagged_union_declaration const& declaration,
+        std::string_view const member_name
+    )
+    {
+        if (member_name == "tag")
+            return declaration.tag_type;
+
+        std::optional<std::size_t> const member_index = find_member_index(declaration, member_name);
+        return member_index.has_value() ? declaration.member_types[member_index.value()] : std::nullopt;
+    }
+
+    std::pmr::vector<Type_reference> get_data_member_types(
+        Tagged_union_declaration const& declaration
+    )
+    {
+        std::pmr::vector<Type_reference> types;
+        for (std::optional<Type_reference> const& type : declaration.member_types)
+        {
+            if (type.has_value())
+                types.push_back(type.value());
+        }
+        return types;
+    }
+
+    static std::pmr::string get_tagged_union_value_name(std::string_view const tagged_union_name)
+    {
+        return std::pmr::string{ std::format("{}__value", tagged_union_name) };
+    }
+
+    Struct_declaration create_tagged_union_struct_declaration(
+        std::string_view const module_name,
+        Tagged_union_declaration const& declaration
+    )
+    {
+        Struct_declaration output{ .is_packed = false, .is_literal = false };
+        output.name = declaration.name;
+        output.unique_name = declaration.unique_name;
+        output.member_types = { declaration.tag_type, create_custom_type_reference(module_name, get_tagged_union_value_name(declaration.name)) };
+        output.member_names = { "tag", "value" };
+        output.member_bit_fields = { std::nullopt, std::nullopt };
+        output.member_default_values = { Statement{}, Statement{} };
+        output.source_location = declaration.source_location;
+        return output;
+    }
+
+    Union_declaration create_tagged_union_value_declaration(
+        Tagged_union_declaration const& declaration
+    )
+    {
+        Union_declaration output{};
+        output.name = get_tagged_union_value_name(declaration.name);
+        if (declaration.unique_name.has_value())
+            output.unique_name = get_tagged_union_value_name(declaration.unique_name.value());
+        output.source_location = declaration.source_location;
+        if (declaration.member_source_positions.has_value())
+            output.member_source_positions.emplace();
+
+        for (std::size_t index = 0; index < declaration.member_types.size(); ++index)
+        {
+            if (!declaration.member_types[index].has_value())
+                continue;
+
+            output.member_types.push_back(declaration.member_types[index].value());
+            output.member_names.push_back(declaration.member_names[index]);
+            if (declaration.member_source_positions.has_value())
+                output.member_source_positions->push_back(declaration.member_source_positions.value()[index]);
+        }
+
+        return output;
+    }
+
+    void add_tagged_union_layout_declarations(
+        Module& core_module
+    )
+    {
+        auto const add_to = [&](auto& declarations) -> void
+        {
+            for (Tagged_union_declaration const& declaration : declarations.tagged_union_declarations)
+            {
+                declarations.struct_declarations.push_back(create_tagged_union_struct_declaration(core_module.name, declaration));
+                declarations.union_declarations.push_back(create_tagged_union_value_declaration(declaration));
+            }
+        };
+
+        add_to(core_module.export_declarations);
+        add_to(core_module.internal_declarations);
+    }
+
     std::optional<Declaration> find_declaration_in_instanced_module_declarations(
         iris::Module_instanced_declarations const& declarations,
         std::string_view const module_name,
@@ -763,6 +908,9 @@ namespace iris
             return declaration;
 
         if (std::optional<Declaration> declaration = find_declaration_in_list(declarations.union_declarations); declaration.has_value())
+            return declaration;
+
+        if (std::optional<Declaration> declaration = find_declaration_in_list(declarations.tagged_union_declarations); declaration.has_value())
             return declaration;
 
         return std::nullopt;
@@ -1160,6 +1308,12 @@ namespace iris
         if (std::holds_alternative<Union_declaration const*>(declaration->data))
             return get_member_type(std::get<Union_declaration const*>(declaration->data)->member_types);
 
+        if (std::holds_alternative<Tagged_union_declaration const*>(declaration->data))
+        {
+            Tagged_union_declaration const& tagged_union = *std::get<Tagged_union_declaration const*>(declaration->data);
+            return member_index < tagged_union.member_types.size() ? tagged_union.member_types[member_index] : std::nullopt;
+        }
+
         // Until the instantiate pass runs, a type instance only has its type constructor.
         if (std::holds_alternative<Type_constructor const*>(declaration->data))
         {
@@ -1427,6 +1581,12 @@ namespace iris
         else if (std::holds_alternative<Union_declaration const*>(declaration.data))
         {
             Union_declaration const& data = *std::get<Union_declaration const*>(declaration.data);
+            if (data.unique_name.has_value())
+                return data.unique_name.value();
+        }
+        else if (std::holds_alternative<Tagged_union_declaration const*>(declaration.data))
+        {
+            Tagged_union_declaration const& data = *std::get<Tagged_union_declaration const*>(declaration.data);
             if (data.unique_name.has_value())
                 return data.unique_name.value();
         }

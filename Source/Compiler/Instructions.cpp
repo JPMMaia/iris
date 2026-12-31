@@ -89,6 +89,64 @@ namespace iris::compiler
         }
     }
 
+    // The number of bytes of `type` that a load reads into a value. The rest is padding.
+    static std::uint64_t get_loaded_size_in_bytes(llvm::DataLayout const& llvm_data_layout, llvm::Type* const type)
+    {
+        if (llvm::StructType* const struct_type = llvm::dyn_cast<llvm::StructType>(type))
+        {
+            std::uint64_t size = 0;
+            for (llvm::Type* const element_type : struct_type->elements())
+                size += get_loaded_size_in_bytes(llvm_data_layout, element_type);
+            return size;
+        }
+
+        if (llvm::ArrayType* const array_type = llvm::dyn_cast<llvm::ArrayType>(type))
+            return array_type->getNumElements() * get_loaded_size_in_bytes(llvm_data_layout, array_type->getElementType());
+
+        return llvm_data_layout.getTypeStoreSize(type);
+    }
+
+    bool loses_union_bytes_when_loaded(llvm::DataLayout const& llvm_data_layout, llvm::Type* const type)
+    {
+        if (llvm::ArrayType* const array_type = llvm::dyn_cast<llvm::ArrayType>(type))
+            return loses_union_bytes_when_loaded(llvm_data_layout, array_type->getElementType());
+
+        llvm::StructType* const struct_type = llvm::dyn_cast<llvm::StructType>(type);
+        if (struct_type == nullptr || struct_type->isOpaque())
+            return false;
+
+        // The name that clang gives to the type of a union.
+        if (struct_type->hasName() && struct_type->getName().starts_with("union."))
+            return get_loaded_size_in_bytes(llvm_data_layout, struct_type) < llvm_data_layout.getTypeAllocSize(struct_type).getFixedValue();
+
+        for (llvm::Type* const element_type : struct_type->elements())
+        {
+            if (loses_union_bytes_when_loaded(llvm_data_layout, element_type))
+                return true;
+        }
+
+        return false;
+    }
+
+    static constexpr char const* g_unchanging_copy_metadata = "iris.unchanging_copy";
+
+    llvm::AllocaInst* create_unchanging_copy_alloca_instruction(
+        llvm::IRBuilder<>& llvm_builder,
+        llvm::DataLayout const& llvm_data_layout,
+        llvm::Type* const llvm_type
+    )
+    {
+        llvm::AllocaInst* const copy = create_alloca_instruction(llvm_builder, llvm_data_layout, *llvm_builder.GetInsertBlock()->getParent(), llvm_type);
+        copy->setMetadata(g_unchanging_copy_metadata, llvm::MDNode::get(llvm_builder.getContext(), {}));
+        return copy;
+    }
+
+    static bool is_load_of_unchanging_copy(llvm::LoadInst const& load)
+    {
+        llvm::AllocaInst const* const alloca_instruction = llvm::dyn_cast<llvm::AllocaInst>(load.getPointerOperand());
+        return alloca_instruction != nullptr && alloca_instruction->getMetadata(g_unchanging_copy_metadata) != nullptr;
+    }
+
     llvm::LoadInst* create_load_instruction(
         llvm::IRBuilder<>& llvm_builder,
         llvm::DataLayout const& llvm_data_layout,
@@ -103,6 +161,18 @@ namespace iris::compiler
             return nullptr;
 
         llvm::Align const type_alignment = llvm_data_layout.getABITypeAlign(llvm_type);
+
+        // The type of a union is the type of its largest member. The padding of that member can be data of another
+        // one, and a loaded value does not have it. So the value is loaded from a copy that nothing else writes to,
+        // and create_store_instruction copies the bytes from there.
+        bool const is_unchanging_copy = llvm::isa<llvm::AllocaInst>(pointer) && llvm::cast<llvm::AllocaInst>(pointer)->getMetadata(g_unchanging_copy_metadata) != nullptr;
+        if (!is_unchanging_copy && loses_union_bytes_when_loaded(llvm_data_layout, llvm_type))
+        {
+            llvm::AllocaInst* const copy = create_unchanging_copy_alloca_instruction(llvm_builder, llvm_data_layout, llvm_type);
+            llvm_builder.CreateMemCpy(copy, type_alignment, pointer, type_alignment, llvm_data_layout.getTypeAllocSize(llvm_type).getFixedValue());
+            return llvm_builder.CreateAlignedLoad(llvm_type, copy, type_alignment);
+        }
+
         llvm::LoadInst* const instruction = llvm_builder.CreateAlignedLoad(llvm_type, pointer, type_alignment);
         return instruction;
     }
@@ -204,12 +274,27 @@ namespace iris::compiler
             if (llvm::Constant const* const constant = llvm::dyn_cast<llvm::Constant>(value); constant != nullptr && constant->isNullValue())
                 return create_memset_to_0_call(llvm_builder, pointer, size_in_bytes, type_alignment);
 
-            if (llvm::LoadInst* const load = llvm::dyn_cast<llvm::LoadInst>(value); load != nullptr && is_source_unchanged_since(llvm_builder, *load))
+            if (llvm::LoadInst* const load = llvm::dyn_cast<llvm::LoadInst>(value); load != nullptr && (is_load_of_unchanging_copy(*load) || is_source_unchanged_since(llvm_builder, *load)))
                 return llvm_builder.CreateMemCpy(pointer, type_alignment, load->getPointerOperand(), load->getAlign(), size_in_bytes);
         }
 
         llvm::StoreInst* const instruction = llvm_builder.CreateAlignedStore(value, pointer, type_alignment);
         return instruction;
+    }
+
+    void create_argument_store_instruction(
+        llvm::IRBuilder<>& llvm_builder,
+        llvm::DataLayout const& llvm_data_layout,
+        llvm::Value* const value,
+        llvm::Value* const pointer,
+        llvm::Align const alignment
+    )
+    {
+        llvm::LoadInst* const load = llvm::dyn_cast<llvm::LoadInst>(value);
+        if (load != nullptr && is_load_of_unchanging_copy(*load))
+            create_store_instruction(llvm_builder, llvm_data_layout, value, pointer);
+        else
+            llvm_builder.CreateAlignedStore(value, pointer, alignment);
     }
 
     // Loads left without users once their stores became copies. They are erased only after the whole

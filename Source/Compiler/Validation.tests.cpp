@@ -6341,7 +6341,7 @@ function complete(value: My_enum) -> ()
     {
     case My_alias.A:
         break;
-    case (My_enum.B):
+    case My_enum.B:
     case My_enum.Also_c:
     }
 }

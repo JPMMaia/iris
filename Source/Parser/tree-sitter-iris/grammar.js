@@ -32,6 +32,7 @@ module.exports = grammar({
       $.Lambda,
       $.Struct,
       $.Union,
+      $.Tagged_union,
       $.Function,
       $.Type_constructor,
       $.Function_constructor,
@@ -98,6 +99,13 @@ module.exports = grammar({
     Union_member: $ => seq($.Union_member_name, ":", $.Union_member_type, ";"),
     Union_member_name: $ => $.Identifier,
     Union_member_type: $ => $.Type,
+    Tagged_union: $ => seq("tagged_union", $.Tagged_union_name, optional(seq(":", $.Tagged_union_tag_type)), $.Tagged_union_members),
+    Tagged_union_name: $ => $.Identifier,
+    Tagged_union_tag_type: $ => $.Type,
+    Tagged_union_members: $ => seq("{", repeat($.Tagged_union_member), "}"),
+    Tagged_union_member: $ => seq($.Tagged_union_member_name, optional(seq(":", $.Tagged_union_member_type)), ";"),
+    Tagged_union_member_name: $ => $.Identifier,
+    Tagged_union_member_type: $ => $.Type,
     Lambda: $ => seq("lambda", $.Lambda_name, $.Lambda_input_parameters, "->", $.Lambda_output_parameters, ";"),
     Lambda_name: $ => $.Identifier,
     Lambda_input_parameters: $ => seq("(", optional(seq($.Lambda_parameter, repeat(seq(",", $.Lambda_parameter)))), ")"),
@@ -173,6 +181,7 @@ module.exports = grammar({
       $.Expression_ternary_condition,
       $.Expression_unary,
       $.Expression_union,
+      $.Expression_tagged_union,
       $.Expression_variable,
     ),
     Generic_expression_or_instantiate: $ => choice(
@@ -307,19 +316,22 @@ module.exports = grammar({
     Expression_switch: $ => seq("switch", $.Generic_expression, $.Expression_switch_cases),
     Expression_switch_cases: $ => seq("{", repeat($.Expression_switch_case), "}"),
     Expression_switch_case: $ => choice(
-      seq("case", $.Expression_switch_case_value, ":", repeat($.Statement)),
+      seq("case", $.Expression_switch_case_value, optional(seq("as", $.Expression_switch_case_binding)), ":", repeat($.Statement)),
       seq("default", ":", repeat($.Statement))
     ),
-    Expression_switch_case_value: $ => choice(
+    // In `case Shape.circle as radius:`, `as` is not a cast.
+    Expression_switch_case_value: $ => prec(1, choice(
       $.Expression_access,
       $.Expression_constant,
       $.Expression_variable
-    ),
+    )),
+    Expression_switch_case_binding: $ => $.Identifier,
     Expression_type: $ => seq(optional("mutable"), $.Type),
     Expression_ternary_condition: $ => prec.right(0, seq($.Generic_expression, "?", $.Generic_expression, ":", $.Generic_expression)),
     Expression_unary: $ => prec.right(12, seq($.Expression_unary_symbol, $.Generic_expression)),
     Expression_unary_symbol: $ => choice("!", "~", "-", "&", "*", "move"),
     Expression_union: $ => seq("union", $.Union_members),
+    Expression_tagged_union: $ => seq("tagged_union", ":", $.Tagged_union_tag_type, $.Tagged_union_members),
     Expression_variable: $ => $.Variable_name,
     Expression_variable_declaration: $ => seq($.Expression_variable_mutability, $.Variable_name, "=", $.Generic_expression),
     Expression_variable_declaration_with_type: $ => seq($.Expression_variable_mutability, $.Variable_name, ":", $.Expression_variable_declaration_type, "=", $.Generic_expression_or_instantiate),

@@ -276,6 +276,7 @@ namespace iris::compiler
         add_key_token(codegen_key_builder, compilation_options.enable_bounds_checks);
         add_key_token(codegen_key_builder, compilation_options.enable_decimal_overflow_checks);
         add_key_token(codegen_key_builder, compilation_options.enable_optional_checks);
+        add_key_token(codegen_key_builder, compilation_options.enable_tagged_union_checks);
         add_key_token(codegen_key_builder, compilation_options.is_test_mode);
 
         std::uint64_t const codegen_identity = finish_cache_key(codegen_key_builder);
@@ -341,6 +342,7 @@ namespace iris::compiler
                 {"enable_bounds_checks", compilation_options.enable_bounds_checks},
                 {"enable_decimal_overflow_checks", compilation_options.enable_decimal_overflow_checks},
                 {"enable_optional_checks", compilation_options.enable_optional_checks},
+                {"enable_tagged_union_checks", compilation_options.enable_tagged_union_checks},
                 {"is_test_mode", compilation_options.is_test_mode},
             };
         }
@@ -678,6 +680,7 @@ namespace iris::compiler
             {
                 add_names(declarations->struct_declarations);
                 add_names(declarations->union_declarations);
+                add_names(declarations->tagged_union_declarations);
             }
         }
 

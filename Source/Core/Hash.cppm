@@ -75,6 +75,11 @@ namespace iris
 
     void update_hash(
         XXH64_state_t* const state,
+        iris::Tagged_union_declaration const& declaration
+    );
+
+    void update_hash(
+        XXH64_state_t* const state,
         iris::Function_declaration const& declaration
     );
 
@@ -119,6 +124,11 @@ namespace iris
     export XXH64_hash_t hash_union_declaration(
         XXH64_state_t* const state,
         iris::Union_declaration const& declaration
+    );
+
+    export XXH64_hash_t hash_tagged_union_declaration(
+        XXH64_state_t* const state,
+        iris::Tagged_union_declaration const& declaration
     );
 
     export XXH64_hash_t hash_function_declaration(

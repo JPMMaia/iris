@@ -162,6 +162,10 @@
           "named": true
         },
         {
+          "type": "Tagged_union",
+          "named": true
+        },
+        {
           "type": "Type_constructor",
           "named": true
         },
@@ -1392,11 +1396,30 @@
       "required": false,
       "types": [
         {
+          "type": "Expression_switch_case_binding",
+          "named": true
+        },
+        {
           "type": "Expression_switch_case_value",
           "named": true
         },
         {
           "type": "Statement",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
+    "type": "Expression_switch_case_binding",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": false,
+      "required": true,
+      "types": [
+        {
+          "type": "Identifier",
           "named": true
         }
       ]
@@ -1435,6 +1458,25 @@
       "types": [
         {
           "type": "Expression_switch_case",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
+    "type": "Expression_tagged_union",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": true,
+      "required": true,
+      "types": [
+        {
+          "type": "Tagged_union_members",
+          "named": true
+        },
+        {
+          "type": "Tagged_union_tag_type",
           "named": true
         }
       ]
@@ -2166,6 +2208,10 @@
           "named": true
         },
         {
+          "type": "Expression_tagged_union",
+          "named": true
+        },
+        {
           "type": "Expression_ternary_condition",
           "named": true
         },
@@ -2868,6 +2914,123 @@
     }
   },
   {
+    "type": "Tagged_union",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": true,
+      "required": true,
+      "types": [
+        {
+          "type": "Tagged_union_members",
+          "named": true
+        },
+        {
+          "type": "Tagged_union_name",
+          "named": true
+        },
+        {
+          "type": "Tagged_union_tag_type",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
+    "type": "Tagged_union_member",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": true,
+      "required": true,
+      "types": [
+        {
+          "type": "Tagged_union_member_name",
+          "named": true
+        },
+        {
+          "type": "Tagged_union_member_type",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
+    "type": "Tagged_union_member_name",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": false,
+      "required": true,
+      "types": [
+        {
+          "type": "Identifier",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
+    "type": "Tagged_union_member_type",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": false,
+      "required": true,
+      "types": [
+        {
+          "type": "Type",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
+    "type": "Tagged_union_members",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": true,
+      "required": false,
+      "types": [
+        {
+          "type": "Tagged_union_member",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
+    "type": "Tagged_union_name",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": false,
+      "required": true,
+      "types": [
+        {
+          "type": "Identifier",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
+    "type": "Tagged_union_tag_type",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": false,
+      "required": true,
+      "types": [
+        {
+          "type": "Type",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
     "type": "Type",
     "named": true,
     "fields": {},
@@ -3532,6 +3695,10 @@
   },
   {
     "type": "switch",
+    "named": false
+  },
+  {
+    "type": "tagged_union",
     "named": false
   },
   {

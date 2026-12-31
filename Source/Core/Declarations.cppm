@@ -26,7 +26,8 @@ namespace iris
             Lambda_declaration const*,
             Struct_declaration const*,
             Type_constructor const*,
-            Union_declaration const*
+            Union_declaration const*,
+            Tagged_union_declaration const*
         >;
 
         Data_type data;
@@ -41,7 +42,8 @@ namespace iris
             Enum_declaration,
             Function_declaration,
             Struct_declaration,
-            Union_declaration
+            Union_declaration,
+            Tagged_union_declaration
         >;
 
         Data_type data;
@@ -184,12 +186,63 @@ namespace iris
         Expression_index const expression_index
     );
 
-    // Whether the expression names a value of an enum, such as `Kind.Circle` or `alias.Kind.Circle`.
+    // Whether the expression names a value of an enum, such as `Kind.Circle` or `alias.Kind.Circle`. The members of a
+    // tagged union are values of its tag.
     export bool is_enum_member_expression(
         Declaration_database const& database,
         std::string_view const module_name,
         Statement const& statement,
         Expression_index const expression_index
+    );
+
+    // The enum that holds the tag. Nullopt if the declaration is not a tagged union, or its tag is not an enum.
+    export std::optional<Declaration> find_tag_enum(
+        Declaration_database const& database,
+        std::optional<Declaration> const& tagged_union_declaration
+    );
+
+    // The declaration itself if it is an enum, or the enum of the tag if it is a tagged union.
+    export std::optional<Declaration> find_enum_or_tag_enum(
+        Declaration_database const& database,
+        std::optional<Declaration> const& declaration
+    );
+
+    export Tagged_union_declaration const* find_tagged_union(
+        Declaration_database const& database,
+        Type_reference const& type_reference
+    );
+
+    export std::optional<std::size_t> find_member_index(
+        Tagged_union_declaration const& declaration,
+        std::string_view const member_name
+    );
+
+    // The type of `shape.tag` or `shape.circle`. Nullopt for a member that carries no data.
+    export std::optional<Type_reference> get_member_type(
+        Tagged_union_declaration const& declaration,
+        std::string_view const member_name
+    );
+
+    // The types of the members that carry data.
+    export std::pmr::vector<Type_reference> get_data_member_types(
+        Tagged_union_declaration const& declaration
+    );
+
+    // A tagged union has the memory layout of a struct with the members `tag` and `value`. The type of `value` is a
+    // union with the members that carry data.
+    export Struct_declaration create_tagged_union_struct_declaration(
+        std::string_view const module_name,
+        Tagged_union_declaration const& declaration
+    );
+
+    export Union_declaration create_tagged_union_value_declaration(
+        Tagged_union_declaration const& declaration
+    );
+
+    // Adds the struct and the union above for each tagged union of the module. Only code generation needs them. Looking
+    // for the name of the tagged union still finds the tagged union.
+    export void add_tagged_union_layout_declarations(
+        Module& core_module
     );
 
     export std::optional<Declaration> find_declaration_in_instanced_module_declarations(

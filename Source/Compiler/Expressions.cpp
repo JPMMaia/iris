@@ -128,6 +128,7 @@ namespace iris::compiler
             .enable_bounds_checks = parameters.enable_bounds_checks,
             .enable_decimal_overflow_checks = parameters.enable_decimal_overflow_checks,
             .enable_optional_checks = parameters.enable_optional_checks,
+            .enable_tagged_union_checks = parameters.enable_tagged_union_checks,
             .source_position = parameters.source_position,
             .globals_being_folded = parameters.globals_being_folded,
             .temporaries_allocator = parameters.temporaries_allocator,
@@ -1060,6 +1061,13 @@ namespace iris::compiler
         Expression_parameters const& parameters
     );
 
+    static void create_check_instructions(
+        llvm::Value* const is_valid,
+        std::string_view const block_name,
+        std::string_view const error_message,
+        Expression_parameters const& parameters
+    );
+
     Value_and_type create_dereference_and_access_expression_value(
         Dereference_and_access_expression const& dereference_and_access_expression,
         Statement const& statement,
@@ -1155,6 +1163,102 @@ namespace iris::compiler
             names.push_back(name);
     }
 
+    static Value_and_type access_tag_value(
+        Declaration const& tagged_union_declaration,
+        std::string_view const member_name,
+        Expression_parameters const& parameters
+    )
+    {
+        std::optional<Declaration> const tag_enum = find_tag_enum(parameters.declaration_database, tagged_union_declaration);
+        if (!tag_enum.has_value())
+            throw Compile_error{ "Could not find the enum of the tag of a tagged union!", parameters.source_position };
+
+        return access_enum_value(
+            tag_enum->module_name,
+            *std::get<Enum_declaration const*>(tag_enum->data),
+            member_name,
+            parameters.enum_value_constants,
+            parameters.source_position
+        );
+    }
+
+    static Value_and_type create_access_tagged_union_part(
+        Value_and_type const& left_hand_side,
+        Declaration const& tagged_union_declaration,
+        std::string_view const part_name,
+        Expression_parameters const& parameters
+    )
+    {
+        Tagged_union_declaration const& tagged_union = *std::get<Tagged_union_declaration const*>(tagged_union_declaration.data);
+        return create_access_struct_member(
+            left_hand_side,
+            part_name,
+            tagged_union_declaration.module_name,
+            create_tagged_union_struct_declaration(tagged_union_declaration.module_name, tagged_union),
+            parameters
+        );
+    }
+
+    // The place of a member that carries data, without checking that it is the active one.
+    static Value_and_type create_access_tagged_union_member_without_check(
+        Value_and_type const& left_hand_side,
+        Declaration const& tagged_union_declaration,
+        std::string_view const member_name,
+        Expression_parameters const& parameters
+    )
+    {
+        return create_access_union_member(
+            create_access_tagged_union_part(left_hand_side, tagged_union_declaration, "value", parameters),
+            member_name,
+            tagged_union_declaration.module_name,
+            create_tagged_union_value_declaration(*std::get<Tagged_union_declaration const*>(tagged_union_declaration.data)),
+            parameters
+        );
+    }
+
+    static llvm::Value* load_tag(
+        Value_and_type const& left_hand_side,
+        Declaration const& tagged_union_declaration,
+        Expression_parameters const& parameters
+    )
+    {
+        Value_and_type const tag = create_access_tagged_union_part(left_hand_side, tagged_union_declaration, "tag", parameters);
+        llvm::Type* const tag_llvm_type = type_reference_to_llvm_type(parameters.llvm_context, parameters.llvm_data_layout, tag.type.value(), parameters.type_database);
+        return create_load_instruction(parameters.llvm_builder, parameters.llvm_data_layout, tag_llvm_type, tag.value);
+    }
+
+    // `shape.tag` or `shape.circle`, where `left_hand_side` is the place of `shape`.
+    static Value_and_type create_access_tagged_union_member(
+        Value_and_type const& left_hand_side,
+        Declaration const& tagged_union_declaration,
+        std::string_view const member_name,
+        Expression_parameters const& parameters
+    )
+    {
+        if (member_name == "tag")
+            return create_access_tagged_union_part(left_hand_side, tagged_union_declaration, "tag", parameters);
+
+        if (parameters.enable_tagged_union_checks && parameters.llvm_parent_function != nullptr)
+        {
+            Tagged_union_declaration const& tagged_union = *std::get<Tagged_union_declaration const*>(tagged_union_declaration.data);
+            std::string const error_message = std::format(
+                "Accessed '.{0}' of a '{1}' that does not hold '{0}' in '{2}.{3}'!",
+                member_name,
+                tagged_union.name,
+                parameters.core_module.name,
+                parameters.function_declaration.has_value() && *parameters.function_declaration ? (*parameters.function_declaration)->name : "?"
+            );
+
+            llvm::Value* const is_active = parameters.llvm_builder.CreateICmpEQ(
+                load_tag(left_hand_side, tagged_union_declaration, parameters),
+                access_tag_value(tagged_union_declaration, member_name, parameters).value
+            );
+            create_check_instructions(is_active, "tagged_union_check", error_message, parameters);
+        }
+
+        return create_access_tagged_union_member_without_check(left_hand_side, tagged_union_declaration, member_name, parameters);
+    }
+
     Value_and_type create_access_expression_value(
         Access_expression const& expression,
         Statement const& statement,
@@ -1217,6 +1321,15 @@ namespace iris::compiler
                         .name = expression.member_name,
                         .value = nullptr,
                         .type = std::move(type)
+                    };
+                }
+                else if (std::holds_alternative<Tagged_union_declaration const*>(declaration.data))
+                {
+                    return Value_and_type
+                    {
+                        .name = expression.member_name,
+                        .value = nullptr,
+                        .type = create_custom_type_reference(external_module.name, declaration_name)
                     };
                 }
                 else if (std::holds_alternative<Global_variable_declaration const*>(declaration.data))
@@ -1447,6 +1560,17 @@ namespace iris::compiler
                 std::string_view const module_name = custom_type_reference.value().module_reference.name;
                 std::string_view const declaration_name = custom_type_reference.value().name;
 
+                std::optional<Declaration> const tagged_union_declaration = find_underlying_declaration(declaration_database, module_name, declaration_name);
+                if (tagged_union_declaration.has_value() && std::holds_alternative<Tagged_union_declaration const*>(tagged_union_declaration->data))
+                {
+                    if (left_hand_side.value == nullptr)
+                        return access_tag_value(tagged_union_declaration.value(), expression.member_name, parameters);
+
+                    // Otherwise it is a function that is called like a method.
+                    if (get_member_type(*std::get<Tagged_union_declaration const*>(tagged_union_declaration->data), expression.member_name).has_value())
+                        return create_access_tagged_union_member(left_hand_side, tagged_union_declaration.value(), expression.member_name, parameters);
+                }
+
                 std::optional<Declaration> const declaration = find_declaration(declaration_database, module_name, declaration_name);
                 if (declaration.has_value())
                 {
@@ -1591,13 +1715,23 @@ namespace iris::compiler
         Expression_parameters const& parameters
     )
     {
+        create_check_instructions(has_value, "optional_value_check", error_message, parameters);
+    }
+
+    static void create_check_instructions(
+        llvm::Value* const is_valid,
+        std::string_view const block_name,
+        std::string_view const error_message,
+        Expression_parameters const& parameters
+    )
+    {
         llvm::LLVMContext& llvm_context = parameters.llvm_context;
         llvm::IRBuilder<>& llvm_builder = parameters.llvm_builder;
 
-        llvm::BasicBlock* const pass_block = llvm::BasicBlock::Create(llvm_context, "optional_value_check_pass", parameters.llvm_parent_function);
-        llvm::BasicBlock* const fail_block = llvm::BasicBlock::Create(llvm_context, "optional_value_check_fail", parameters.llvm_parent_function);
+        llvm::BasicBlock* const pass_block = llvm::BasicBlock::Create(llvm_context, std::format("{}_pass", block_name), parameters.llvm_parent_function);
+        llvm::BasicBlock* const fail_block = llvm::BasicBlock::Create(llvm_context, std::format("{}_fail", block_name), parameters.llvm_parent_function);
 
-        llvm_builder.CreateCondBr(has_value, pass_block, fail_block);
+        llvm_builder.CreateCondBr(is_valid, pass_block, fail_block);
 
         llvm_builder.SetInsertPoint(fail_block);
         create_check_failure_instructions(error_message, parameters);
@@ -7248,6 +7382,15 @@ namespace iris::compiler
                                     parameters
                                 );
                             }
+                            else if (std::holds_alternative<Tagged_union_declaration const*>(declaration_value.data))
+                            {
+                                return create_access_tagged_union_member(
+                                    loaded_left_hand_side,
+                                    declaration_value,
+                                    dereference_and_access_expression.member_name,
+                                    parameters
+                                );
+                            }
                         }
                     }
                 }
@@ -8011,6 +8154,200 @@ namespace iris::compiler
         };
     }
 
+    // Reads a value of `type` at `offset` from a constant that is `source_offset` bytes after the start of the value
+    // that is being built. Bytes that no source covers are zero.
+    struct Constant_source
+    {
+        llvm::Constant* value;
+        std::uint64_t offset;
+    };
+
+    static llvm::Constant* read_constant(
+        std::span<Constant_source const> const sources,
+        llvm::Type* const type,
+        std::uint64_t const offset,
+        llvm::DataLayout const& llvm_data_layout,
+        std::optional<Source_position> const& source_position
+    )
+    {
+        if (llvm::StructType* const struct_type = llvm::dyn_cast<llvm::StructType>(type))
+        {
+            llvm::StructLayout const* const layout = llvm_data_layout.getStructLayout(struct_type);
+            llvm::SmallVector<llvm::Constant*, 4> elements;
+            for (unsigned index = 0; index < struct_type->getNumElements(); ++index)
+                elements.push_back(read_constant(sources, struct_type->getElementType(index), offset + layout->getElementOffset(index).getFixedValue(), llvm_data_layout, source_position));
+            return llvm::ConstantStruct::get(struct_type, elements);
+        }
+
+        if (llvm::ArrayType* const array_type = llvm::dyn_cast<llvm::ArrayType>(type))
+        {
+            llvm::Type* const element_type = array_type->getElementType();
+            std::uint64_t const element_size = llvm_data_layout.getTypeAllocSize(element_type).getFixedValue();
+            llvm::SmallVector<llvm::Constant*, 16> elements;
+            for (std::uint64_t index = 0; index < array_type->getNumElements(); ++index)
+                elements.push_back(read_constant(sources, element_type, offset + index * element_size, llvm_data_layout, source_position));
+            return llvm::ConstantArray::get(array_type, elements);
+        }
+
+        for (Constant_source const& source : sources)
+        {
+            std::uint64_t const source_size = llvm_data_layout.getTypeAllocSize(source.value->getType()).getFixedValue();
+            if (offset < source.offset || offset >= source.offset + source_size)
+                continue;
+
+            if (source.value->isNullValue())
+                return llvm::Constant::getNullValue(type);
+
+            llvm::APInt const source_offset{ llvm_data_layout.getIndexSizeInBits(0), offset - source.offset };
+            llvm::Constant* const value = llvm::ConstantFoldLoadFromConst(source.value, type, source_offset, llvm_data_layout);
+            if (value != nullptr)
+                return llvm::isa<llvm::UndefValue>(value) ? llvm::Constant::getNullValue(type) : value;
+
+            // The bytes of an address are not known, but the address as an integer is a constant.
+            if (type->isIntegerTy() && llvm_data_layout.getTypeStoreSize(type) == llvm_data_layout.getPointerSize(0))
+            {
+                llvm::Constant* const address = llvm::ConstantFoldLoadFromConst(source.value, llvm::PointerType::get(type->getContext(), 0), source_offset, llvm_data_layout);
+                if (address != nullptr)
+                    return llvm::ConstantExpr::getPtrToInt(address, type);
+            }
+
+            throw Compile_error{ "This value of a tagged union is not supported in a global constant!", source_position };
+        }
+
+        return llvm::Constant::getNullValue(type);
+    }
+
+    static llvm::Constant* create_tagged_union_constant(
+        Statement const& statement,
+        std::optional<Expression_index> const value_expression,
+        Expression_parameters const& parameters,
+        llvm::Constant* const tag_value,
+        std::optional<Type_reference> const& member_type,
+        llvm::Type* const llvm_tagged_union_type
+    )
+    {
+        llvm::DataLayout const& llvm_data_layout = parameters.llvm_data_layout;
+
+        std::pmr::vector<Constant_source> sources{ parameters.temporaries_allocator };
+        sources.push_back({ .value = tag_value, .offset = 0 });
+
+        if (member_type.has_value())
+        {
+            llvm::Type* const llvm_member_type = type_reference_to_llvm_type(parameters.llvm_context, llvm_data_layout, member_type.value(), parameters.type_database);
+
+            Expression_parameters member_parameters = parameters;
+            member_parameters.expression_type = member_type;
+
+            std::optional<Type_reference> const underlying_member_type = get_underlying_type(parameters.declaration_database, member_type.value());
+            bool const is_zero =
+                !value_expression.has_value() &&
+                underlying_member_type.has_value() &&
+                (is_primitive_type(underlying_member_type.value()) || is_constant_array_type_reference(underlying_member_type.value()) || is_enum_type(parameters.declaration_database, underlying_member_type.value()));
+
+            llvm::Constant* member_value = llvm::Constant::getNullValue(llvm_member_type);
+            if (!is_zero)
+            {
+                llvm::Value* const value =
+                    value_expression.has_value() ?
+                    create_expression_value(value_expression->expression_index, statement, member_parameters).value :
+                    create_instantiate_expression_value(Instantiate_expression{ .type = Instantiate_expression_type::Default }, statement, member_parameters, nullptr).value;
+
+                llvm::Value* const converted_value = convert_constant(
+                    parameters.llvm_context,
+                    parameters.llvm_builder,
+                    llvm_member_type,
+                    static_cast<unsigned>(llvm_data_layout.getTypeSizeInBits(llvm_member_type)),
+                    value,
+                    value->getType(),
+                    static_cast<unsigned>(llvm_data_layout.getTypeSizeInBits(value->getType()))
+                );
+                member_value = llvm::dyn_cast<llvm::Constant>(converted_value);
+                if (member_value == nullptr)
+                    throw Compile_error{ "The value of a tagged union in a global constant must be a constant!", parameters.source_position };
+            }
+
+            llvm::StructType* const struct_type = llvm::cast<llvm::StructType>(llvm_tagged_union_type);
+            std::uint64_t const value_alignment = llvm_data_layout.getABITypeAlign(struct_type->getElementType(struct_type->getNumElements() - 1)).value();
+            std::uint64_t const tag_size = llvm_data_layout.getTypeAllocSize(tag_value->getType()).getFixedValue();
+            sources.push_back({ .value = member_value, .offset = llvm::alignTo(tag_size, value_alignment) });
+        }
+
+        return read_constant(sources, llvm_tagged_union_type, 0, llvm_data_layout, parameters.source_position);
+    }
+
+    // Builds the tagged union into `destination` when it is given, and into a new temporary otherwise.
+    static Value_and_type create_instantiate_tagged_union_expression_value(
+        Statement const& statement,
+        Instantiate_expression const& expression,
+        Expression_parameters const& parameters,
+        Declaration const& declaration,
+        Type_reference const& type_reference,
+        llvm::Value* const destination
+    )
+    {
+        Tagged_union_declaration const& tagged_union = *std::get<Tagged_union_declaration const*>(declaration.data);
+
+        if (expression.type != Instantiate_expression_type::Default || expression.members.size() > 1)
+            throw Compile_error{ "A tagged union can only be created with one member!", parameters.source_position };
+
+        std::string_view const member_name = expression.members.empty() ? tagged_union.member_names[0] : expression.members[0].member_name;
+        std::optional<Expression_index> const value_expression = expression.members.empty() ? std::nullopt : std::optional<Expression_index>{ expression.members[0].value };
+
+        std::optional<Type_reference> const member_type = get_member_type(tagged_union, member_name);
+        llvm::Value* const tag_value = access_tag_value(declaration, member_name, parameters).value;
+
+        llvm::Type* const llvm_type = type_reference_to_llvm_type(parameters.llvm_context, parameters.llvm_data_layout, type_reference, parameters.type_database);
+
+        if (parameters.llvm_parent_function == nullptr)
+        {
+            return Value_and_type
+            {
+                .name = "",
+                .value = create_tagged_union_constant(statement, value_expression, parameters, llvm::cast<llvm::Constant>(tag_value), member_type, llvm_type),
+                .type = type_reference
+            };
+        }
+
+        Value_and_type const instance
+        {
+            .name = "",
+            .value = destination != nullptr ? destination : create_alloca_instruction(parameters.llvm_builder, parameters.llvm_data_layout, *parameters.llvm_parent_function, llvm_type),
+            .type = type_reference
+        };
+
+        if (member_type.has_value())
+        {
+            Value_and_type const member = create_access_tagged_union_member_without_check(instance, declaration, member_name, parameters);
+
+            Expression_parameters member_parameters = parameters;
+            member_parameters.expression_type = member_type;
+
+            Instantiate_expression const default_value{ .type = Instantiate_expression_type::Default };
+            Expression const* const value = value_expression.has_value() ? &statement.expressions[value_expression->expression_index] : nullptr;
+            Instantiate_expression const* const instantiate_value = value == nullptr ? &default_value : std::get_if<Instantiate_expression>(&value->data);
+
+            if (instantiate_value != nullptr)
+            {
+                Value_and_type const built = create_instantiate_expression_value(*instantiate_value, statement, value != nullptr ? set_source_position(member_parameters, *value) : member_parameters, member.value);
+                if (built.value != member.value)
+                {
+                    Value_and_type const loaded = load_if_needed(built, value_expression.has_value() ? value_expression->expression_index : 0, statement, member_parameters);
+                    create_store_instruction(parameters.llvm_builder, parameters.llvm_data_layout, loaded.value, member.value);
+                }
+            }
+            else
+            {
+                Value_and_type const loaded = create_loaded_expression_value(value_expression->expression_index, statement, member_parameters);
+                create_store_instruction(parameters.llvm_builder, parameters.llvm_data_layout, loaded.value, member.value);
+            }
+        }
+
+        Value_and_type const tag = create_access_tagged_union_part(instance, declaration, "tag", parameters);
+        create_store_instruction(parameters.llvm_builder, parameters.llvm_data_layout, tag_value, tag.value);
+
+        return instance;
+    }
+
     Value_and_type create_instance_call_expression_value(
         Instance_call_expression const& expression,
         Statement const& statement,
@@ -8089,7 +8426,7 @@ namespace iris::compiler
 
             return get_declaration_type_to_instantiate(declaration_database, alias_type_declaration.type[0]);
         }
-        else if (std::holds_alternative<Struct_declaration const*>(declaration.value().data) || std::holds_alternative<Union_declaration const*>(declaration.value().data))
+        else if (std::holds_alternative<Struct_declaration const*>(declaration.value().data) || std::holds_alternative<Union_declaration const*>(declaration.value().data) || std::holds_alternative<Tagged_union_declaration const*>(declaration.value().data))
         {
             Custom_type_reference const* custom_type_reference = find_declaration_type_reference(type_reference);
             if (custom_type_reference == nullptr)
@@ -8320,6 +8657,10 @@ namespace iris::compiler
         {
             Union_declaration const& union_declaration = *std::get<Union_declaration const*>(declaration.data);
             return create_instantiate_union_expression_value(statement, expression, parameters, declaration_module_name, union_declaration, type_reference);
+        }
+        else if (std::holds_alternative<Tagged_union_declaration const*>(declaration.data))
+        {
+            return create_instantiate_tagged_union_expression_value(statement, expression, parameters, declaration, type_reference, destination);
         }
 
         throw Compile_error{ std::format("Instantiate_expression can only be used to instantiate either structs or unions! Tried to instantiate '{}.{}'", declaration_module_name, custom_type_reference->name), parameters.source_position };
@@ -8645,6 +8986,15 @@ namespace iris::compiler
             expression.then_statement,
             parameters
         );
+
+        // Both arms write to the same memory when a value cannot hold all bytes of a union.
+        llvm::AllocaInst* const result_copy =
+            then_value.value != nullptr && loses_union_bytes_when_loaded(parameters.llvm_data_layout, then_value.value->getType()) ?
+            create_unchanging_copy_alloca_instruction(llvm_builder, parameters.llvm_data_layout, then_value.value->getType()) :
+            nullptr;
+        if (result_copy != nullptr)
+            create_store_instruction(llvm_builder, parameters.llvm_data_layout, then_value.value, result_copy);
+
         llvm_builder.CreateBr(end_block);
         llvm::BasicBlock* const then_end_block = llvm_builder.GetInsertBlock();
 
@@ -8654,6 +9004,8 @@ namespace iris::compiler
             expression.else_statement,
             parameters
         );
+        if (result_copy != nullptr && else_value.value != nullptr && else_value.value->getType() == then_value.value->getType())
+            create_store_instruction(llvm_builder, parameters.llvm_data_layout, else_value.value, result_copy);
         llvm_builder.CreateBr(end_block);
         llvm::BasicBlock* const else_end_block = llvm_builder.GetInsertBlock();
 
@@ -8676,6 +9028,16 @@ namespace iris::compiler
         // here instead, with the position of the statement that produced it.
         if (then_value.value->getType() != else_value.value->getType())
             throw Compile_error{ "Ternary condition then and else statements produced values of different representations!", parameters.source_position };
+
+        if (result_copy != nullptr)
+        {
+            return Value_and_type
+            {
+                .name = "",
+                .value = create_load_instruction(llvm_builder, parameters.llvm_data_layout, then_value.value->getType(), result_copy),
+                .type = result_type
+            };
+        }
 
         llvm::PHINode* const phi_node = llvm_builder.CreatePHI(then_value.value->getType(), 2);
         phi_node->addIncoming(then_value.value, then_end_block);
@@ -9329,6 +9691,20 @@ namespace iris::compiler
             }
         }
 
+        // Search for tagged unions in this module, whose members are the values of the tag:
+        {
+            std::optional<Tagged_union_declaration const*> const declaration = find_tagged_union_declaration(parameters.core_module, variable_name);
+            if (declaration.has_value())
+            {
+                return Value_and_type
+                {
+                    .name = expression.name,
+                    .value = nullptr,
+                    .type = create_custom_type_reference(parameters.core_module.name, declaration.value()->name)
+                };
+            }
+        }
+
         // Search for global variables:
         {
             std::optional<Global_variable_declaration const*> const declaration = find_global_variable_declaration(parameters.core_module, variable_name);
@@ -9828,7 +10204,7 @@ namespace iris::compiler
                 return value;
             }
 
-            llvm::Value* const loaded_value = parameters.llvm_builder.CreateLoad(llvm_type, value.value);
+            llvm::Value* const loaded_value = create_load_instruction(parameters.llvm_builder, parameters.llvm_data_layout, llvm_type, value.value);
             return Value_and_type
             {
                 .name = value.name,

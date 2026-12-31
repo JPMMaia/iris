@@ -174,6 +174,22 @@ namespace iris::parser
         std::pmr::polymorphic_allocator<> const& temporaries_allocator
     );
 
+    iris::Tagged_union_declaration node_to_tagged_union_declaration(
+        Module_info const& module_info,
+        Parse_tree const& tree,
+        Parse_node const& node,
+        std::optional<std::string_view> const unique_name,
+        std::optional<std::pmr::string> const& comment,
+        std::pmr::polymorphic_allocator<> const& output_allocator,
+        std::pmr::polymorphic_allocator<> const& temporaries_allocator
+    );
+
+    // The enum `Name_tag` of a tagged union that does not name one.
+    export iris::Enum_declaration create_tag_enum_declaration(
+        iris::Tagged_union_declaration const& declaration,
+        std::pmr::polymorphic_allocator<> const& output_allocator
+    );
+
     iris::Statement node_to_statement(
         Module_info const& module_info,
         Parse_tree const& tree,

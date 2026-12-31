@@ -604,6 +604,15 @@ namespace iris::compiler
         std::optional<iris::Type_reference> const& second
     );
 
+    // Whether the expression names a tagged union, such as `Shape` or `module_alias.Shape`, and not a value of one.
+    export bool is_tagged_union_type_name(
+        Declaration_database const& declaration_database,
+        std::string_view const module_name,
+        Scope const& scope,
+        iris::Statement const& statement,
+        iris::Expression_index const expression_index
+    );
+
     export struct Declaration_member_info
     {
         std::string_view member_name;

@@ -1,0 +1,55 @@
+module Tagged_unions;
+
+// The data of a message
+struct Box
+{
+    width: Float32 = 1.0f32;
+    height: Float32 = 2.0f32;
+}
+
+enum Command_kind
+{
+    Quit,
+    Open_file = 4,
+}
+
+// Has the data of one of its members
+export tagged_union Shape
+{
+    none;
+    // The radius
+    circle: Float32;
+    box: Box;
+}
+
+@unique_name("My_command")
+export tagged_union Command: Command_kind
+{
+    Quit;
+    Open_file: C_string;
+}
+
+var g_shape: Shape = { circle: 2.0f32 };
+
+export function get_radius(shape: Shape) -> (radius: Float32)
+{
+    if shape.tag == Shape.circle
+    {
+        return shape.circle;
+    }
+
+    return 0.0f32;
+}
+
+export function set_width(shape: *mutable Shape, width: Float32) -> ()
+{
+    shape->box.width = width;
+}
+
+export function create() -> (shape: Shape)
+{
+    mutable shape: Shape = {};
+    shape = { none: {} };
+    shape = { box: { width: 3.0f32 } };
+    return shape;
+}

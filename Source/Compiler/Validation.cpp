@@ -66,6 +66,11 @@ namespace iris::compiler
                     Union_declaration const& value = *std::get<Union_declaration const*>(declaration.data);
                     return value.unique_name;
                 }
+                else if (std::holds_alternative<Tagged_union_declaration const*>(declaration.data))
+                {
+                    Tagged_union_declaration const& value = *std::get<Tagged_union_declaration const*>(declaration.data);
+                    return value.unique_name;
+                }
             }
         }
 
@@ -1853,11 +1858,41 @@ namespace iris::compiler
                 diagnostics.insert(diagnostics.end(), declaration_diagnostics.begin(), declaration_diagnostics.end());
         }
 
+        for (Tagged_union_declaration const& declaration : core_module.export_declarations.tagged_union_declarations)
+        {
+            process_declaration_name(declaration.name, declaration.source_location);
+
+            std::pmr::vector<iris::compiler::Diagnostic> const declaration_diagnostics = validate_tagged_union_declaration(
+                core_module,
+                declaration,
+                declaration_database,
+                temporaries_allocator
+            );
+
+            if (!declaration_diagnostics.empty())
+                diagnostics.insert(diagnostics.end(), declaration_diagnostics.begin(), declaration_diagnostics.end());
+        }
+
         for (Union_declaration const& declaration : core_module.internal_declarations.union_declarations)
         {
             process_declaration_name(declaration.name, declaration.source_location);
 
             std::pmr::vector<iris::compiler::Diagnostic> const declaration_diagnostics = validate_union_declaration(
+                core_module,
+                declaration,
+                declaration_database,
+                temporaries_allocator
+            );
+
+            if (!declaration_diagnostics.empty())
+                diagnostics.insert(diagnostics.end(), declaration_diagnostics.begin(), declaration_diagnostics.end());
+        }
+
+        for (Tagged_union_declaration const& declaration : core_module.internal_declarations.tagged_union_declarations)
+        {
+            process_declaration_name(declaration.name, declaration.source_location);
+
+            std::pmr::vector<iris::compiler::Diagnostic> const declaration_diagnostics = validate_tagged_union_declaration(
                 core_module,
                 declaration,
                 declaration_database,
@@ -2308,6 +2343,147 @@ namespace iris::compiler
             {
                 std::pmr::vector<iris::compiler::Diagnostic> null_diagnostics = validate_null_safety_of_declared_value(core_module, declaration_database, member_type, member_default_value, expression_types, temporaries_allocator);
                 diagnostics.insert(diagnostics.end(), std::make_move_iterator(null_diagnostics.begin()), std::make_move_iterator(null_diagnostics.end()));
+            }
+        }
+
+        return diagnostics;
+    }
+
+    static std::string format_enum_values(
+        std::string_view const enum_name,
+        std::span<std::string_view const> const values
+    )
+    {
+        // Enums of C libraries can have hundreds of values.
+        constexpr std::size_t maximum_listed_count = 5;
+        std::size_t const listed_count = values.size() > maximum_listed_count + 1 ? maximum_listed_count : values.size();
+        std::size_t const remaining_count = values.size() - listed_count;
+
+        std::string output;
+        for (std::size_t index = 0; index < listed_count; ++index)
+        {
+            if (index > 0)
+                output += (index + 1 == listed_count && remaining_count == 0) ? " and " : ", ";
+            output += std::format("'{}.{}'", enum_name, values[index]);
+        }
+        if (remaining_count > 0)
+            output += std::format(" and {} more", remaining_count);
+
+        return output;
+    }
+
+    std::pmr::vector<iris::compiler::Diagnostic> validate_tagged_union_declaration(
+        iris::Module const& core_module,
+        iris::Tagged_union_declaration const& declaration,
+        Declaration_database const& declaration_database,
+        std::pmr::polymorphic_allocator<> const& temporaries_allocator
+    )
+    {
+        std::pmr::vector<iris::compiler::Diagnostic> diagnostics{temporaries_allocator};
+
+        std::optional<Source_range> const name_range = create_source_range_from_source_location(declaration.source_location, declaration.name.size());
+
+        auto const report = [&](std::optional<Source_range> const& range, std::string message) -> void
+        {
+            diagnostics.push_back(create_error_diagnostic(core_module.source_file_path, range, std::move(message)));
+        };
+
+        std::pmr::unordered_set<std::string_view> all_names{temporaries_allocator};
+
+        for (std::size_t member_index = 0; member_index < declaration.member_names.size(); ++member_index)
+        {
+            std::string_view const member_name = declaration.member_names[member_index];
+
+            std::optional<Source_position> const member_source_position =
+                declaration.member_source_positions.has_value() ?
+                declaration.member_source_positions.value()[member_index] :
+                std::optional<Source_position>{std::nullopt};
+            std::optional<Source_range> const member_range = create_source_range_from_source_position(member_source_position, member_name.size());
+
+            // The enum that is generated has the same names, so it reports them.
+            if (!all_names.insert(member_name).second && !declaration.is_tag_generated)
+                report(member_range, std::format("Duplicate tagged union member name '{}.{}'.", declaration.name, member_name));
+
+            if (member_name == "tag")
+                report(member_range, std::format("The tagged union '{}' cannot have a member named 'tag', because '.tag' reads which member is active.", declaration.name));
+
+            std::optional<Type_reference> const& member_type = declaration.member_types[member_index];
+            if (member_type.has_value() && is_owned_type(declaration_database, member_type.value()))
+            {
+                std::optional<iris::compiler::Diagnostic> diagnostic = create_memory_safety_diagnostic(
+                    core_module,
+                    Scope{},
+                    declaration_database,
+                    member_range,
+                    std::format("The tagged union member '{}.{}' cannot own memory. Use a type without 'owned'.", declaration.name, member_name)
+                );
+                if (diagnostic.has_value())
+                    diagnostics.push_back(std::move(diagnostic.value()));
+            }
+        }
+
+        if (get_data_member_types(declaration).empty())
+            report(name_range, std::format("The tagged union '{}' needs a member that has a type. Use an enum if no member carries data.", declaration.name));
+
+        if (declaration.is_tag_generated)
+            return diagnostics;
+
+        std::optional<Source_range> const tag_range = declaration.tag_type.source_range.has_value() ? declaration.tag_type.source_range : name_range;
+
+        std::optional<Declaration> const tag_declaration = find_underlying_declaration(declaration_database, declaration.tag_type);
+        if (!tag_declaration.has_value() || !std::holds_alternative<Enum_declaration const*>(tag_declaration->data))
+        {
+            // A type that does not exist is reported where all types are checked.
+            if (tag_declaration.has_value() || !std::holds_alternative<Custom_type_reference>(declaration.tag_type.data))
+                report(tag_range, std::format("The tag of the tagged union '{}' must be an enum.", declaration.name));
+            return diagnostics;
+        }
+
+        Enum_declaration const& enum_declaration = *std::get<Enum_declaration const*>(tag_declaration->data);
+        std::pmr::string const enum_name = iris::format_type_reference(core_module.dependencies, declaration.tag_type, temporaries_allocator, temporaries_allocator);
+
+        std::pmr::vector<std::string_view> missing_members{temporaries_allocator};
+        for (Enum_value const& value : enum_declaration.values)
+        {
+            if (!all_names.contains(value.name))
+                missing_members.push_back(value.name);
+        }
+        if (!missing_members.empty())
+            report(name_range, std::format("The tagged union '{}' has no member for {}.", declaration.name, format_enum_values(enum_name, missing_members)));
+
+        for (std::size_t member_index = 0; member_index < declaration.member_names.size(); ++member_index)
+        {
+            std::string_view const member_name = declaration.member_names[member_index];
+            bool const has_value = std::any_of(enum_declaration.values.begin(), enum_declaration.values.end(), [&](Enum_value const& value) -> bool { return value.name == member_name; });
+            if (has_value)
+                continue;
+
+            std::optional<Source_range> const member_range =
+                declaration.member_source_positions.has_value() ?
+                create_source_range_from_source_position(declaration.member_source_positions.value()[member_index], member_name.size()) :
+                name_range;
+            report(member_range, std::format("The enum '{}' has no value named '{}'.", enum_name, member_name));
+        }
+
+        std::optional<std::pmr::vector<std::int32_t>> const numbers = evaluate_enum_values(declaration_database, tag_declaration->module_name, enum_declaration, temporaries_allocator);
+        if (numbers.has_value())
+        {
+            for (std::size_t index = 1; index < numbers->size(); ++index)
+            {
+                auto const end = numbers->begin() + index;
+                auto const location = std::find(numbers->begin(), end, numbers.value()[index]);
+                if (location != end)
+                {
+                    report(
+                        tag_range,
+                        std::format(
+                            "The enum '{}' cannot be a tag, because '{}' and '{}' have the same value.",
+                            enum_name,
+                            enum_declaration.values[static_cast<std::size_t>(std::distance(numbers->begin(), location))].name,
+                            enum_declaration.values[index].name
+                        )
+                    );
+                }
             }
         }
 
@@ -3263,6 +3439,15 @@ namespace iris::compiler
 
     // `p->member` where p points at a Fixed_capacity_array or a Constant_array: only their public
     // members exist.
+    static std::pmr::vector<iris::compiler::Diagnostic> validate_tagged_union_member_access(
+        Validate_expression_parameters const& parameters,
+        Declaration const& declaration,
+        iris::Type_reference const& type,
+        std::string_view const member_name,
+        bool const is_type_name,
+        std::optional<iris::Source_range> const& source_range
+    );
+
     static std::pmr::vector<iris::compiler::Diagnostic> validate_array_dereference_and_access_expression(
         Validate_expression_parameters const& parameters,
         iris::Dereference_and_access_expression const& expression,
@@ -3278,6 +3463,16 @@ namespace iris::compiler
             return {};
 
         iris::Type_reference const array_type = resolve_array_alias(parameters.declaration_database, pointer.element_type[0]);
+
+        {
+            std::pmr::vector<iris::Declaration_instance_storage> temporary_storage{parameters.temporaries_allocator};
+            std::optional<Declaration> const declaration =
+                std::holds_alternative<iris::Custom_type_reference>(array_type.data) || std::holds_alternative<iris::Type_instance>(array_type.data) ?
+                find_declaration_to_instantiate(parameters.declaration_database, array_type, temporary_storage) :
+                std::nullopt;
+            if (declaration.has_value() && std::holds_alternative<iris::Tagged_union_declaration const*>(declaration->data))
+                return validate_tagged_union_member_access(parameters, declaration.value(), pointer.element_type[0], expression.member_name, false, source_range);
+        }
 
         bool is_known_member = false;
         if (std::holds_alternative<iris::Fixed_capacity_array_type>(array_type.data))
@@ -3454,6 +3649,9 @@ namespace iris::compiler
 
         if (std::holds_alternative<iris::Union_declaration const*>(declaration->data))
             return any_contains(std::get<iris::Union_declaration const*>(declaration->data)->member_types);
+
+        if (std::holds_alternative<iris::Tagged_union_declaration const*>(declaration->data))
+            return any_contains(get_data_member_types(*std::get<iris::Tagged_union_declaration const*>(declaration->data)));
 
         return false;
     }
@@ -3698,6 +3896,12 @@ namespace iris::compiler
                 iris::Union_declaration const& union_declaration = *std::get<iris::Union_declaration const*>(declaration->data);
                 return std::any_of(union_declaration.member_types.begin(), union_declaration.member_types.end(), [&](iris::Type_reference const& member_type) { return contains_pointer(declaration_database, member_type, depth + 1); });
             }
+
+            if (std::holds_alternative<iris::Tagged_union_declaration const*>(declaration->data))
+            {
+                std::pmr::vector<iris::Type_reference> const member_types = get_data_member_types(*std::get<iris::Tagged_union_declaration const*>(declaration->data));
+                return std::any_of(member_types.begin(), member_types.end(), [&](iris::Type_reference const& member_type) { return contains_pointer(declaration_database, member_type, depth + 1); });
+            }
         }
 
         return false;
@@ -3822,6 +4026,28 @@ namespace iris::compiler
         C_string
     };
 
+    static std::optional<iris::Type_reference> find_member_type_with_tag_zero(
+        Declaration_database const& declaration_database,
+        Declaration const& tagged_union_declaration
+    )
+    {
+        std::optional<Declaration> const tag_enum = find_tag_enum(declaration_database, tagged_union_declaration);
+        if (!tag_enum.has_value())
+            return std::nullopt;
+
+        iris::Enum_declaration const& enum_declaration = *std::get<iris::Enum_declaration const*>(tag_enum->data);
+        std::optional<std::pmr::vector<std::int32_t>> const numbers = evaluate_enum_values(declaration_database, tag_enum->module_name, enum_declaration, {});
+        if (!numbers.has_value())
+            return std::nullopt;
+
+        auto const location = std::find(numbers->begin(), numbers->end(), 0);
+        if (location == numbers->end())
+            return std::nullopt;
+
+        std::string_view const member_name = enum_declaration.values[static_cast<std::size_t>(std::distance(numbers->begin(), location))].name;
+        return get_member_type(*std::get<iris::Tagged_union_declaration const*>(tagged_union_declaration.data), member_name);
+    }
+
     // Finds a pointer or C_string in a value of this type that zero-filling would make null. An
     // Optional::<*T> may be null, function pointers are nullable, and a slice is empty when zero-filled.
     static std::optional<Non_null_kind> find_non_null_value(
@@ -3884,6 +4110,13 @@ namespace iris::compiler
                     if (kind.has_value())
                         return kind;
                 }
+            }
+            else if (std::holds_alternative<iris::Tagged_union_declaration const*>(declaration->data))
+            {
+                // Zero-filling makes the member whose tag is 0 the active one.
+                std::optional<iris::Type_reference> const member_type = find_member_type_with_tag_zero(declaration_database, declaration.value());
+                if (member_type.has_value())
+                    return find_non_null_value(declaration_database, member_type.value(), depth + 1);
             }
         }
 
@@ -3954,6 +4187,8 @@ namespace iris::compiler
                 return find_in_types(std::get<iris::Struct_declaration const*>(declaration->data)->member_types);
             if (std::holds_alternative<iris::Union_declaration const*>(declaration->data))
                 return find_in_types(std::get<iris::Union_declaration const*>(declaration->data)->member_types);
+            if (std::holds_alternative<iris::Tagged_union_declaration const*>(declaration->data))
+                return find_in_types(get_data_member_types(*std::get<iris::Tagged_union_declaration const*>(declaration->data)));
         }
 
         if (std::holds_alternative<iris::Type_instance>(value.data))
@@ -3963,6 +4198,8 @@ namespace iris::compiler
                 return find_in_types(std::get<iris::Struct_declaration>(storage.data).member_types);
             if (std::holds_alternative<iris::Union_declaration>(storage.data))
                 return find_in_types(std::get<iris::Union_declaration>(storage.data).member_types);
+            if (std::holds_alternative<iris::Tagged_union_declaration>(storage.data))
+                return find_in_types(get_data_member_types(std::get<iris::Tagged_union_declaration>(storage.data)));
         }
 
         return std::nullopt;
@@ -4577,15 +4814,27 @@ namespace iris::compiler
                 instantiate_expression.members.empty() &&
                 (is_pointer(underlying_type.value()) || std::holds_alternative<iris::Constant_array_type>(underlying_type->data));
 
+            // `{}` gives the first member of a tagged union the value that `{}` has for the type of that member.
+            iris::Tagged_union_declaration const* const tagged_union = find_tagged_union(parameters.declaration_database, underlying_type.value());
+            std::optional<iris::Type_reference> const first_member_type =
+                tagged_union != nullptr && !tagged_union->member_types.empty() && tagged_union->member_types[0].has_value() ?
+                get_underlying_type(parameters.declaration_database, tagged_union->member_types[0].value()) :
+                std::nullopt;
+            bool const is_first_member_zero_filled =
+                instantiate_expression.members.empty() &&
+                first_member_type.has_value() &&
+                (is_pointer(first_member_type.value()) || std::holds_alternative<iris::Constant_array_type>(first_member_type->data));
+
             if (is_uninitialized)
             {
                 std::optional<std::string_view> const address = find_address(parameters.declaration_database, underlying_type.value(), 0);
                 if (address.has_value())
                     report(expression.source_range, std::format("'uninitialized' leaves a {} with an unknown address or length. Give it a value, or do it in an unsafe block.", address.value()));
             }
-            else if (is_zero_initialized || is_zero_filled_by_default)
+            else if (is_zero_initialized || is_zero_filled_by_default || is_first_member_zero_filled)
             {
-                std::optional<Non_null_kind> const kind = find_non_null_value(parameters.declaration_database, underlying_type.value(), 0);
+                iris::Type_reference const& zero_filled_type = is_first_member_zero_filled ? first_member_type.value() : underlying_type.value();
+                std::optional<Non_null_kind> const kind = find_non_null_value(parameters.declaration_database, zero_filled_type, 0);
                 if (kind.has_value())
                 {
                     bool const is_c_string = kind.value() == Non_null_kind::C_string;
@@ -5121,6 +5370,53 @@ namespace iris::compiler
         return {};
     }
 
+    // Checks `shape.circle`, `shape.tag` and, if it is the name of the type that is accessed, `Shape.circle`.
+    static std::pmr::vector<iris::compiler::Diagnostic> validate_tagged_union_member_access(
+        Validate_expression_parameters const& parameters,
+        Declaration const& declaration,
+        iris::Type_reference const& type,
+        std::string_view const member_name,
+        bool const is_type_name,
+        std::optional<iris::Source_range> const& source_range
+    )
+    {
+        iris::Tagged_union_declaration const& tagged_union = *std::get<iris::Tagged_union_declaration const*>(declaration.data);
+
+        std::optional<std::size_t> const member_index = find_member_index(tagged_union, member_name);
+        if (member_index.has_value() ? (is_type_name || tagged_union.member_types[member_index.value()].has_value()) : (!is_type_name && member_name == "tag"))
+            return {};
+
+        std::pmr::string const type_name = iris::format_type_reference(parameters.core_module.dependencies, type, parameters.temporaries_allocator, parameters.temporaries_allocator);
+
+        if (member_index.has_value())
+        {
+            return
+            {
+                create_error_diagnostic(
+                    parameters.core_module.source_file_path,
+                    source_range,
+                    std::format("'{0}.{1}' carries no data. Compare '.tag' with '{0}.{1}' instead.", type_name, member_name)
+                )
+            };
+        }
+
+        if (!is_type_name)
+        {
+            std::optional<Declaration> const function_declaration = find_underlying_declaration(parameters.declaration_database, declaration.module_name, member_name);
+            if (function_declaration.has_value() && (std::holds_alternative<iris::Function_declaration const*>(function_declaration->data) || std::holds_alternative<iris::Function_constructor const*>(function_declaration->data)))
+                return {};
+        }
+
+        return
+        {
+            create_error_diagnostic(
+                parameters.core_module.source_file_path,
+                source_range,
+                std::format("Member '{}' does not exist in the type '{}'.", member_name, type_name)
+            )
+        };
+    }
+
     std::pmr::vector<iris::compiler::Diagnostic> validate_access_expression(
         Validate_expression_parameters const& parameters,
         iris::Access_expression const& access_expression,
@@ -5178,7 +5474,12 @@ namespace iris::compiler
                 }
             }
 
-            if (declaration_optional.has_value())
+            if (declaration_optional.has_value() && std::holds_alternative<iris::Tagged_union_declaration const*>(declaration_optional->data))
+            {
+                bool const is_type_name = is_tagged_union_type_name(parameters.declaration_database, parameters.core_module.name, parameters.scope, parameters.statement, access_expression.expression);
+                return validate_tagged_union_member_access(parameters, declaration_optional.value(), left_hand_side_type.value(), access_expression.member_name, is_type_name, source_range);
+            }
+            else if (declaration_optional.has_value())
             {
                 Declaration const& declaration = declaration_optional.value();
 
@@ -5365,6 +5666,12 @@ namespace iris::compiler
                     );
                     if (declaration_optional.has_value())
                     {
+                        if (std::holds_alternative<iris::Tagged_union_declaration const*>(declaration_optional->data))
+                        {
+                            iris::Type_reference const type = create_custom_type_reference(parameters.core_module.name, variable_expression.name);
+                            return validate_tagged_union_member_access(parameters, declaration_optional.value(), type, access_expression.member_name, true, source_range);
+                        }
+
                         if (std::holds_alternative<iris::Enum_declaration const*>(declaration_optional->data))
                         {
                             iris::Enum_declaration const& enum_declaration = *std::get<iris::Enum_declaration const*>(declaration_optional->data);
@@ -5795,6 +6102,40 @@ namespace iris::compiler
         return {};
     }
 
+    // Whether the expression is `shape.tag` or `shape->tag`.
+    static bool is_tag_of_tagged_union(
+        Validate_expression_parameters const& parameters,
+        iris::Expression_index const expression_index
+    )
+    {
+        iris::Expression const& expression = parameters.statement.expressions[expression_index.expression_index];
+
+        auto const is_tagged_union = [&](std::optional<iris::Type_reference> const& type) -> bool
+        {
+            if (!type.has_value())
+                return false;
+
+            std::pmr::vector<iris::Declaration_instance_storage> temporary_storage{parameters.temporaries_allocator};
+            std::optional<Declaration> const declaration = find_declaration_to_instantiate(parameters.declaration_database, type.value(), temporary_storage);
+            return declaration.has_value() && std::holds_alternative<iris::Tagged_union_declaration const*>(declaration->data);
+        };
+
+        if (std::holds_alternative<iris::Access_expression>(expression.data))
+        {
+            iris::Access_expression const& access_expression = std::get<iris::Access_expression>(expression.data);
+            return access_expression.member_name == "tag" && is_tagged_union(get_expression_type_from_type_info(parameters.expression_types, access_expression.expression));
+        }
+
+        if (std::holds_alternative<iris::Dereference_and_access_expression>(expression.data))
+        {
+            iris::Dereference_and_access_expression const& access_expression = std::get<iris::Dereference_and_access_expression>(expression.data);
+            std::optional<iris::Type_reference> const pointer_type = get_expression_type_from_type_info(parameters.expression_types, access_expression.expression);
+            return access_expression.member_name == "tag" && pointer_type.has_value() && is_tagged_union(remove_pointer(pointer_type.value()));
+        }
+
+        return false;
+    }
+
     std::pmr::vector<iris::compiler::Diagnostic> validate_assignment_expression(
         Validate_expression_parameters const& parameters,
         iris::Assignment_expression const& expression,
@@ -5850,6 +6191,18 @@ namespace iris::compiler
         std::optional<Type_info> left_hand_side_type_info = parameters.expression_types[expression.left_hand_side.expression_index];
         if (left_hand_side_type_info.has_value() && !left_hand_side_type_info->is_mutable)
         {
+            if (is_tag_of_tagged_union(parameters, expression.left_hand_side))
+            {
+                return
+                {
+                    create_error_diagnostic(
+                        parameters.core_module.source_file_path,
+                        source_range,
+                        "The tag of a tagged union can only be read. Assign the whole tagged union, as in 'shape = { circle: 2.0f32 }', to change the active member."
+                    )
+                };
+            }
+
             return
             {
                 create_error_diagnostic(
@@ -9267,6 +9620,16 @@ namespace iris::compiler
                 };
             }
 
+            if (std::holds_alternative<iris::Tagged_union_declaration>(declaration_instance_storage.data))
+            {
+                return Declaration
+                {
+                    .data = &std::get<iris::Tagged_union_declaration>(declaration_instance_storage.data),
+                    .module_name = std::pmr::string{type_instance.type_constructor.module_reference.name},
+                    .is_export = true,
+                };
+            }
+
             return std::nullopt;
         }
 
@@ -9278,6 +9641,79 @@ namespace iris::compiler
             return declaration_optional.value();
 
         return std::nullopt;
+    }
+
+    // Whether the expression is the value that `{ member: value }` gives to a member of a tagged union.
+    static bool is_value_of_tagged_union_member(
+        Validate_expression_parameters const& parameters,
+        std::size_t const expression_index
+    )
+    {
+        for (std::size_t index = 0; index < parameters.statement.expressions.size(); ++index)
+        {
+            iris::Expression const& expression = parameters.statement.expressions[index];
+            if (!std::holds_alternative<iris::Instantiate_expression>(expression.data))
+                continue;
+
+            std::pmr::vector<iris::Instantiate_member_value_pair> const& members = std::get<iris::Instantiate_expression>(expression.data).members;
+            if (std::none_of(members.begin(), members.end(), [&](iris::Instantiate_member_value_pair const& pair) -> bool { return pair.value.expression_index == expression_index; }))
+                continue;
+
+            std::optional<iris::Type_reference> const type = get_expression_type_from_type_info(parameters.expression_types, index);
+            if (!type.has_value())
+                return false;
+
+            std::pmr::vector<iris::Declaration_instance_storage> temporary_storage{parameters.temporaries_allocator};
+            std::optional<Declaration> const declaration = find_declaration_to_instantiate(parameters.declaration_database, type.value(), temporary_storage);
+            return declaration.has_value() && std::holds_alternative<iris::Tagged_union_declaration const*>(declaration->data);
+        }
+
+        return false;
+    }
+
+    // Checks everything except the type of the value.
+    static std::pmr::vector<iris::compiler::Diagnostic> validate_instantiate_tagged_union(
+        Validate_expression_parameters const& parameters,
+        iris::Instantiate_expression const& expression,
+        iris::Tagged_union_declaration const& declaration,
+        iris::Type_reference const& type,
+        std::optional<iris::Source_range> const& source_range
+    )
+    {
+        auto const report = [&](std::optional<iris::Source_range> const& range, std::string message) -> std::pmr::vector<iris::compiler::Diagnostic>
+        {
+            return { create_error_diagnostic(parameters.core_module.source_file_path, range, std::move(message)) };
+        };
+
+        if (expression.type != Instantiate_expression_type::Default)
+            return report(source_range, "A tagged union can only be created with '{ member: value }', or with '{}' for its first member.");
+
+        if (expression.members.empty())
+            return {};
+
+        std::pmr::string const type_name = iris::format_type_reference(parameters.core_module.dependencies, type, parameters.temporaries_allocator, parameters.temporaries_allocator);
+
+        if (expression.members.size() > 1)
+            return report(source_range, std::format("Only one member of the tagged union '{}' can have a value.", type_name));
+
+        iris::Instantiate_member_value_pair const& pair = expression.members[0];
+
+        std::optional<std::size_t> const member_index = find_member_index(declaration, pair.member_name);
+        if (!member_index.has_value())
+            return report(create_sub_source_range(pair.source_range, 0, pair.member_name.size()), std::format("'{}.{}' does not exist.", type_name, pair.member_name));
+
+        if (declaration.member_types[member_index.value()].has_value())
+            return {};
+
+        iris::Expression const& value = parameters.statement.expressions[pair.value.expression_index];
+        bool const is_empty_value =
+            std::holds_alternative<iris::Instantiate_expression>(value.data) &&
+            std::get<iris::Instantiate_expression>(value.data).type == Instantiate_expression_type::Default &&
+            std::get<iris::Instantiate_expression>(value.data).members.empty();
+        if (!is_empty_value)
+            return report(value.source_range, std::format("'{0}.{1}' carries no data. Write '{{ {1}: {{}} }}'.", type_name, pair.member_name));
+
+        return {};
     }
 
     std::pmr::vector<iris::compiler::Diagnostic> validate_instantiate_expression(
@@ -9318,6 +9754,10 @@ namespace iris::compiler
         std::optional<iris::Type_reference> const type_to_instantiate = get_expression_type_from_type_info(parameters.expression_types, parameters.expression_index);
         if (!type_to_instantiate.has_value())
         {
+            // The `{}` in `{ none: {} }` is checked together with the tagged union that it is in.
+            if (is_value_of_tagged_union_member(parameters, parameters.expression_index))
+                return {};
+
             // `lhs = { ... }` takes its type from lhs. When lhs has no type, its own error
             // (validated after this one) names the real problem, so don't report this one.
             bool const is_assigned_to_untyped_left_hand_side = std::any_of(
@@ -9408,6 +9848,19 @@ namespace iris::compiler
         }
 
         Declaration const& declaration = declaration_optional.value();
+
+        if (std::holds_alternative<iris::Tagged_union_declaration const*>(declaration.data))
+        {
+            std::pmr::vector<iris::compiler::Diagnostic> tagged_union_diagnostics = validate_instantiate_tagged_union(
+                parameters,
+                expression,
+                *std::get<iris::Tagged_union_declaration const*>(declaration.data),
+                type_to_instantiate.value(),
+                source_range
+            );
+            if (!tagged_union_diagnostics.empty() || expression.members.empty() || !get_member_type(*std::get<iris::Tagged_union_declaration const*>(declaration.data), expression.members[0].member_name).has_value())
+                return tagged_union_diagnostics;
+        }
 
         std::pmr::vector<Declaration_member_info> const member_infos = get_declaration_member_infos(declaration, parameters.temporaries_allocator);
 
@@ -9960,29 +10413,6 @@ namespace iris::compiler
         return {};
     }
 
-    static std::string format_missing_switch_cases(
-        std::string_view const enum_name,
-        std::span<std::string_view const> const missing_values
-    )
-    {
-        // Enums of C libraries can have hundreds of values.
-        constexpr std::size_t maximum_listed_count = 5;
-        std::size_t const listed_count = missing_values.size() > maximum_listed_count + 1 ? maximum_listed_count : missing_values.size();
-        std::size_t const remaining_count = missing_values.size() - listed_count;
-
-        std::string output;
-        for (std::size_t index = 0; index < listed_count; ++index)
-        {
-            if (index > 0)
-                output += (index + 1 == listed_count && remaining_count == 0) ? " and " : ", ";
-            output += std::format("'{}.{}'", enum_name, missing_values[index]);
-        }
-        if (remaining_count > 0)
-            output += std::format(" and {} more", remaining_count);
-
-        return output;
-    }
-
     static std::pmr::vector<iris::compiler::Diagnostic> validate_enum_switch_cases(
         Validate_expression_parameters const& parameters,
         iris::Switch_expression const& expression,
@@ -10031,7 +10461,7 @@ namespace iris::compiler
                 create_error_diagnostic(
                     parameters.core_module.source_file_path,
                     parameters.statement.expressions[expression.value.expression_index].source_range,
-                    std::format("The switch has no case for {}. Add the missing cases, or a 'default:' case.", format_missing_switch_cases(enum_name, cases.missing_values))
+                    std::format("The switch has no case for {}. Add the missing cases, or a 'default:' case.", format_enum_values(enum_name, cases.missing_values))
                 )
             );
         }
@@ -10075,6 +10505,18 @@ namespace iris::compiler
 
         for (Switch_case_expression_pair const& pair : expression.cases)
         {
+            if (pair.binding_name.has_value())
+            {
+                has_valid_cases = false;
+                diagnostics.push_back(
+                    create_error_diagnostic(
+                        parameters.core_module.source_file_path,
+                        create_source_range_from_source_position(pair.binding_source_position, pair.binding_name->size()),
+                        std::format("'as {}' needs a switch over a tagged union.", pair.binding_name.value())
+                    )
+                );
+            }
+
             if (!pair.case_value.has_value())
             {
                 default_case_count += 1;
@@ -10367,6 +10809,42 @@ namespace iris::compiler
         };
     }
 
+    // Whether the expression is a member of a tagged union, or something inside one, such as `shape.box.width`.
+    static bool is_inside_tagged_union(
+        Validate_expression_parameters const& parameters,
+        iris::Expression_index const expression_index
+    )
+    {
+        iris::Expression const& expression = parameters.statement.expressions[expression_index.expression_index];
+
+        auto const is_tagged_union = [&](std::optional<iris::Type_reference> const& type) -> bool
+        {
+            return type.has_value() && find_tagged_union(parameters.declaration_database, type.value()) != nullptr;
+        };
+
+        if (std::holds_alternative<iris::Parenthesis_expression>(expression.data))
+            return is_inside_tagged_union(parameters, std::get<iris::Parenthesis_expression>(expression.data).expression);
+
+        if (std::holds_alternative<iris::Access_array_expression>(expression.data))
+            return is_inside_tagged_union(parameters, std::get<iris::Access_array_expression>(expression.data).expression);
+
+        if (std::holds_alternative<iris::Access_expression>(expression.data))
+        {
+            iris::Access_expression const& access_expression = std::get<iris::Access_expression>(expression.data);
+            bool const is_member = access_expression.member_name != "tag" && is_tagged_union(get_expression_type_from_type_info(parameters.expression_types, access_expression.expression));
+            return is_member || is_inside_tagged_union(parameters, access_expression.expression);
+        }
+
+        if (std::holds_alternative<iris::Dereference_and_access_expression>(expression.data))
+        {
+            iris::Dereference_and_access_expression const& access_expression = std::get<iris::Dereference_and_access_expression>(expression.data);
+            std::optional<iris::Type_reference> const pointer_type = get_expression_type_from_type_info(parameters.expression_types, access_expression.expression);
+            return access_expression.member_name != "tag" && pointer_type.has_value() && is_tagged_union(remove_pointer(pointer_type.value()));
+        }
+
+        return false;
+    }
+
     std::pmr::vector<iris::compiler::Diagnostic> validate_unary_expression(
         Validate_expression_parameters const& parameters,
         iris::Unary_expression const& expression,
@@ -10558,6 +11036,31 @@ namespace iris::compiler
                         )
                     };
                 }
+
+                if (is_tag_of_tagged_union(parameters, expression.expression))
+                {
+                    return
+                    {
+                        create_error_diagnostic(
+                            parameters.core_module.source_file_path,
+                            source_range,
+                            "Cannot take the address of the tag of a tagged union. Copy the tag instead."
+                        )
+                    };
+                }
+
+                if (is_inside_tagged_union(parameters, expression.expression))
+                {
+                    std::optional<iris::compiler::Diagnostic> diagnostic = create_memory_safety_diagnostic(
+                        parameters.core_module,
+                        parameters.scope,
+                        parameters.declaration_database,
+                        source_range,
+                        "A pointer to a member of a tagged union can be used after another member becomes the active one. Copy the member, or do it in an unsafe block."
+                    );
+                    if (diagnostic.has_value())
+                        return { std::move(diagnostic.value()) };
+                }
                 break;
             }
             default:
@@ -10693,7 +11196,7 @@ namespace iris::compiler
         )
         {
             std::optional<Declaration> const declaration_optional = find_underlying_declaration(parameters.declaration_database, type);
-            if (!declaration_optional.has_value() || (!std::holds_alternative<iris::Struct_declaration const*>(declaration_optional->data) && !std::holds_alternative<iris::Union_declaration const*>(declaration_optional->data) && !std::holds_alternative<iris::Type_constructor const*>(declaration_optional->data) && !std::holds_alternative<iris::Enum_declaration const*>(declaration_optional->data)))
+            if (!declaration_optional.has_value() || (!std::holds_alternative<iris::Struct_declaration const*>(declaration_optional->data) && !std::holds_alternative<iris::Union_declaration const*>(declaration_optional->data) && !std::holds_alternative<iris::Tagged_union_declaration const*>(declaration_optional->data) && !std::holds_alternative<iris::Type_constructor const*>(declaration_optional->data) && !std::holds_alternative<iris::Enum_declaration const*>(declaration_optional->data)))
             {
                 return
                 {
@@ -11244,6 +11747,10 @@ namespace iris::compiler
 
             if (expression_type.has_value())
             {
+                std::optional<iris::Type_reference> const left_hand_side_type = get_expression_type_from_type_info(expression_types, access_expression.expression);
+                if (left_hand_side_type.has_value() && find_tagged_union(declaration_database, left_hand_side_type.value()) != nullptr)
+                    return is_tagged_union_type_name(declaration_database, core_module.name, scope, statement, access_expression.expression);
+
                 if (is_enum_type(declaration_database, expression_type.value()))
                     return true;
 

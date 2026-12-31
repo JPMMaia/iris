@@ -1,0 +1,132 @@
+=========================
+Tagged unions
+=========================
+
+module Tagged_unions;
+
+export tagged_union Shape
+{
+    none;
+    circle: Float32;
+}
+
+tagged_union Command: other.Command_kind
+{
+    Quit;
+    Open_file: C_string;
+}
+
+function run(shape: Shape) -> ()
+{
+    switch shape
+    {
+    case Shape.none:
+        return;
+    case Shape.circle as radius:
+        use(radius);
+    default:
+    }
+}
+
+---
+
+(Module
+  (Module_declaration
+    (Module_name
+      (Identifier_with_dots
+        (Identifier))))
+  (Declaration
+    (Tagged_union
+      (Tagged_union_name
+        (Identifier))
+      (Tagged_union_members
+        (Tagged_union_member
+          (Tagged_union_member_name
+            (Identifier)))
+        (Tagged_union_member
+          (Tagged_union_member_name
+            (Identifier))
+          (Tagged_union_member_type
+            (Type
+              (Type_name
+                (Identifier))))))))
+  (Declaration
+    (Tagged_union
+      (Tagged_union_name
+        (Identifier))
+      (Tagged_union_tag_type
+        (Type
+          (Module_type
+            (Module_type_module_name
+              (Identifier))
+            (Module_type_type_name
+              (Identifier)))))
+      (Tagged_union_members
+        (Tagged_union_member
+          (Tagged_union_member_name
+            (Identifier)))
+        (Tagged_union_member
+          (Tagged_union_member_name
+            (Identifier))
+          (Tagged_union_member_type
+            (Type
+              (Type_name
+                (Identifier))))))))
+  (Declaration
+    (Function
+      (Function_declaration
+        (Function_name
+          (Identifier))
+        (Function_input_parameters
+          (Function_parameter
+            (Function_parameter_name
+              (Identifier))
+            (Function_parameter_type
+              (Type
+                (Type_name
+                  (Identifier))))))
+        (Function_output_parameters))
+      (Function_definition
+        (Block
+          (Statement
+            (Expression_switch
+              (Generic_expression
+                (Expression_variable
+                  (Variable_name
+                    (Identifier))))
+              (Expression_switch_cases
+                (Expression_switch_case
+                  (Expression_switch_case_value
+                    (Expression_access
+                      (Generic_expression
+                        (Expression_variable
+                          (Variable_name
+                            (Identifier))))
+                      (Expression_access_member_name
+                        (Identifier))))
+                  (Statement
+                    (Expression_return)))
+                (Expression_switch_case
+                  (Expression_switch_case_value
+                    (Expression_access
+                      (Generic_expression
+                        (Expression_variable
+                          (Variable_name
+                            (Identifier))))
+                      (Expression_access_member_name
+                        (Identifier))))
+                  (Expression_switch_case_binding
+                    (Identifier))
+                  (Statement
+                    (Expression_call
+                      (Generic_expression
+                        (Expression_variable
+                          (Variable_name
+                            (Identifier))))
+                      (Expression_call_arguments
+                        (Generic_expression_or_instantiate
+                          (Generic_expression
+                            (Expression_variable
+                              (Variable_name
+                                (Identifier)))))))))
+                (Expression_switch_case)))))))))

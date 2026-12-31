@@ -182,6 +182,11 @@ namespace iris
             Union_declaration const& value = *std::get<Union_declaration const*>(declaration.data);
             return value.comment.has_value() ? std::optional<std::string_view>{value.comment.value()} : std::nullopt;
         }
+        else if (std::holds_alternative<Tagged_union_declaration const*>(declaration.data))
+        {
+            Tagged_union_declaration const& value = *std::get<Tagged_union_declaration const*>(declaration.data);
+            return value.comment.has_value() ? std::optional<std::string_view>{value.comment.value()} : std::nullopt;
+        }
 
         return std::nullopt;
     }
@@ -279,6 +284,10 @@ namespace iris
             else if constexpr (std::is_same_v<Declaration_type, Union_declaration const*>)
             {
                 add_format_union_declaration(buffer, *value, 0, options);   
+            }
+            else if constexpr (std::is_same_v<Declaration_type, Tagged_union_declaration const*>)
+            {
+                add_format_tagged_union_declaration(buffer, *value, 0, options);
             }
         };
 
@@ -559,6 +568,11 @@ namespace iris
         {
             Struct_expression const& value = std::get<Struct_expression>(expression.data);
             add_format_expression_struct(buffer, value, indentation, options);
+        }
+        else if (std::holds_alternative<Tagged_union_expression>(expression.data))
+        {
+            Tagged_union_expression const& value = std::get<Tagged_union_expression>(expression.data);
+            add_format_tagged_union_declaration(buffer, value.declaration, indentation, options);
         }
         else if (std::holds_alternative<Switch_expression>(expression.data))
         {
@@ -1664,6 +1678,12 @@ namespace iris
             {
                 add_text(buffer, "case ");
                 add_format_expression(buffer, statement, get_expression(statement, *case_pair.case_value), 0, options);
+
+                if (case_pair.binding_name.has_value())
+                {
+                    add_text(buffer, " as ");
+                    add_text(buffer, case_pair.binding_name.value());
+                }
             }
             else
             {
@@ -2654,6 +2674,59 @@ namespace iris
         add_text(buffer, "}");
     }
 
+    void add_format_tagged_union_declaration(
+        String_buffer& buffer,
+        Tagged_union_declaration const& declaration,
+        std::uint32_t const outside_indentation,
+        Format_options const& options
+    )
+    {
+        add_text(buffer, "tagged_union");
+        if (!declaration.name.empty())
+        {
+            add_text(buffer, " ");
+            add_text(buffer, declaration.name);
+        }
+        if (!declaration.is_tag_generated)
+        {
+            add_text(buffer, ": ");
+            add_format_type_name(buffer, declaration.tag_type, options);
+        }
+        add_new_line(buffer);
+        add_indentation(buffer, outside_indentation);
+        add_text(buffer, "{");
+
+        for (std::size_t index = 0; index < declaration.member_names.size(); ++index)
+        {
+            add_new_line(buffer);
+            add_indentation(buffer, outside_indentation + 4);
+
+            auto const comment = std::find_if(
+                declaration.member_comments.begin(),
+                declaration.member_comments.end(),
+                [&](Indexed_comment const& current) -> bool { return current.index == index; }
+            );
+            if (comment != declaration.member_comments.end())
+            {
+                add_comment(buffer, comment->comment, outside_indentation + 4);
+                add_new_line(buffer);
+                add_indentation(buffer, outside_indentation + 4);
+            }
+
+            add_text(buffer, declaration.member_names[index]);
+            if (declaration.member_types[index].has_value())
+            {
+                add_text(buffer, ": ");
+                add_format_type_name(buffer, declaration.member_types[index].value(), options);
+            }
+            add_text(buffer, ";");
+        }
+
+        add_new_line(buffer);
+        add_indentation(buffer, outside_indentation);
+        add_text(buffer, "}");
+    }
+
     void add_format_lambda_parameters(
         String_buffer& buffer,
         std::span<std::pmr::string const> const parameter_names,
@@ -2781,8 +2854,24 @@ namespace iris
         for (Alias_type_declaration const& declaration : declarations.alias_type_declarations)
             process(declaration);
 
+        // The enum that a tagged union generates is not part of the source.
+        auto const is_generated = [&](Enum_declaration const& enum_declaration) -> bool
+        {
+            return std::any_of(
+                declarations.tagged_union_declarations.begin(),
+                declarations.tagged_union_declarations.end(),
+                [&](Tagged_union_declaration const& declaration) -> bool
+                {
+                    return declaration.is_tag_generated && std::get<Custom_type_reference>(declaration.tag_type.data).name == enum_declaration.name;
+                }
+            );
+        };
+
         for (Enum_declaration const& declaration : declarations.enum_declarations)
-            process(declaration);
+        {
+            if (!is_generated(declaration))
+                process(declaration);
+        }
 
         for (Global_variable_declaration const& declaration : declarations.global_variable_declarations)
             process(declaration);
@@ -2794,6 +2883,9 @@ namespace iris
             process(declaration);
 
         for (Union_declaration const& declaration : declarations.union_declarations)
+            process(declaration);
+
+        for (Tagged_union_declaration const& declaration : declarations.tagged_union_declarations)
             process(declaration);
 
         for (Function_declaration const& declaration : declarations.function_declarations)
@@ -2842,6 +2934,9 @@ namespace iris
             process(declaration);
 
         for (Union_declaration const& declaration : declarations.union_declarations)
+            process(declaration);
+
+        for (Tagged_union_declaration const& declaration : declarations.tagged_union_declarations)
             process(declaration);
 
         for (Function_declaration const& declaration : declarations.function_declarations)

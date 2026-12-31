@@ -96,6 +96,13 @@ namespace iris
         Format_options const& options
     );
 
+    void add_format_tagged_union_declaration(
+        String_buffer& buffer,
+        Tagged_union_declaration const& declaration,
+        std::uint32_t const outside_indentation,
+        Format_options const& options
+    );
+
     void add_format_function_declaration(
         String_buffer& buffer,
         Function_declaration const& function_declaration,

@@ -308,6 +308,29 @@ namespace iris::binary_serializer
         CHECK(output->export_declarations.function_declarations[0].invalidations == declaration.invalidations);
     }
 
+    TEST_CASE("Test binary serialization of tagged unions")
+    {
+        iris::Module input = create_core_module();
+        input.export_declarations.tagged_union_declarations.push_back(
+            iris::Tagged_union_declaration
+            {
+                .name = "Shape",
+                .tag_type = iris::create_custom_type_reference(input.name, "Shape_tag"),
+                .is_tag_generated = true,
+                .member_types = { std::nullopt, iris::create_integer_type_type_reference(32, true) },
+                .member_names = { "none", "size" },
+            }
+        );
+
+        std::optional<std::pmr::vector<std::byte>> const data = serialize_module(input, {}, {});
+        REQUIRE(data.has_value());
+
+        std::optional<iris::Module> const output = deserialize_module(data.value());
+        REQUIRE(output.has_value());
+
+        CHECK(input == output.value());
+    }
+
     TEST_CASE("Test binary serialization of instanced declarations")
     {
         std::pmr::polymorphic_allocator<> output_allocator;

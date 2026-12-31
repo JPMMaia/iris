@@ -2295,10 +2295,11 @@ namespace iris::compiler
         // Each switch affects generated code but not the parse, and leaves the output extension
         // alone so that the comparisons below are against the very same files. They are turned off
         // one after another, so every build sees a codegen identity it has not seen before.
-        std::array<std::pair<std::string_view, bool iris::compiler::Compilation_options::*>, 2> const runtime_check_switches
+        std::array<std::pair<std::string_view, bool iris::compiler::Compilation_options::*>, 3> const runtime_check_switches
         {
             std::pair{ std::string_view{"enable_bounds_checks"}, &iris::compiler::Compilation_options::enable_bounds_checks },
             std::pair{ std::string_view{"enable_optional_checks"}, &iris::compiler::Compilation_options::enable_optional_checks },
+            std::pair{ std::string_view{"enable_tagged_union_checks"}, &iris::compiler::Compilation_options::enable_tagged_union_checks },
         };
 
         for (auto const& [switch_name, switch_member] : runtime_check_switches)

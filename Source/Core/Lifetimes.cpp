@@ -143,6 +143,8 @@ namespace iris
             std::optional<Declaration> const declaration = find_underlying_declaration(m_declaration_database, value);
             if (declaration.has_value() && std::holds_alternative<Struct_declaration const*>(declaration->data))
                 return any_may_borrow(std::get<Struct_declaration const*>(declaration->data)->member_types);
+            if (declaration.has_value() && std::holds_alternative<Tagged_union_declaration const*>(declaration->data))
+                return any_may_borrow(get_data_member_types(*std::get<Tagged_union_declaration const*>(declaration->data)));
         }
 
         if (std::holds_alternative<Type_instance>(value.data))
@@ -150,6 +152,8 @@ namespace iris
             Declaration_instance_storage const storage = instantiate_type_instance(m_declaration_database, std::get<Type_instance>(value.data));
             if (std::holds_alternative<Struct_declaration>(storage.data))
                 return any_may_borrow(std::get<Struct_declaration>(storage.data).member_types);
+            if (std::holds_alternative<Tagged_union_declaration>(storage.data))
+                return any_may_borrow(get_data_member_types(std::get<Tagged_union_declaration>(storage.data)));
         }
 
         return true;
@@ -198,7 +202,8 @@ namespace iris
 
                 Declaration const& definition = candidate->second;
                 if ((std::holds_alternative<Struct_declaration const*>(definition.data) && defines_type(*std::get<Struct_declaration const*>(definition.data))) ||
-                    (std::holds_alternative<Union_declaration const*>(definition.data) && defines_type(*std::get<Union_declaration const*>(definition.data))))
+                    (std::holds_alternative<Union_declaration const*>(definition.data) && defines_type(*std::get<Union_declaration const*>(definition.data))) ||
+                    (std::holds_alternative<Tagged_union_declaration const*>(definition.data) && defines_type(*std::get<Tagged_union_declaration const*>(definition.data))))
                 {
                     location->second = false;
                     return false;
@@ -224,6 +229,9 @@ namespace iris
         if (std::holds_alternative<Union_declaration const*>(declaration->data))
             return any_holds_pointer(std::get<Union_declaration const*>(declaration->data)->member_types);
 
+        if (std::holds_alternative<Tagged_union_declaration const*>(declaration->data))
+            return any_holds_pointer(get_data_member_types(*std::get<Tagged_union_declaration const*>(declaration->data)));
+
         return false;
     }
 
@@ -236,6 +244,9 @@ namespace iris
 
         if (std::holds_alternative<Union_declaration>(storage.data))
             return any_holds_pointer(std::get<Union_declaration>(storage.data).member_types);
+
+        if (std::holds_alternative<Tagged_union_declaration>(storage.data))
+            return any_holds_pointer(get_data_member_types(std::get<Tagged_union_declaration>(storage.data)));
 
         if (std::holds_alternative<Alias_type_declaration>(storage.data))
             return any_holds_pointer(std::get<Alias_type_declaration>(storage.data).type);
@@ -297,6 +308,9 @@ namespace iris
             if (std::holds_alternative<Union_declaration>(storage.data))
                 return any_is_owned(std::get<Union_declaration>(storage.data).member_types);
 
+            if (std::holds_alternative<Tagged_union_declaration>(storage.data))
+                return any_is_owned(get_data_member_types(std::get<Tagged_union_declaration>(storage.data)));
+
             if (std::holds_alternative<Alias_type_declaration>(storage.data))
                 return any_is_owned(std::get<Alias_type_declaration>(storage.data).type);
 
@@ -315,6 +329,9 @@ namespace iris
 
         if (std::holds_alternative<Union_declaration const*>(declaration->data))
             return any_is_owned(std::get<Union_declaration const*>(declaration->data)->member_types);
+
+        if (std::holds_alternative<Tagged_union_declaration const*>(declaration->data))
+            return any_is_owned(get_data_member_types(*std::get<Tagged_union_declaration const*>(declaration->data)));
 
         return false;
     }

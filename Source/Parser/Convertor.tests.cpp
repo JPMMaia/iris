@@ -615,6 +615,41 @@ var g_f: Constant_array::<Int32, 0x1F> = {};
         test_convertor(input_file);
     }
 
+    TEST_CASE("Converts tagged_unions.iris", "[Convertor]")
+    {
+        std::string_view const input_file = "tagged_unions.iris";
+        test_convertor(input_file);
+    }
+
+    TEST_CASE("Converts the enum of the tag of a tagged union", "[Convertor]")
+    {
+        std::optional<iris::Module> const core_module = iris::parser::parse_and_convert_to_module(
+            std::string_view{"module Test; export tagged_union Shape { none; circle: Float32; } tagged_union Command: Kind { quit; open: Int32; }"},
+            std::nullopt,
+            {},
+            {}
+        );
+        REQUIRE(core_module.has_value());
+
+        REQUIRE(core_module->export_declarations.enum_declarations.size() == 1);
+        iris::Enum_declaration const& tag = core_module->export_declarations.enum_declarations[0];
+        CHECK(tag.name == "Shape_tag");
+        REQUIRE(tag.values.size() == 2);
+        CHECK(tag.values[0].name == "none");
+        CHECK(tag.values[1].name == "circle");
+
+        REQUIRE(core_module->export_declarations.tagged_union_declarations.size() == 1);
+        iris::Tagged_union_declaration const& shape = core_module->export_declarations.tagged_union_declarations[0];
+        CHECK(shape.is_tag_generated);
+        CHECK(shape.tag_type == iris::create_custom_type_reference("Test", "Shape_tag"));
+        CHECK(!shape.member_types[0].has_value());
+        CHECK(shape.member_types[1].has_value());
+
+        CHECK(core_module->internal_declarations.enum_declarations.empty());
+        REQUIRE(core_module->internal_declarations.tagged_union_declarations.size() == 1);
+        CHECK(!core_module->internal_declarations.tagged_union_declarations[0].is_tag_generated);
+    }
+
     TEST_CASE("Converts ternary_condition_expressions.iris", "[Convertor]")
     {
         std::string_view const input_file = "ternary_condition_expressions.iris";

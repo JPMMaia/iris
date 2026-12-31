@@ -347,6 +347,11 @@ namespace iris
         return get_value(name, module.export_declarations.union_declarations, module.internal_declarations.union_declarations, module.instanced_declarations.union_declarations);
     }
 
+    std::optional<Tagged_union_declaration const*> find_tagged_union_declaration(iris::Module const& module, std::string_view const name)
+    {
+        return get_value(name, module.export_declarations.tagged_union_declarations, module.internal_declarations.tagged_union_declarations, module.instanced_declarations.tagged_union_declarations);
+    }
+
     void add_import_usage(
         iris::Module_dependencies& dependencies,
         std::string_view const module_name,
@@ -629,6 +634,9 @@ namespace iris
             data.expression = copy_expressions_to_new_statement(destination_statement, source_statement, data.expression);
         }
         else if (std::holds_alternative<iris::Union_expression>(current_expression.data))
+        {
+        }
+        else if (std::holds_alternative<iris::Tagged_union_expression>(current_expression.data))
         {
         }
         else if (std::holds_alternative<iris::Variable_declaration_expression>(current_expression.data))

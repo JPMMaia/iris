@@ -125,6 +125,13 @@ namespace iris::compiler
         std::pmr::polymorphic_allocator<> const& temporaries_allocator
     );
 
+    export std::pmr::vector<iris::compiler::Diagnostic> validate_tagged_union_declaration(
+        iris::Module const& core_module,
+        iris::Tagged_union_declaration const& declaration,
+        Declaration_database const& declaration_database,
+        std::pmr::polymorphic_allocator<> const& temporaries_allocator
+    );
+
     export std::pmr::vector<iris::compiler::Diagnostic> validate_union_declaration(
         iris::Module const& core_module,
         iris::Union_declaration const& declaration,
