@@ -2646,6 +2646,7 @@ export tagged_union Value
     c_integer: C_int;
     owner: *owned Int32;
     owned_slice: Array_slice::<owned Shape>;
+    vector: Simd::<Float32, 4>;
 }
 
 export tagged_union Command: Command_kind
@@ -2701,6 +2702,8 @@ export function get_shape(command: Command, value: *Value) -> (shape: Shape);
     static std::string create_tagged_union_header(std::string_view const comment, std::string_view const enum_values, std::string_view const members)
     {
         return std::format(R"(
+#include <stdint.h>
+
 /** IRIS_META v=1 module=c.wrapper name=Shape_tag kind=enum */
 typedef enum c_wrapper_Shape_tag
 {{
@@ -2742,7 +2745,7 @@ struct c_wrapper_Shape
             std::string_view difference;
         };
 
-        std::array<Edited_header, 9> const headers
+        std::array<Edited_header, 10> const headers
         {{
             { .comment = "/** IRIS_META v=1 module=c.wrapper name=Shape kind=tagged_union */", .difference = "the comment is not valid" },
             { .comment = "/** IRIS_META v=1 module=c.wrapper name=Shape kind=tagged_union data=Shape_tag */", .difference = "the comment is not valid" },
@@ -2751,6 +2754,7 @@ struct c_wrapper_Shape
             { .enum_values = "c_wrapper_Shape_tag_none = 0, c_wrapper_Shape_tag_circle = 1, c_wrapper_Shape_tag_box = 2,", .difference = "the comment has no member for the value 'c_wrapper_Shape_tag_box'" },
             { .members = "c_wrapper_Shape_tag tag; int extra; union { float circle; int size; } value;", .difference = "it needs the members 'tag' and 'value'" },
             { .members = "int tag; union { float circle; int size; } value;", .difference = "'tag' is not an enum" },
+            { .members = "c_wrapper_Shape_tag tag; union { float circle; int64_t size; } value;", .difference = "the type of 'size' is not the same" },
             { .members = "c_wrapper_Shape_tag tag; union { int size; float circle; } value;", .difference = "member 1 of 'value' is not 'circle'" },
             { .members = "c_wrapper_Shape_tag tag; union { float circle; int size; int more; } value;", .difference = "'value' has 3 members instead of 2" },
         }};
@@ -2771,6 +2775,32 @@ struct c_wrapper_Shape
             CAPTURE(message);
             CHECK(message.contains(std::format("The struct 'c_wrapper_Shape' does not match the tagged union 'c.wrapper.Shape' in its IRIS_META comment: {}.", header.difference)));
         }
+    }
+
+    TEST_CASE("Vectors are imported as Simd", "[C_header_importer][Simd]")
+    {
+        std::string_view const source = R"(module my_library.shapes;
+
+export struct Particle
+{
+    position: Simd::<Float32, 4> = {};
+    cells: Simd::<Int32, 8> = {};
+}
+
+export function move_right(position: Simd::<Float32, 4>) -> (result: Simd::<Float32, 4>);
+)";
+
+        iris::Module const header_module = export_and_import("simd_round_trip", source, g_geometry_source);
+
+        std::optional<iris::Module> const core_module = iris::parser::parse_and_convert_to_module(source, std::nullopt, {}, {});
+        REQUIRE(core_module.has_value());
+
+        CHECK(iris::c::find_struct_declaration(header_module, "Particle").member_types == core_module->export_declarations.struct_declarations[0].member_types);
+
+        iris::Function_type const& expected = core_module->export_declarations.function_declarations[0].type;
+        iris::Function_type const& actual = iris::c::find_function_declaration(header_module, "move_right").type;
+        CHECK(actual.input_parameter_types == expected.input_parameter_types);
+        CHECK(actual.output_parameter_types == expected.output_parameter_types);
     }
 
     // The import fails if clang has an error or a warning, so this also checks that the header is valid C.

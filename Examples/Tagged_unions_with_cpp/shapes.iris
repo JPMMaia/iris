@@ -25,6 +25,12 @@ export tagged_union Wide
     byte: Uint8;
 }
 
+export struct Particle
+{
+    position: Simd::<Float32, 4> = {};
+    wide: Wide = {};
+}
+
 @unique_name("My_choice")
 export tagged_union Choice
 {

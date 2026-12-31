@@ -930,6 +930,22 @@ namespace iris::c
                 .data = std::move(reference)
             };
         }
+        case CXType_Vector:
+        case CXType_ExtVector:
+        {
+            std::optional<iris::Type_reference> element_type_reference = create_type_reference(declarations, cursor, clang_getElementType(type));
+            if (!element_type_reference.has_value())
+                return std::nullopt;
+
+            return iris::Type_reference
+            {
+                .data = iris::Simd_type
+                {
+                    .element_type = {std::move(*element_type_reference)},
+                    .lane_count = static_cast<std::uint64_t>(clang_getNumElements(type))
+                }
+            };
+        }
         case CXType_Float128:
         {
             std::cerr << "Warning: ignoring Float128 type\n";
@@ -1964,6 +1980,9 @@ namespace iris::c
         return std::move(client_data.cursors);
     }
 
+    bool is_fixed_width_integer_typedef_name(std::string_view name);
+    iris::Integer_type create_integer_type_from_fixed_width_integer_typedef_name(std::string_view name);
+
     static bool is_number_or_bool(iris::Type_reference const& type)
     {
         if (std::holds_alternative<iris::Integer_type>(type.data))
@@ -2081,7 +2100,9 @@ namespace iris::c
 
             // Only types that C has too are compared. The others may lose something in C.
             iris::Type_reference const& member_type = output.member_types[member_index].value();
-            std::optional<iris::Type_reference> const c_type = create_type_reference(declarations, value_fields[field_index], clang_getCursorType(value_fields[field_index]));
+            std::optional<iris::Type_reference> c_type = create_type_reference(declarations, value_fields[field_index], clang_getCursorType(value_fields[field_index]));
+            if (c_type.has_value() && std::holds_alternative<iris::Custom_type_reference>(c_type->data) && is_fixed_width_integer_typedef_name(std::get<iris::Custom_type_reference>(c_type->data).name))
+                c_type->data = create_integer_type_from_fixed_width_integer_typedef_name(std::get<iris::Custom_type_reference>(c_type->data).name);
             if (c_type.has_value() && is_number_or_bool(member_type) && is_number_or_bool(c_type.value()) && c_type.value() != member_type)
                 throw_error(std::format("the type of '{}' is not the same", member_name));
 
@@ -2729,6 +2750,20 @@ namespace iris::c
                 );
             }
         }
+        else if (std::holds_alternative<iris::Simd_type>(type.data))
+        {
+            iris::Simd_type& data = std::get<iris::Simd_type>(type.data);
+
+            for (iris::Type_reference& reference : data.element_type)
+            {
+                convert_typedef_to_integer_type_if_necessary(
+                    reference,
+                    alias_type_declarations,
+                    integer_alias_names,
+                    integer_alias_indices
+                );
+            }
+        }
         else if (std::holds_alternative<iris::Fixed_capacity_array_type>(type.data))
         {
             iris::Fixed_capacity_array_type& data = std::get<iris::Fixed_capacity_array_type>(type.data);
@@ -3026,7 +3061,7 @@ namespace iris::c
             add_expression(statement, iris::create_null_pointer_expression());
             return;
         }
-        else if (std::holds_alternative<iris::Array_slice_type>(value_type.data) || std::holds_alternative<iris::Fixed_capacity_array_type>(value_type.data))
+        else if (std::holds_alternative<iris::Array_slice_type>(value_type.data) || std::holds_alternative<iris::Fixed_capacity_array_type>(value_type.data) || std::holds_alternative<iris::Simd_type>(value_type.data))
         {
             add_expression(statement, iris::Expression{ .data = iris::Instantiate_expression{} });
             return;

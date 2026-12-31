@@ -29,6 +29,7 @@ uint64_t cpp_size_of_value(void);
 uint64_t cpp_size_of_scene(void);
 uint64_t cpp_size_of_wide(void);
 struct My_choice cpp_choose(uint8_t value);
+void cpp_move_particle(struct my_library_shapes_Particle* _Nonnull particle);
 void cpp_fill_wide(struct my_library_shapes_Wide* _Nonnull wide);
 
 #ifdef __cplusplus

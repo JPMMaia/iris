@@ -127,6 +127,13 @@ extern "C" My_choice cpp_choose(uint8_t value)
     return choice;
 }
 
+extern "C" void cpp_move_particle(my_library_shapes_Particle* particle)
+{
+    particle->position[2] += 5.0f;
+    particle->wide.tag = my_library_shapes_Wide_tag_vector;
+    particle->wide.value.vector = particle->position;
+}
+
 extern "C" void cpp_fill_wide(my_library_shapes_Wide* wide)
 {
     static_assert(offsetof(my_library_shapes_Wide, value) == 16, "The vector is aligned to 16 bytes.");

@@ -16,6 +16,11 @@ function test_sizes_are_the_same_in_cpp() -> ()
     mutable wide: shapes.Wide = {};
     c_interface.cpp_fill_wide(&wide);
     check(wide.byte == 200u8);
+
+    mutable particle: shapes.Particle = {};
+    c_interface.cpp_move_particle(&particle);
+    check(particle.position[2] == 5.0f32);
+    check(particle.wide.vector[2] == 5.0f32);
 }
 
 @test
