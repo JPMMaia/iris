@@ -741,22 +741,20 @@ namespace iris::compiler
 
         if (iris::is_unsigned_integer(constant_expression.type) || iris::is_byte(constant_expression.type))
         {
-            std::uint64_t unsigned_value = 0;
-            auto [pointer, error_code] = std::from_chars(constant_expression.data.data(), constant_expression.data.data() + constant_expression.data.size(), unsigned_value);
-            if (error_code != std::errc() || pointer != constant_expression.data.data() + constant_expression.data.size())
+            std::optional<std::uint64_t> const value = iris::parse_integer_constant(constant_expression.data);
+            if (!value.has_value())
                 return std::nullopt;
 
-            return Compile_time_integer_value{.is_signed = false, .signed_value = 0, .unsigned_value = unsigned_value};
+            return Compile_time_integer_value{.is_signed = false, .signed_value = 0, .unsigned_value = value.value()};
         }
 
         if (iris::is_signed_integer(constant_expression.type))
         {
-            std::int64_t signed_value = 0;
-            auto [pointer, error_code] = std::from_chars(constant_expression.data.data(), constant_expression.data.data() + constant_expression.data.size(), signed_value);
-            if (error_code != std::errc() || pointer != constant_expression.data.data() + constant_expression.data.size())
+            std::optional<std::uint64_t> const value = iris::parse_integer_constant(constant_expression.data);
+            if (!value.has_value())
                 return std::nullopt;
 
-            return Compile_time_integer_value{.is_signed = true, .signed_value = signed_value, .unsigned_value = 0};
+            return Compile_time_integer_value{.is_signed = true, .signed_value = static_cast<std::int64_t>(value.value()), .unsigned_value = 0};
         }
 
         return std::nullopt;

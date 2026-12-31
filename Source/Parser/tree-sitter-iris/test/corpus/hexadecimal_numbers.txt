@@ -1,0 +1,34 @@
+=========================
+Hexadecimal numbers
+=========================
+
+module Hexadecimal_numbers;
+
+var g_upper = 0x3F800000u32;
+var g_lower = 0x1f32;
+
+---
+
+(Module
+  (Module_declaration
+    (Module_name
+      (Identifier_with_dots
+        (Identifier))))
+  (Declaration
+    (Global_variable
+      (Global_variable_type)
+      (Global_variable_name
+        (Identifier))
+      (Generic_expression_or_instantiate
+        (Generic_expression
+          (Expression_constant
+            (Number))))))
+  (Declaration
+    (Global_variable
+      (Global_variable_type)
+      (Global_variable_name
+        (Identifier))
+      (Generic_expression_or_instantiate
+        (Generic_expression
+          (Expression_constant
+            (Number)))))))

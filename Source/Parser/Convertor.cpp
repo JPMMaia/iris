@@ -82,13 +82,14 @@ namespace iris::parser
         std::string_view const value
     )
     {
-        std::size_t const start = value.starts_with("0x") ? 2 : 0;
+        bool const is_hexadecimal = value.starts_with("0x");
+        std::size_t const start = is_hexadecimal ? 2 : 0;
 
         for (std::size_t index = start; index < value.size(); ++index)
         {
-            char const character = value[index];
+            unsigned char const character = static_cast<unsigned char>(value[index]);
 
-            if (std::isalpha(character) && character != '.')
+            if (is_hexadecimal ? !std::isxdigit(character) : std::isalpha(character) != 0)
                 return value.substr(index);
         }
 
@@ -130,7 +131,7 @@ namespace iris::parser
         buffer[size] = '\0';
 
         char* end = nullptr;
-        unsigned long long number = std::strtoull(buffer, &end, 10);
+        unsigned long long number = std::strtoull(buffer, &end, value.starts_with("0x") ? 16 : 10);
         return static_cast<std::uint64_t>(number);
     }
 

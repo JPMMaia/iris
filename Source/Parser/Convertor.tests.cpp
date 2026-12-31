@@ -7,6 +7,7 @@
 
 import iris.common;
 import iris.core;
+import iris.core.types;
 import iris.core.formatter;
 import iris.parser.convertor;
 import iris.parser.parse_tree;
@@ -516,6 +517,48 @@ namespace iris::parser
     {
         std::string_view const input_file = "numbers.iris";
         test_convertor(input_file);
+    }
+
+    TEST_CASE("Converts hexadecimal_numbers.iris", "[Convertor]")
+    {
+        std::string_view const input_file = "hexadecimal_numbers.iris";
+        test_convertor(input_file);
+    }
+
+    TEST_CASE("Converts hexadecimal numbers to integers", "[Convertor]")
+    {
+        std::string_view const source = R"(module Test;
+
+var g_a = 0x1f;
+var g_b = 0x1f32;
+var g_c = 0xABu8;
+var g_d = 0xd2i64;
+var g_e = 0x1b;
+var g_f: Constant_array::<Int32, 0x1F> = {};
+)";
+
+        std::optional<iris::Module> const core_module = parse_and_convert_to_module(source, std::nullopt, {}, {});
+        REQUIRE(core_module.has_value());
+
+        std::span<iris::Global_variable_declaration const> const variables = core_module->internal_declarations.global_variable_declarations;
+        REQUIRE(variables.size() == 6);
+
+        auto const check_constant = [&](std::size_t const index, std::string_view const data, std::uint32_t const number_of_bits, bool const is_signed) -> void
+        {
+            CAPTURE(index);
+            iris::Constant_expression const& constant = std::get<iris::Constant_expression>(variables[index].initial_value.expressions[0].data);
+            CHECK(constant.data == data);
+            CHECK(constant.type == iris::create_integer_type_type_reference(number_of_bits, is_signed));
+        };
+
+        check_constant(0, "0x1f", 32, true);
+        check_constant(1, "0x1f32", 32, true);
+        check_constant(2, "0xAB", 8, false);
+        check_constant(3, "0xd2", 64, true);
+        check_constant(4, "0x1b", 32, true);
+
+        REQUIRE(variables[5].type.has_value());
+        CHECK(std::get<iris::Constant_array_type>(variables[5].type->data).size == 31);
     }
 
     TEST_CASE("Converts numeric_casts.iris", "[Convertor]")

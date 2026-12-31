@@ -962,6 +962,16 @@ namespace iris
         }
     }
 
+    std::optional<std::uint64_t> parse_integer_constant(std::pmr::string const& text)
+    {
+        char* end = nullptr;
+        std::uint64_t const value = std::strtoull(text.c_str(), &end, 0);
+        if (text.empty() || end != text.c_str() + text.size())
+            return std::nullopt;
+
+        return value;
+    }
+
     bool is_integer(Type_reference const& type)
     {
         return std::holds_alternative<Integer_type>(type.data)

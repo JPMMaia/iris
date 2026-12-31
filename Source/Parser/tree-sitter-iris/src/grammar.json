@@ -4414,8 +4414,20 @@
       "value": "\\d+"
     },
     "Number": {
-      "type": "PATTERN",
-      "value": "\\d+([.]\\d+)?[a-z0-9]*"
+      "type": "TOKEN",
+      "content": {
+        "type": "CHOICE",
+        "members": [
+          {
+            "type": "PATTERN",
+            "value": "0x[0-9a-fA-F]+([iu][0-9]*)?"
+          },
+          {
+            "type": "PATTERN",
+            "value": "\\d+([.]\\d+)?([a-wyz0-9][a-z0-9]*)?"
+          }
+        ]
+      }
     },
     "String": {
       "type": "TOKEN",

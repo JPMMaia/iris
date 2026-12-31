@@ -207,6 +207,33 @@ namespace iris::parser
         destroy_parser(std::move(parser));
     }
 
+    TEST_CASE("Parser only accepts integer suffixes after hexadecimal numbers", "[Parser][Number]")
+    {
+        Parser parser = create_parser();
+
+        auto const has_number_error = [&](std::u8string const& number) -> bool
+        {
+            Parse_tree tree = parse_source(parser, u8"module m;\nfunction main() -> () { var a = " + number + u8"; }\n");
+            bool const result = has_errors(get_root_node(tree));
+            destroy_tree(std::move(tree));
+            return result;
+        };
+
+        for (std::u8string const number : { u8"0x0", u8"0x1F", u8"0x1f", u8"0xABCDEFu32", u8"0xffi64", u8"0x10u", u8"10cs", u8"1.5f32" })
+        {
+            CAPTURE(std::string{number.begin(), number.end()});
+            CHECK_FALSE(has_number_error(number));
+        }
+
+        for (std::u8string const number : { u8"0x", u8"0xG", u8"0x10cs", u8"0x10ull", u8"0x1.5" })
+        {
+            CAPTURE(std::string{number.begin(), number.end()});
+            CHECK(has_number_error(number));
+        }
+
+        destroy_parser(std::move(parser));
+    }
+
     TEST_CASE("Parser accepts the string escapes in char literals and rejects others", "[Parser][Char]")
     {
         Parser parser = create_parser();

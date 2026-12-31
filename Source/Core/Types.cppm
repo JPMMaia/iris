@@ -122,6 +122,11 @@ namespace iris
 
     export Type_reference create_integer_type_type_reference(std::uint32_t number_of_bits, bool is_signed);
     export bool is_integer(Type_reference const& type);
+
+    // Reads the text of an integer constant in the same way as the code generation does, which includes
+    // hexadecimal numbers. A negative number gives its two's complement.
+    export std::optional<std::uint64_t> parse_integer_constant(std::pmr::string const& text);
+
     export bool is_signed_integer(Type_reference const& type);
     export bool is_unsigned_integer(Type_reference const& type);
 

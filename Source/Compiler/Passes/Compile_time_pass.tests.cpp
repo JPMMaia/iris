@@ -1087,7 +1087,7 @@ enum Component_id
 {
     Negative = -3,
     Inverted = ~1,
-    Hexadecimal = 0x10,
+    Hexadecimal = 0xF + 0x1,
     Shifted = 1 << 4,
     Sum = Shifted + 4,
     After_sum,

@@ -109,11 +109,10 @@ namespace iris::compiler
             if (!argument.expressions.empty() && std::holds_alternative<iris::Constant_expression>(argument.expressions[0].data))
             {
                 iris::Constant_expression const& constant_expression = std::get<iris::Constant_expression>(argument.expressions[0].data);
-                std::uint64_t lane_count = 0;
-                std::from_chars_result const result = std::from_chars(constant_expression.data.data(), constant_expression.data.data() + constant_expression.data.size(), lane_count);
-                if (result.ec == std::errc{} && is_integer(constant_expression.type))
+                std::optional<std::uint64_t> const lane_count = parse_integer_constant(constant_expression.data);
+                if (lane_count.has_value() && is_integer(constant_expression.type))
                 {
-                    output.type_arguments.lane_count = lane_count;
+                    output.type_arguments.lane_count = lane_count.value();
                     is_valid = true;
                 }
             }

@@ -518,14 +518,12 @@ namespace iris
             if (!std::holds_alternative<Integer_type>(constant.type.data))
                 return std::nullopt;
 
-            // Read in the same way as the code generation does, which includes hexadecimal numbers.
-            char* end = nullptr;
-            std::uint64_t const value = std::strtoull(constant.data.c_str(), &end, 0);
-            if (constant.data.empty() || end != constant.data.c_str() + constant.data.size())
+            std::optional<std::uint64_t> const value = parse_integer_constant(constant.data);
+            if (!value.has_value())
                 return std::nullopt;
 
             Integer_type const& type = std::get<Integer_type>(constant.type.data);
-            return create_integer_value(value, type.number_of_bits, type.is_signed);
+            return create_integer_value(value.value(), type.number_of_bits, type.is_signed);
         }
 
         if (std::holds_alternative<Parenthesis_expression>(expression.data))
@@ -1141,13 +1139,11 @@ namespace iris
             if (!std::holds_alternative<Constant_expression>(index_expression.data))
                 return std::nullopt;
 
-            std::pmr::string const& index_data = std::get<Constant_expression>(index_expression.data).data;
-            std::uint64_t member_index = 0;
-            std::from_chars_result const result = std::from_chars(index_data.data(), index_data.data() + index_data.size(), member_index);
-            if (result.ec != std::errc{} || result.ptr != index_data.data() + index_data.size())
+            std::optional<std::uint64_t> const member_index = parse_integer_constant(std::get<Constant_expression>(index_expression.data).data);
+            if (!member_index.has_value())
                 return std::nullopt;
 
-            return get_reflection_member_type(declaration_database, expression.type_arguments[0], member_index);
+            return get_reflection_member_type(declaration_database, expression.type_arguments[0], member_index.value());
         }
 
         return std::nullopt;

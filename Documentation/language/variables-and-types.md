@@ -39,6 +39,10 @@ mutable y: Float32 = 3.14f32;
 | `Uint32` | 32-bit | — | `1u32` |
 | `Uint64` | 64-bit | — | `1u64` |
 
+An integer can be written in hexadecimal, with upper or lower case digits: `0xFF`, `0x3F800000u32`. Only the
+suffixes in this table can follow it, because `b`, `c`, `d` and `f` are also digits: `0x1f32` is the number 7986, not
+a `Float32`. Use a cast for other types: `0xFF as C_int`.
+
 ## Built-in Float Types
 
 | Type | Size | Literal suffix |

@@ -1,0 +1,26 @@
+module Hexadecimal_numbers;
+
+export function get_uint32() -> (result: Uint32)
+{
+    return 0x3F800000u32;
+}
+
+export function get_int32() -> (result: Int32)
+{
+    return 0x1f;
+}
+
+export function get_int32_with_digits_that_look_like_a_suffix() -> (result: Int32)
+{
+    return 0x1f32;
+}
+
+export function get_uint64() -> (result: Uint64)
+{
+    return 0xFFFFFFFFFFFFFFFFu64;
+}
+
+export function get_first(values: *Constant_array::<Int32, 10>) -> (result: Int32)
+{
+    return (*values)[0x9];
+}

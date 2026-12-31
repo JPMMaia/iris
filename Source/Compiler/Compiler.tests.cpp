@@ -9054,6 +9054,56 @@ attributes #0 = {{ convergent "no-trapping-math"="true" "stack-protector-buffer-
     test_create_llvm_module(input_file, module_name_to_file_path_map, expected_llvm_ir, { .debug = true });
   }
 
+  TEST_CASE("Compile Hexadecimal Numbers", "[LLVM_IR]")
+  {
+    char const* const input_file = "hexadecimal_numbers.iris";
+
+    std::pmr::unordered_map<std::pmr::string, std::filesystem::path> const module_name_to_file_path_map
+    {
+    };
+
+    char const* const expected_llvm_ir = R"(
+; Function Attrs: convergent
+define i32 @Hexadecimal_numbers_get_uint32() #0 {
+entry:
+  ret i32 1065353216
+}
+
+; Function Attrs: convergent
+define i32 @Hexadecimal_numbers_get_int32() #0 {
+entry:
+  ret i32 31
+}
+
+; Function Attrs: convergent
+define i32 @Hexadecimal_numbers_get_int32_with_digits_that_look_like_a_suffix() #0 {
+entry:
+  ret i32 7986
+}
+
+; Function Attrs: convergent
+define i64 @Hexadecimal_numbers_get_uint64() #0 {
+entry:
+  ret i64 -1
+}
+
+; Function Attrs: convergent
+define i32 @Hexadecimal_numbers_get_first(ptr noundef %"arguments[0].values") #0 {
+entry:
+  %values = alloca ptr, align 8
+  store ptr %"arguments[0].values", ptr %values, align 8
+  %0 = load ptr, ptr %values, align 8
+  %array_element_pointer = getelementptr [10 x i32], ptr %0, i32 0, i32 9
+  %1 = load i32, ptr %array_element_pointer, align 4
+  ret i32 %1
+}
+
+attributes #0 = { convergent "no-trapping-math"="true" "stack-protector-buffer-size"="0" "target-features"="+cx8,+mmx,+sse,+sse2,+x87" }
+)";
+
+    test_create_llvm_module(input_file, module_name_to_file_path_map, expected_llvm_ir);
+  }
+
   TEST_CASE("Compile Numbers", "[LLVM_IR]")
   {
     char const* const input_file = "numbers.iris";

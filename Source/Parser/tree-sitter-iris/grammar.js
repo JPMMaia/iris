@@ -333,7 +333,12 @@ module.exports = grammar({
     Reflection_identifier: $ => /@[a-zA-Z_][a-zA-Z_0-9]*/,
     Boolean: $ => choice("true", "false"),
     Integer_without_suffix: $ => /\d+/,
-    Number: $ => /\d+([.]\d+)?[a-z0-9]*/,
+    // Only integer suffixes can follow a hexadecimal number, because b, c, d and f are digits.
+    // No other suffix starts with x, so the second form does not match the start of an invalid one.
+    Number: $ => token(choice(
+      /0x[0-9a-fA-F]+([iu][0-9]*)?/,
+      /\d+([.]\d+)?([a-wyz0-9][a-z0-9]*)?/
+    )),
     String: $ => token(choice(
       /"""(?:[^"]|"[^"]|""[^"])*"""[a-z0-9]*/,
       /"(?:\\.|[^"\\\n])*"[a-z0-9]*/
