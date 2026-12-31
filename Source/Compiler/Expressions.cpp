@@ -5653,7 +5653,7 @@ namespace iris::compiler
                 if (expression.arguments.size() != 1)
                     throw Compile_error{ "create_string_view_from_array() expects one argument!", parameters.source_position };
 
-                Value_and_type const array_value = create_expression_value(expression.arguments[0].expression_index, statement, parameters);
+                Value_and_type const array_value = create_expression_value(expression.arguments[0].expression_index, statement, without_expected_type(parameters));
                 if (!array_value.type.has_value() || !std::holds_alternative<Constant_array_type>(array_value.type->data))
                     throw Compile_error{ "Argument 0 of create_string_view_from_array() must be a Constant_array::<C_char, N>!", parameters.source_position };
 
@@ -9174,12 +9174,21 @@ namespace iris::compiler
 
                 llvm::Type* const constant_array_llvm_type = type_reference_to_llvm_type(parameters.llvm_context, parameters.llvm_data_layout, value.type.value(), parameters.type_database);
 
+                // An array returned by value from a call is a value, not a place: give it one to point into.
+                llvm::Value* array_pointer = value.value;
+                if (!array_pointer->getType()->isPointerTy())
+                {
+                    llvm::AllocaInst* const temporary = create_alloca_instruction(llvm_builder, parameters.llvm_data_layout, *parameters.llvm_parent_function, constant_array_llvm_type, "array_value");
+                    create_store_instruction(llvm_builder, parameters.llvm_data_layout, array_pointer, temporary);
+                    array_pointer = temporary;
+                }
+
                 Value_and_type const data_value
                 {
                     .name = "",
                     .value = llvm_builder.CreateGEP(
                         constant_array_llvm_type,
-                        value.value,
+                        array_pointer,
                         {llvm_builder.getInt32(0), llvm_builder.getInt32(0)},
                         "data_pointer"
                     ),
@@ -9583,7 +9592,7 @@ namespace iris::compiler
         else if (std::holds_alternative<Call_expression>(expression.data))
         {
             Call_expression const& data = std::get<Call_expression>(expression.data);
-            return create_call_expression_value(data, statement, new_parameters);
+            return convert_to_expected_type_if_needed(create_call_expression_value(data, statement, new_parameters), new_parameters);
         }
         else if (std::holds_alternative<Cast_expression>(expression.data))
         {

@@ -261,6 +261,85 @@ function test_a_dereferenced_array_pointer_converts_to_a_slice() -> ()
     check(values[0] == 2);
 }
 
+// An array returned by a call has no name, so the compiler stores it before it makes a slice of it.
+
+function make_values(first: Int32) -> (values: Constant_array::<Int32, 12>)
+{
+    mutable values: Constant_array::<Int32, 12> = [];
+    values[0] = first;
+    values[11] = 7;
+    return values;
+}
+
+function make_items() -> (items: Fixed_capacity_array::<Int32, 4>)
+{
+    mutable items: Fixed_capacity_array::<Int32, 4> = {};
+    items.push(5);
+    items.push(6);
+    return items;
+}
+
+function make_characters() -> (characters: Constant_array::<C_char, 4>)
+{
+    return ['a', 'b', 'c', '\0'];
+}
+
+function count(values: Array_slice::<Int32>) -> (length: Uint64)
+{
+    return values.length;
+}
+
+function sum_both(first: Array_slice::<Int32>, second: Array_slice::<Int32>) -> (total: Int32)
+{
+    return sum(first) + sum(second);
+}
+
+@test
+function test_a_returned_array_converts_to_a_slice_argument() -> ()
+{
+    check(count(make_values(1)) == 12u64);
+    check(sum(make_values(1)) == 8);
+    check(sum((make_values(2))) == 9);
+    check(sum_both(make_values(1), make_values(10)) == 25);
+}
+
+@test
+function test_a_returned_array_converts_to_a_slice_variable() -> ()
+{
+    var declared: Array_slice::<Int32> = make_values(3);
+    check(declared.length == 12u64);
+    check(sum(declared) == 10);
+
+    mutable assigned: Array_slice::<Int32> = {};
+    assigned = make_values(4);
+    check(assigned.length == 12u64);
+    check(sum(assigned) == 11);
+}
+
+@test
+function test_a_returned_array_in_a_ternary_converts_to_a_slice() -> ()
+{
+    for index in 0 to 2
+    {
+        check(sum(index == 0 ? make_values(1) : make_values(20)) == (index == 0 ? 8 : 27));
+    }
+}
+
+@test
+function test_a_returned_fixed_capacity_array_converts_to_a_slice() -> ()
+{
+    check(count(make_items()) == 2u64);
+    check(sum(make_items()) == 11);
+}
+
+@test
+function test_a_returned_array_keeps_its_type_for_a_method_or_a_builtin() -> ()
+{
+    check(sum(make_values(1).view(10u64, 12u64)) == 7);
+    check(count(reinterpret_slice::<Int32>(make_values(1))) == 12u64);
+    check(create_string_view_from_array(make_characters()).length == 3u64);
+}
+
 // array.view(start, end) is the slice of the array's elements from start to end.
 
 @test
