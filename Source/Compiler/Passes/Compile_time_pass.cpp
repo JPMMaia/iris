@@ -864,59 +864,6 @@ namespace iris::compiler
         return *std::get<iris::Enum_declaration const*>(declaration.data);
     }
 
-    static std::int64_t evaluate_enum_value_constant(
-        std::string_view const module_name,
-        iris::Enum_declaration const& enum_declaration,
-        std::size_t const value_index,
-        Compile_time_parameters const& parameters,
-        std::vector<Compile_time_local_variable> const& compile_time_local_variables
-    )
-    {
-        iris::Statement const& value_statement = enum_declaration.values[value_index].value.value();
-        if (value_statement.expressions.empty())
-            throw std::runtime_error{ "enum_value() found an enum value with no expression!" };
-
-        std::optional<Compile_time_value_and_type> const value = evaluate_compile_time_expression(module_name, value_statement, value_statement.expressions[0], parameters, compile_time_local_variables);
-        if (!value.has_value())
-            throw std::runtime_error{ "enum_value() requires enum values to be compile-time constants!" };
-
-        std::optional<Compile_time_integer_value> const integer_value = get_integer_from_value(value.value());
-        if (!integer_value.has_value())
-            throw std::runtime_error{ "enum_value() requires enum values to be integer constants!" };
-
-        return integer_value->is_signed ?
-            integer_value->signed_value :
-            static_cast<std::int64_t>(integer_value->unsigned_value);
-    }
-
-    // Mirrors what codegen does for an implicit enum value: the nearest preceding explicit value plus
-    // the gap to it, or the ordinal when nothing before it was written out.
-    static std::int64_t evaluate_enum_value(
-        std::string_view const module_name,
-        iris::Enum_declaration const& enum_declaration,
-        std::size_t const value_index,
-        Compile_time_parameters const& parameters,
-        std::vector<Compile_time_local_variable> const& compile_time_local_variables
-    )
-    {
-        if (enum_declaration.values[value_index].value.has_value())
-            return evaluate_enum_value_constant(module_name, enum_declaration, value_index, parameters, compile_time_local_variables);
-
-        std::size_t index = value_index;
-        while (index > 0)
-        {
-            index -= 1;
-
-            if (enum_declaration.values[index].value.has_value())
-            {
-                return evaluate_enum_value_constant(module_name, enum_declaration, index, parameters, compile_time_local_variables)
-                    + static_cast<std::int64_t>(value_index - index);
-            }
-        }
-
-        return static_cast<std::int64_t>(value_index);
-    }
-
     static std::pmr::string get_type_kind_member_name(
         Type_reference const& type_reference,
         Compile_time_parameters const& parameters
@@ -1642,7 +1589,11 @@ namespace iris::compiler
             if (value_index >= enum_declaration.values.size())
                 throw std::runtime_error{ "enum_value() index is out of bounds!" };
 
-            std::int64_t const value = evaluate_enum_value(module_name, enum_declaration, value_index, parameters, compile_time_local_variables);
+            std::optional<std::pmr::vector<std::int32_t>> const values = iris::evaluate_enum_values(parameters.declaration_database, declaration->module_name, enum_declaration, parameters.temporaries_allocator);
+            if (!values.has_value())
+                throw std::runtime_error{ std::format("enum_value() cannot evaluate the values of the enum '{}'!", enum_declaration.name) };
+
+            std::int32_t const value = values.value()[value_index];
 
             return create_value_and_type(create_constant_expression_statement(
                 create_integer_type_type_reference(32, true),
@@ -1987,60 +1938,18 @@ namespace iris::compiler
 
                 std::size_t const index = std::distance(enum_declaration.values.begin(), enum_value_location);
 
-                if (enum_declaration.values[index].value.has_value())
+                std::optional<std::pmr::vector<std::int32_t>> const values = iris::evaluate_enum_values(declaration_database, declaration->module_name, enum_declaration, {});
+                if (!values.has_value())
+                    return std::nullopt;
+
+                return Compile_time_value_and_type
                 {
-                    return Compile_time_value_and_type
-                    {
-                        .statement = enum_declaration.values[index].value.value(),
-                        .type = iris::create_custom_type_reference(module_name, enum_name)
-                    };
-                }
-                else
-                {
-                    auto const create_inferred_value = [&](std::int64_t const value) -> Compile_time_value_and_type
-                    {
-                        return Compile_time_value_and_type
-                        {
-                            .statement = create_constant_expression_statement(
-                                create_integer_type_type_reference(32, true),
-                                std::pmr::string{std::to_string(value)}
-                            ),
-                            .type = iris::create_custom_type_reference(module_name, enum_name)
-                        };
-                    };
-
-                    if (index == 0)
-                        return create_inferred_value(0);
-
-                    std::optional<std::size_t> previous_explicit_index = std::nullopt;
-                    for (std::size_t previous_index = index; previous_index > 0; --previous_index)
-                    {
-                        if (enum_declaration.values[previous_index - 1].value.has_value())
-                        {
-                            previous_explicit_index = previous_index - 1;
-                            break;
-                        }
-                    }
-
-                    if (!previous_explicit_index.has_value())
-                        return create_inferred_value(static_cast<std::int64_t>(index));
-
-                    Compile_time_value_and_type const previous_explicit_value =
-                    {
-                        .statement = enum_declaration.values[previous_explicit_index.value()].value.value(),
-                        .type = std::nullopt
-                    };
-
-                    std::optional<Compile_time_integer_value> const previous_integer_value = get_integer_from_value(previous_explicit_value);
-                    if (!previous_integer_value.has_value())
-                        return std::nullopt;
-
-                    std::int64_t const delta = static_cast<std::int64_t>(index - previous_explicit_index.value());
-                    if (previous_integer_value->is_signed)
-                        return create_inferred_value(previous_integer_value->signed_value + delta);
-
-                    return create_inferred_value(static_cast<std::int64_t>(previous_integer_value->unsigned_value) + delta);
-                }
+                    .statement = create_constant_expression_statement(
+                        create_integer_type_type_reference(32, true),
+                        std::pmr::string{std::to_string(values.value()[index])}
+                    ),
+                    .type = iris::create_custom_type_reference(module_name, enum_name)
+                };
             }
         }
 

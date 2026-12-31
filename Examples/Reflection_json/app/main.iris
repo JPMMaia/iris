@@ -13,6 +13,15 @@ enum Stance
     Passive = 20,
 }
 
+enum Permission
+{
+    None = -1,
+    Read = 1 << 0,
+    Write = 1 << 1,
+    Read_write = Read | Write,
+    Admin = 0x10,
+}
+
 struct Health
 {
     current: Int32 = 100;
@@ -81,6 +90,26 @@ function test_enum_uses_its_declared_name() -> ()
 
     var passive = Stance.Passive;
     check(equals(render::<Stance>(&passive), "\"Passive\""c));
+}
+
+@test
+function test_enum_with_calculated_values_uses_its_declared_name() -> ()
+{
+    var none = Permission.None;
+    check(equals(render::<Permission>(&none), "\"None\""c));
+
+    var read_write = Permission.Read_write;
+    check(equals(render::<Permission>(&read_write), "\"Read_write\""c));
+
+    var admin = Permission.Admin;
+    check(equals(render::<Permission>(&admin), "\"Admin\""c));
+}
+
+@test
+function test_enum_with_calculated_values_can_be_checked() -> ()
+{
+    var permission = Permission.Write;
+    check(permission == Permission.Write);
 }
 
 @test

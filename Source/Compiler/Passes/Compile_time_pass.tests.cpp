@@ -1073,6 +1073,72 @@ export function run_enum_value() -> ()
         CHECK(expected == actual);
     }
 
+    TEST_CASE("Evaluates compile_time reflection enum_value for calculated values", "[Compile_time_pass][Passes]")
+    {
+        std::string_view const input = R"(module compile_time_reflection;
+
+enum Mode
+{
+    First = 4,
+    Second,
+}
+
+enum Component_id
+{
+    Negative = -3,
+    Inverted = ~1,
+    Hexadecimal = 0x10,
+    Shifted = 1 << 4,
+    Sum = Shifted + 4,
+    After_sum,
+    From_enum = Mode.Second as Int32,
+}
+
+export function run_enum_value() -> ()
+{
+    var a = @enum_value::<Component_id>(0u64);
+    var b = @enum_value::<Component_id>(1u64);
+    var c = @enum_value::<Component_id>(2u64);
+    var d = @enum_value::<Component_id>(3u64);
+    var e = @enum_value::<Component_id>(4u64);
+    var f = @enum_value::<Component_id>(5u64);
+    var g = @enum_value::<Component_id>(6u64);
+}
+
+export function run_enum_access() -> ()
+{
+    compile_time if Component_id.After_sum == Component_id.Sum
+    {
+        var a = 1;
+    }
+    else
+    {
+        var a = 2;
+    }
+
+    compile_time if Component_id.Negative < Component_id.Hexadecimal
+    {
+        var b = 1;
+    }
+    else
+    {
+        var b = 2;
+    }
+}
+)";
+
+        std::pmr::string const values = run_compile_time_pass_and_format(input, "run_enum_value");
+        CAPTURE(values);
+        CHECK(values.find("var a = -3;\n    var b = -2;\n    var c = 16;\n    var d = 16;\n    var e = 20;\n    var f = 21;\n    var g = 5;\n") != std::pmr::string::npos);
+
+        std::pmr::string const access = run_compile_time_pass_and_format(input, "run_enum_access");
+        CAPTURE(access);
+        CHECK(access.find("var a = 1;") == std::pmr::string::npos);
+        CHECK(access.find("var a = 2;") != std::pmr::string::npos);
+        CHECK(access.find("var b = 1;") != std::pmr::string::npos);
+        CHECK(access.find("var b = 2;") == std::pmr::string::npos);
+    }
+
     TEST_CASE("Evaluates compile_time reflection enum_value for an implicit value", "[Compile_time_pass][Passes]")
     {
         std::string_view const input = R"(module compile_time_reflection;

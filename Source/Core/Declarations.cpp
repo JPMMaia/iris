@@ -369,6 +369,9 @@ namespace iris
         bool is_signed = true;
     };
 
+    // Constants that are defined by each other would never end.
+    static constexpr std::uint32_t maximum_evaluation_depth = 64;
+
     struct Evaluate_integer_parameters
     {
         Declaration_database const& database;
@@ -376,7 +379,6 @@ namespace iris
         // The values of the enum that come before the one being evaluated, which it can name.
         std::span<Enum_value const> enum_values;
         std::span<std::int32_t const> enum_numbers;
-        // Constants that are defined by each other would never end.
         std::uint32_t depth = 0;
     };
 
@@ -451,8 +453,7 @@ namespace iris
         Evaluate_integer_parameters const& parameters
     )
     {
-        constexpr std::uint32_t maximum_depth = 64;
-        if (parameters.depth >= maximum_depth || !declaration.has_value() || !std::holds_alternative<Global_variable_declaration const*>(declaration->data))
+        if (parameters.depth >= maximum_evaluation_depth || !declaration.has_value() || !std::holds_alternative<Global_variable_declaration const*>(declaration->data))
             return std::nullopt;
 
         Global_variable_declaration const& variable = *std::get<Global_variable_declaration const*>(declaration->data);
@@ -464,6 +465,40 @@ namespace iris
             { .expression_index = 0 },
             { .database = parameters.database, .module_name = declaration->module_name, .depth = parameters.depth + 1 }
         );
+    }
+
+    static std::optional<std::pmr::vector<std::int32_t>> evaluate_enum_values(
+        Declaration_database const& database,
+        std::string_view const module_name,
+        Enum_declaration const& declaration,
+        std::uint32_t const depth,
+        std::pmr::polymorphic_allocator<> const& output_allocator
+    );
+
+    // Evaluates `Kind.Circle`, where `declaration` is `Kind`.
+    static std::optional<Integer_value> evaluate_enum_member(
+        std::optional<Declaration> const& declaration,
+        std::string_view const member_name,
+        Evaluate_integer_parameters const& parameters
+    )
+    {
+        if (parameters.depth >= maximum_evaluation_depth || !declaration.has_value() || !std::holds_alternative<Enum_declaration const*>(declaration->data))
+            return std::nullopt;
+
+        Enum_declaration const& enum_declaration = *std::get<Enum_declaration const*>(declaration->data);
+        auto const location = std::find_if(
+            enum_declaration.values.begin(),
+            enum_declaration.values.end(),
+            [&](Enum_value const& value) -> bool { return value.name == member_name; }
+        );
+        if (location == enum_declaration.values.end())
+            return std::nullopt;
+
+        std::optional<std::pmr::vector<std::int32_t>> const numbers = evaluate_enum_values(parameters.database, declaration->module_name, enum_declaration, parameters.depth + 1, {});
+        if (!numbers.has_value())
+            return std::nullopt;
+
+        return Integer_value{ .value = numbers.value()[std::distance(enum_declaration.values.begin(), location)] };
     }
 
     std::optional<Integer_value> evaluate_integer_expression(
@@ -499,14 +534,15 @@ namespace iris
         if (std::holds_alternative<Cast_expression>(expression.data))
         {
             Cast_expression const& cast = std::get<Cast_expression>(expression.data);
-            if (!std::holds_alternative<Integer_type>(cast.destination_type.data))
+            std::optional<Type_reference> const destination_type = get_underlying_type(parameters.database, cast.destination_type);
+            if (!destination_type.has_value() || !std::holds_alternative<Integer_type>(destination_type->data))
                 return std::nullopt;
 
             std::optional<Integer_value> const source = evaluate_integer_expression(statement, cast.source, parameters);
             if (!source.has_value())
                 return std::nullopt;
 
-            Integer_type const& type = std::get<Integer_type>(cast.destination_type.data);
+            Integer_type const& type = std::get<Integer_type>(destination_type->data);
             return create_integer_value(static_cast<std::uint64_t>(source->value), type.number_of_bits, type.is_signed);
         }
 
@@ -555,12 +591,39 @@ namespace iris
             if (access.expression.expression_index >= statement.expressions.size())
                 return std::nullopt;
 
-            Expression const& module_alias = statement.expressions[access.expression.expression_index];
-            if (!std::holds_alternative<Variable_expression>(module_alias.data))
+            Expression const& left = statement.expressions[access.expression.expression_index];
+
+            // `alias.Kind.Circle`
+            if (std::holds_alternative<Access_expression>(left.data))
+            {
+                Access_expression const& enum_access = std::get<Access_expression>(left.data);
+                if (enum_access.expression.expression_index >= statement.expressions.size())
+                    return std::nullopt;
+
+                Expression const& module_alias = statement.expressions[enum_access.expression.expression_index];
+                if (!std::holds_alternative<Variable_expression>(module_alias.data))
+                    return std::nullopt;
+
+                return evaluate_enum_member(
+                    find_underlying_declaration_using_import_alias(parameters.database, parameters.module_name, std::get<Variable_expression>(module_alias.data).name, enum_access.member_name),
+                    access.member_name,
+                    parameters
+                );
+            }
+
+            if (!std::holds_alternative<Variable_expression>(left.data))
                 return std::nullopt;
 
+            std::string_view const left_name = std::get<Variable_expression>(left.data).name;
+
+            // `Kind.Circle`
+            std::optional<Declaration> const enum_declaration = find_underlying_declaration(parameters.database, parameters.module_name, left_name);
+            if (enum_declaration.has_value() && std::holds_alternative<Enum_declaration const*>(enum_declaration->data))
+                return evaluate_enum_member(enum_declaration, access.member_name, parameters);
+
+            // `alias.g_constant`
             return evaluate_integer_constant(
-                find_declaration_using_import_alias(parameters.database, parameters.module_name, std::get<Variable_expression>(module_alias.data).name, access.member_name),
+                find_declaration_using_import_alias(parameters.database, parameters.module_name, left_name, access.member_name),
                 parameters
             );
         }
@@ -572,6 +635,17 @@ namespace iris
         Declaration_database const& database,
         std::string_view const module_name,
         Enum_declaration const& declaration,
+        std::pmr::polymorphic_allocator<> const& output_allocator
+    )
+    {
+        return evaluate_enum_values(database, module_name, declaration, 0, output_allocator);
+    }
+
+    std::optional<std::pmr::vector<std::int32_t>> evaluate_enum_values(
+        Declaration_database const& database,
+        std::string_view const module_name,
+        Enum_declaration const& declaration,
+        std::uint32_t const depth,
         std::pmr::polymorphic_allocator<> const& output_allocator
     )
     {
@@ -591,7 +665,7 @@ namespace iris
             std::optional<Integer_value> const value = evaluate_integer_expression(
                 enum_value.value.value(),
                 { .expression_index = 0 },
-                { .database = database, .module_name = module_name, .enum_values = declaration.values, .enum_numbers = numbers }
+                { .database = database, .module_name = module_name, .enum_values = declaration.values, .enum_numbers = numbers, .depth = depth }
             );
             if (!value.has_value())
                 return std::nullopt;
