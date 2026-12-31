@@ -2406,20 +2406,6 @@ namespace iris::compiler
 
             if (member_name == "tag")
                 report(member_range, std::format("The tagged union '{}' cannot have a member named 'tag', because '.tag' reads which member is active.", declaration.name));
-
-            std::optional<Type_reference> const& member_type = declaration.member_types[member_index];
-            if (member_type.has_value() && is_owned_type(declaration_database, member_type.value()))
-            {
-                std::optional<iris::compiler::Diagnostic> diagnostic = create_memory_safety_diagnostic(
-                    core_module,
-                    Scope{},
-                    declaration_database,
-                    member_range,
-                    std::format("The tagged union member '{}.{}' cannot own memory. Use a type without 'owned'.", declaration.name, member_name)
-                );
-                if (diagnostic.has_value())
-                    diagnostics.push_back(std::move(diagnostic.value()));
-            }
         }
 
         if (get_data_member_types(declaration).empty())
@@ -4305,34 +4291,6 @@ namespace iris::compiler
         iris::Statement const& statement,
         iris::Call_expression const& expression
     );
-
-    // Whether the expression names something that still holds its value afterwards, such as a variable or a
-    // member. Using it as a value copies it. The result of a call, a literal and `move x` are not places.
-    static bool is_place(iris::Statement const& statement, std::size_t const expression_index)
-    {
-        if (expression_index >= statement.expressions.size())
-            return false;
-
-        iris::Expression const& expression = statement.expressions[expression_index];
-
-        if (std::holds_alternative<iris::Variable_expression>(expression.data) || std::holds_alternative<iris::Dereference_and_access_expression>(expression.data))
-            return true;
-
-        if (std::holds_alternative<iris::Parenthesis_expression>(expression.data))
-            return is_place(statement, std::get<iris::Parenthesis_expression>(expression.data).expression.expression_index);
-
-        if (std::holds_alternative<iris::Cast_expression>(expression.data))
-            return is_place(statement, std::get<iris::Cast_expression>(expression.data).source.expression_index);
-
-        if (std::holds_alternative<iris::Access_expression>(expression.data))
-            return is_place(statement, std::get<iris::Access_expression>(expression.data).expression.expression_index);
-
-        // The elements of a view are not in the view itself.
-        if (std::holds_alternative<iris::Access_array_expression>(expression.data))
-            return true;
-
-        return std::holds_alternative<iris::Unary_expression>(expression.data) && std::get<iris::Unary_expression>(expression.data).operation == iris::Unary_operation::Indirection;
-    }
 
     // Finds the places that are copied when a value is stored in something of the destination type, which owns
     // memory. An arm of a ternary and an element of an array literal are stored too.
@@ -10476,7 +10434,7 @@ namespace iris::compiler
         if (!find_member_index(*tagged_union, member_name.value()).has_value())
             return std::nullopt;
 
-        if (!get_switch_case_binding_type(parameters.declaration_database, parameters.statement, pair, value_type).has_value())
+        if (!get_switch_case_binding_type(parameters.declaration_database, parameters.statement, expression, pair, value_type).has_value())
             return create_binding_error(std::format("'{}.{}' carries no data, so its case cannot have 'as {}'.", tagged_union->name, member_name.value(), name));
 
         if (case_index > 0 && can_reach_end_of_statements(expression.cases[case_index - 1].statements))
@@ -10485,18 +10443,90 @@ namespace iris::compiler
         if (find_variable_from_scope(parameters.scope, name) != nullptr)
             return create_binding_error(std::format("Duplicate variable name '{}'.", name));
 
-        if (is_non_void_pointer(value_type.value()))
+        bool const is_copied = !is_non_void_pointer(value_type.value()) && is_place(parameters.statement, expression.value.expression_index);
+        if (is_copied && !get_borrowed_type(parameters.declaration_database, iris::get_member_type(*tagged_union, member_name.value()).value()).has_value())
         {
             return create_memory_safety_diagnostic(
                 parameters.core_module,
                 parameters.scope,
                 parameters.declaration_database,
                 create_source_range_from_source_position(pair.binding_source_position, name.size()),
-                "A pointer to a member of a tagged union can be used after another member becomes the active one. Copy the member, or do it in an unsafe block."
+                std::format("'{}.{}' owns memory, so 'as {}' cannot copy it. Use 'switch &value' to get a pointer to it, or 'switch move value' to take it.", tagged_union->name, member_name.value(), name)
             );
         }
 
         return std::nullopt;
+    }
+
+    // `switch move shape` and `switch create()` get the only copy of the value, so each member that owns memory needs
+    // a case that takes it.
+    static std::pmr::vector<iris::compiler::Diagnostic> validate_owned_switch_cases(
+        Validate_expression_parameters const& parameters,
+        iris::Switch_expression const& expression,
+        iris::Type_reference const& value_type
+    )
+    {
+        std::pmr::vector<iris::compiler::Diagnostic> diagnostics{parameters.temporaries_allocator};
+
+        if (is_place(parameters.statement, expression.value.expression_index) || !is_owned_type(parameters.declaration_database, value_type))
+            return diagnostics;
+
+        auto const report = [&](std::optional<iris::Source_range> const& source_range, std::string_view const message) -> void
+        {
+            std::optional<iris::compiler::Diagnostic> diagnostic = create_memory_safety_diagnostic(parameters.core_module, parameters.scope, parameters.declaration_database, source_range, message);
+            if (diagnostic.has_value())
+                diagnostics.push_back(std::move(diagnostic.value()));
+        };
+
+        std::optional<iris::Source_range> const& value_range = parameters.statement.expressions[expression.value.expression_index].source_range;
+
+        if (is_non_void_pointer(value_type))
+        {
+            report(value_range, "The cases only borrow what this pointer owns, so it is never freed. Store it in a variable, and use 'switch' without 'move'.");
+            return diagnostics;
+        }
+
+        iris::Tagged_union_declaration const& tagged_union = *find_switched_tagged_union(parameters.declaration_database, value_type);
+
+        std::pmr::vector<std::string_view> ignored_members{parameters.temporaries_allocator};
+        for (std::size_t member_index = 0; member_index < tagged_union.member_names.size(); ++member_index)
+        {
+            std::string_view const member_name = tagged_union.member_names[member_index];
+            if (!tagged_union.member_types[member_index].has_value() || !is_owned_type(parameters.declaration_database, tagged_union.member_types[member_index].value()))
+                continue;
+
+            auto const location = std::find_if(
+                expression.cases.begin(),
+                expression.cases.end(),
+                [&](Switch_case_expression_pair const& pair) -> bool { return get_switch_case_member_name(parameters.statement, pair) == member_name; }
+            );
+            if (location == expression.cases.end())
+            {
+                ignored_members.push_back(member_name);
+            }
+            else if (!location->binding_name.has_value())
+            {
+                report(
+                    parameters.statement.expressions[location->case_value->expression_index].source_range,
+                    std::format("This case ignores '{0}.{1}', which owns memory, so it is never freed. Use 'case {0}.{1} as value:', and move the value to the function that frees it.", tagged_union.name, member_name)
+                );
+            }
+        }
+
+        // Without a default case, the missing cases are reported.
+        bool const has_default_case = std::any_of(expression.cases.begin(), expression.cases.end(), [](Switch_case_expression_pair const& pair) -> bool { return !pair.case_value.has_value(); });
+        if (has_default_case && !ignored_members.empty())
+        {
+            std::string const members = format_enum_values(tagged_union.name, ignored_members);
+            report(
+                value_range,
+                ignored_members.size() == 1 ?
+                    std::format("The 'default:' case ignores {}, so the memory that it owns is never freed. Add a case that takes it.", members) :
+                    std::format("The 'default:' case ignores {}, so the memory that they own is never freed. Add cases that take them.", members)
+            );
+        }
+
+        return diagnostics;
     }
 
     static std::pmr::vector<iris::compiler::Diagnostic> validate_enum_switch_cases(
@@ -10689,6 +10719,12 @@ namespace iris::compiler
                 default_case_count > 0
             );
             diagnostics.insert(diagnostics.begin(), case_diagnostics.begin(), case_diagnostics.end());
+        }
+
+        if (tagged_union != nullptr)
+        {
+            std::pmr::vector<iris::compiler::Diagnostic> const owned_diagnostics = validate_owned_switch_cases(parameters, expression, value_type.value());
+            diagnostics.insert(diagnostics.begin(), owned_diagnostics.begin(), owned_diagnostics.end());
         }
 
         return diagnostics;
@@ -10908,42 +10944,6 @@ namespace iris::compiler
         };
     }
 
-    // Whether the expression is a member of a tagged union, or something inside one, such as `shape.box.width`.
-    static bool is_inside_tagged_union(
-        Validate_expression_parameters const& parameters,
-        iris::Expression_index const expression_index
-    )
-    {
-        iris::Expression const& expression = parameters.statement.expressions[expression_index.expression_index];
-
-        auto const is_tagged_union = [&](std::optional<iris::Type_reference> const& type) -> bool
-        {
-            return type.has_value() && find_tagged_union(parameters.declaration_database, type.value()) != nullptr;
-        };
-
-        if (std::holds_alternative<iris::Parenthesis_expression>(expression.data))
-            return is_inside_tagged_union(parameters, std::get<iris::Parenthesis_expression>(expression.data).expression);
-
-        if (std::holds_alternative<iris::Access_array_expression>(expression.data))
-            return is_inside_tagged_union(parameters, std::get<iris::Access_array_expression>(expression.data).expression);
-
-        if (std::holds_alternative<iris::Access_expression>(expression.data))
-        {
-            iris::Access_expression const& access_expression = std::get<iris::Access_expression>(expression.data);
-            bool const is_member = access_expression.member_name != "tag" && is_tagged_union(get_expression_type_from_type_info(parameters.expression_types, access_expression.expression));
-            return is_member || is_inside_tagged_union(parameters, access_expression.expression);
-        }
-
-        if (std::holds_alternative<iris::Dereference_and_access_expression>(expression.data))
-        {
-            iris::Dereference_and_access_expression const& access_expression = std::get<iris::Dereference_and_access_expression>(expression.data);
-            std::optional<iris::Type_reference> const pointer_type = get_expression_type_from_type_info(parameters.expression_types, access_expression.expression);
-            return access_expression.member_name != "tag" && pointer_type.has_value() && is_tagged_union(remove_pointer(pointer_type.value()));
-        }
-
-        return false;
-    }
-
     std::pmr::vector<iris::compiler::Diagnostic> validate_unary_expression(
         Validate_expression_parameters const& parameters,
         iris::Unary_expression const& expression,
@@ -11146,19 +11146,6 @@ namespace iris::compiler
                             "Cannot take the address of the tag of a tagged union. Copy the tag instead."
                         )
                     };
-                }
-
-                if (is_inside_tagged_union(parameters, expression.expression))
-                {
-                    std::optional<iris::compiler::Diagnostic> diagnostic = create_memory_safety_diagnostic(
-                        parameters.core_module,
-                        parameters.scope,
-                        parameters.declaration_database,
-                        source_range,
-                        "A pointer to a member of a tagged union can be used after another member becomes the active one. Copy the member, or do it in an unsafe block."
-                    );
-                    if (diagnostic.has_value())
-                        return { std::move(diagnostic.value()) };
                 }
                 break;
             }

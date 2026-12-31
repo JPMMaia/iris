@@ -10,6 +10,7 @@ import iris.compiler.diagnostic;
 import iris.compiler.validation;
 import iris.core;
 import iris.core.declarations;
+import iris.core.lifetimes;
 import iris.core.types;
 
 namespace iris::compiler
@@ -5589,9 +5590,88 @@ namespace iris::compiler
         return std::get<iris::Access_expression>(expression.data).member_name;
     }
 
+    // Whether the expression names something that still holds its value afterwards, such as a variable or a
+    // member. Using it as a value copies it. The result of a call, a literal and `move x` are not places.
+    bool is_place(iris::Statement const& statement, std::size_t const expression_index)
+    {
+        if (expression_index >= statement.expressions.size())
+            return false;
+
+        iris::Expression const& expression = statement.expressions[expression_index];
+
+        if (std::holds_alternative<iris::Variable_expression>(expression.data) || std::holds_alternative<iris::Dereference_and_access_expression>(expression.data))
+            return true;
+
+        if (std::holds_alternative<iris::Parenthesis_expression>(expression.data))
+            return is_place(statement, std::get<iris::Parenthesis_expression>(expression.data).expression.expression_index);
+
+        if (std::holds_alternative<iris::Cast_expression>(expression.data))
+            return is_place(statement, std::get<iris::Cast_expression>(expression.data).source.expression_index);
+
+        if (std::holds_alternative<iris::Access_expression>(expression.data))
+            return is_place(statement, std::get<iris::Access_expression>(expression.data).expression.expression_index);
+
+        // The elements of a view are not in the view itself.
+        if (std::holds_alternative<iris::Access_array_expression>(expression.data))
+            return true;
+
+        return std::holds_alternative<iris::Unary_expression>(expression.data) && std::get<iris::Unary_expression>(expression.data).operation == iris::Unary_operation::Indirection;
+    }
+
+    std::optional<iris::Type_reference> get_borrowed_type(
+        iris::Declaration_database const& declaration_database,
+        iris::Type_reference const& type
+    )
+    {
+        if (!is_owned_type(declaration_database, type))
+            return type;
+
+        std::optional<iris::Type_reference> output = get_underlying_type(declaration_database, type);
+        if (!output.has_value())
+            return std::nullopt;
+
+        auto const borrow = [](auto& value) -> void
+        {
+            value.is_owned = false;
+            value.is_mutable = true;
+        };
+
+        if (std::holds_alternative<iris::Pointer_type>(output->data))
+        {
+            borrow(std::get<iris::Pointer_type>(output->data));
+            return output;
+        }
+
+        if (std::holds_alternative<iris::Array_slice_type>(output->data))
+        {
+            borrow(std::get<iris::Array_slice_type>(output->data));
+            return output;
+        }
+
+        if (std::holds_alternative<iris::Soa_array_view_type>(output->data))
+        {
+            borrow(std::get<iris::Soa_array_view_type>(output->data));
+            return output;
+        }
+
+        if (std::holds_alternative<iris::Optional_type>(output->data) && !std::get<iris::Optional_type>(output->data).value_type.empty())
+        {
+            iris::Type_reference& value_type = std::get<iris::Optional_type>(output->data).value_type[0];
+            std::optional<iris::Type_reference> borrowed_value_type = get_borrowed_type(declaration_database, value_type);
+            if (!borrowed_value_type.has_value())
+                return std::nullopt;
+
+            value_type = std::move(borrowed_value_type.value());
+            return output;
+        }
+
+        return std::nullopt;
+    }
+
     std::optional<iris::Type_reference> get_switch_case_binding_type(
         iris::Declaration_database const& declaration_database,
         iris::Statement const& statement,
+        iris::Switch_expression const& switch_expression,
         iris::Switch_case_expression_pair const& switch_case,
         std::optional<iris::Type_reference> const& value_type
     )
@@ -5602,8 +5682,15 @@ namespace iris::compiler
             return std::nullopt;
 
         std::optional<iris::Type_reference> member_type = iris::get_member_type(*tagged_union, member_name.value());
-        if (!member_type.has_value() || !is_non_void_pointer(value_type.value()))
-            return member_type;
+        if (!member_type.has_value())
+            return std::nullopt;
+
+        if (!is_non_void_pointer(value_type.value()))
+        {
+            // Without a borrowed type, the case is reported.
+            bool const is_borrowed = is_place(statement, switch_expression.value.expression_index);
+            return is_borrowed ? get_borrowed_type(declaration_database, member_type.value()).value_or(member_type.value()) : member_type;
+        }
 
         return create_pointer_type_type_reference({ std::move(member_type.value()) }, std::get<iris::Pointer_type>(value_type->data).is_mutable);
     }
@@ -5630,7 +5717,7 @@ namespace iris::compiler
             std::nullopt,
             declaration_database
         );
-        std::optional<iris::Type_reference> binding_type = get_switch_case_binding_type(declaration_database, statement, switch_case, value_type);
+        std::optional<iris::Type_reference> binding_type = get_switch_case_binding_type(declaration_database, statement, switch_expression, switch_case, value_type);
         if (binding_type.has_value())
             scope.variables.push_back(create_variable(switch_case.binding_name.value(), std::move(binding_type.value()), false, false, switch_case.binding_source_position));
     }

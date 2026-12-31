@@ -273,6 +273,7 @@ function run() -> ()
     {
         test_accepted_tagged_union(R"(
 function run(shape: Shape, pointer: *mutable Shape) -> (result: Shape_tag)
+    where pointer is_invalidated
 {
     if shape.tag == Shape.circle
     {
@@ -330,8 +331,6 @@ function run(shape: Shape, pointer: *mutable Shape) -> ()
                 "13: Member 'tag' does not exist in the type 'Shape'.",
                 "14: Expression type 'Shape_tag' does not match expected type 'Int32'.",
                 "15: Expression type 'Shape_tag' does not match expected type 'Float32'.",
-                "16: A pointer to a member of a tagged union can be used after another member becomes the active one. Copy the member, or do it in an unsafe block.",
-                "17: A pointer to a member of a tagged union can be used after another member becomes the active one. Copy the member, or do it in an unsafe block.",
                 "18: Cannot take the address of the tag of a tagged union. Copy the tag instead.",
                 "19: Cannot take the address of the tag of a tagged union. Copy the tag instead.",
             }
@@ -358,16 +357,13 @@ function area(shape: Shape) -> (result: Float32)
 
 function change(shape: *mutable Shape) -> ()
 {
-    unsafe
+    switch shape
     {
-        switch shape
-        {
-        case Shape.none:
-        case Shape_tag.box:
-            break;
-        case Shape.circle as radius:
-            *radius = 2.0f32;
-        }
+    case Shape.none:
+    case Shape_tag.box:
+        break;
+    case Shape.circle as radius:
+        *radius = 2.0f32;
     }
     switch *shape
     {
@@ -449,7 +445,6 @@ function run(shape: Shape, pointer: *Shape, radius: Float32) -> ()
                 "19: Duplicate variable name 'radius'.",
                 "21: The case before this one goes on here, and then 'box' may not be the active member. End that case with 'break;'.",
                 "23: Argument 0 type is 'Float32' but 'Box' was provided.",
-                "28: A pointer to a member of a tagged union can be used after another member becomes the active one. Copy the member, or do it in an unsafe block.",
                 "36: Cannot modify non-mutable value.",
                 "38: Switch case value type 'Int32' does not match switch condition type 'Shape_tag'.",
             }
@@ -516,17 +511,469 @@ function get_view() -> (result: Array_slice::<Int32>)
         );
     }
 
-    TEST_CASE("Tagged unions cannot own memory yet", "[Validation][Tagged_union]")
+    // ---- Pointers into members ----
+
+    static std::string dead_message(std::uint32_t const line, std::string_view const name, std::string_view const target, std::uint32_t const assignment_line)
+    {
+        return std::format("{}: '{}' may point into a member of {} that is no longer active after the assignment on line {}. Get it again after the assignment.", line, name, target, assignment_line);
+    }
+
+    static std::string missing_clause_message(std::uint32_t const line, std::string_view const name)
+    {
+        return std::format("{}: This can change the active member of a tagged union, and callers may have pointers to the old one. Add 'where {} is_invalidated' to this function, so that they get them again.", line, name);
+    }
+
+    TEST_CASE("Assigning a tagged union invalidates the pointers into its members", "[Validation][Tagged_union][Lifetimes]")
     {
         test_tagged_union(R"(
+function get_circle(shape: *mutable Shape) -> (circle: *mutable Float32)
+{
+    return &shape->circle;
+}
+function run() -> ()
+{
+    mutable shape: Shape = { circle: 1.0f32 };
+    mutable pointer = &shape.circle;
+    use(*pointer);
+    shape = { circle: 2.0f32 };
+    use(*pointer);
+    pointer = &shape.circle;
+    use(*pointer);
+    pointer = get_circle(&shape);
+    shape = {};
+    use(*pointer);
+    var whole = &shape;
+    shape = { circle: 3.0f32 };
+    use(whole->circle);
+    var width = &shape.box.width;
+    *whole = {};
+    use(*width);
+}
+)",
+            {
+                dead_message(12, "pointer", "'shape'", 11),
+                dead_message(17, "pointer", "'shape'", 16),
+                dead_message(23, "width", "'shape'", 22),
+            }
+        );
+    }
+
+    TEST_CASE("Assigning a member of a tagged union keeps the pointers into it", "[Validation][Tagged_union][Lifetimes]")
+    {
+        test_accepted_tagged_union(R"(
+struct Holder
+{
+    first: Shape = {};
+    second: Shape = {};
+    count: Float32 = 0.0f32;
+}
+function run() -> ()
+{
+    mutable shape: Shape = { box: {} };
+    var width = &shape.box.width;
+    shape.box = { width: 2.0f32 };
+    shape.box.height = 3.0f32;
+    use(*width);
+
+    mutable holder: Holder = {};
+    var circle = &holder.first.circle;
+    var count = &holder.count;
+    holder.second = { none: {} };
+    use(*circle);
+    holder.first = {};
+    use(*count);
+
+    var values: Constant_array::<Shape, 2> = [{ circle: 1.0f32 }, {}];
+    var copy = values[0].circle;
+    use(copy);
+}
+)");
+    }
+
+    TEST_CASE("Assigning what contains a tagged union invalidates the pointers into its members", "[Validation][Tagged_union][Lifetimes]")
+    {
+        test_tagged_union(R"(
+struct Holder
+{
+    first: Shape = {};
+    shapes: Array_slice::<mutable Shape> = {};
+}
+function whole() -> ()
+{
+    mutable holder: Holder = {};
+    var circle = &holder.first.circle;
+    holder = {};
+    use(*circle);
+}
+function element(shapes: Array_slice::<mutable Shape>) -> ()
+    where shapes is_invalidated
+{
+    var circle = &shapes[0u64].circle;
+    shapes[1u64] = {};
+    use(*circle);
+}
+function behind_pointer(holder: *mutable Holder) -> ()
+    where holder is_invalidated
+{
+    var circle = &holder->shapes[0u64].circle;
+    holder->first = {};
+    use(*circle);
+    holder->shapes[0u64] = {};
+    use(*circle);
+}
+function loop() -> ()
+{
+    mutable shape: Shape = { circle: 1.0f32 };
+    var circle = &shape.circle;
+    for index in 0 to 3
+    {
+        use(*circle);
+        shape = { circle: 2.0f32 };
+    }
+}
+)",
+            {
+                dead_message(12, "circle", "'holder'", 11),
+                dead_message(19, "circle", "'shapes'", 18),
+                dead_message(28, "circle", "'holder->shapes'", 27),
+                dead_message(36, "circle", "'shape'", 37),
+            }
+        );
+    }
+
+    TEST_CASE("Functions say that they change the active member of what a parameter points to", "[Validation][Tagged_union][Lifetimes]")
+    {
+        test_tagged_union(R"(
+struct Holder
+{
+    shape: Shape = {};
+}
+function missing(shape: *mutable Shape) -> ()
+{
+    *shape = {};
+    *shape = { none: {} };
+}
+function missing_member(holder: *mutable Holder) -> ()
+{
+    holder->shape = {};
+}
+function replace(shape: *mutable Shape) -> ()
+    where shape is_invalidated
+{
+    *shape = {};
+}
+function missing_call(holder: *mutable Holder) -> ()
+{
+    replace(&holder->shape);
+}
+function change_member(shape: *mutable Shape) -> ()
+{
+    shape->circle = 1.0f32;
+}
+function in_unsafe(shape: *mutable Shape) -> ()
+{
+    unsafe
+    {
+        *shape = {};
+    }
+}
+function run(shape: *mutable Shape, circle: *Float32) -> ()
+    where shape is_invalidated
+{
+    use(*circle);
+    replace(shape);
+}
+function call() -> ()
+{
+    mutable shape: Shape = { circle: 1.0f32 };
+    var circle = &shape.circle;
+    change_member(&shape);
+    use(*circle);
+    run(&shape, circle);
+    replace(&shape);
+    use(*circle);
+}
+)",
+            {
+                missing_clause_message(8, "shape"),
+                missing_clause_message(13, "holder"),
+                "22: 'replace' invalidates what was obtained from 'holder'. Add 'where holder is_invalidated' to this function, so that its callers know.",
+                "47: The argument 'circle' may point into 'shape', which 'run' invalidates. Pass a copy, or add 'where circle is_invalidated' to 'run' if it does not use 'circle' afterwards.",
+                "49: 'circle' may point into 'shape', which 'run' invalidated on line 47. Get it again after the call.",
+            }
+        );
+    }
+
+    TEST_CASE("The results of calls only die when their type can be in a tagged union", "[Validation][Tagged_union][Lifetimes]")
+    {
+        test_tagged_union(R"(
+struct Unit
+{
+    health: Int32 = 1;
+}
+struct State
+{
+    shape: Shape = {};
+    unit: Unit = {};
+    name: C_string = ""c;
+}
+struct View
+{
+    width: Optional::<*Float32> = null;
+}
+function get_unit(state: *State) -> (unit: *Unit);
+function get_name(state: *State) -> (name: C_string);
+function get_box(state: *State) -> (box: *Box);
+function get_view(state: *State) -> (view: View);
+function read(value: Int32) -> ();
+function read_name(value: C_string) -> ();
+function read_view(value: View) -> ();
+function run(state: *mutable State) -> ()
+    where state is_invalidated
+{
+    var unit = get_unit(state);
+    var name = get_name(state);
+    var box = get_box(state);
+    var view = get_view(state);
+    state->shape = {};
+    read(unit->health);
+    read_name(name);
+    use(box->width);
+    read_view(view);
+}
+)",
+            {
+                dead_message(33, "box", "'state->shape'", 30),
+                dead_message(34, "view", "'state->shape'", 30),
+            }
+        );
+    }
+
+    TEST_CASE("A case of a switch over a pointer binds a pointer to the member", "[Validation][Tagged_union][Lifetimes]")
+    {
+        test_tagged_union(R"(
+function run(shape: *mutable Shape) -> ()
+    where shape is_invalidated
+{
+    switch shape
+    {
+    case Shape.circle as radius:
+        *radius = 2.0f32;
+        *shape = { box: {} };
+        use(*radius);
+        break;
+    default:
+    }
+}
+function read_only(shape: *Shape) -> ()
+{
+    switch shape
+    {
+    case Shape.circle as radius:
+        *radius = 2.0f32;
+    default:
+    }
+}
+function local() -> (result: *Float32)
+{
+    mutable shape: Shape = { circle: 1.0f32 };
+    switch &shape
+    {
+    case Shape.circle as radius:
+        return radius;
+    default:
+        return &shape.circle;
+    }
+}
+function by_value() -> ()
+{
+    mutable shape: Shape = { circle: 1.0f32 };
+    switch shape
+    {
+    case Shape.circle as radius:
+        shape = { box: {} };
+        use(radius);
+    default:
+    }
+}
+)",
+            {
+                dead_message(10, "radius", "'shape'", 9),
+                "20: Cannot modify non-mutable value.",
+                "30: Returning a pointer to local variable 'shape', which is destroyed when the function returns.",
+                "32: Returning a pointer to local variable 'shape', which is destroyed when the function returns.",
+            }
+        );
+    }
+
+    // ---- Owned members ----
+
+    static constexpr std::string_view g_owned_declarations = R"(
+struct Set
+{
+    values: Array_slice::<owned Int32> = {};
+}
+
 tagged_union Text
 {
     none;
     characters: Array_slice::<owned Int32>;
+    pointer: *owned Int32;
+    set: Set;
+    count: Int32;
 }
-)",
+
+export function create_characters() -> (value: Array_slice::<owned Int32>);
+export function destroy_characters(value: Array_slice::<owned Int32>) -> ();
+export function destroy_pointer(value: *owned Int32) -> ();
+export function destroy_set(value: Set) -> ();
+export function create_text() -> (value: Text);
+export function destroy_text(value: Text) -> ();
+export function read(value: Array_slice::<Int32>) -> ();
+export function read_pointer(value: *Int32) -> ();
+export function read_set(value: *Set) -> ();
+export function read_text(value: *Text) -> ();
+)";
+
+    static std::string create_owned_text(std::string_view const input_text)
+    {
+        std::string declarations{ g_owned_declarations };
+        std::replace(declarations.begin(), declarations.end(), '\n', ' ');
+        return declarations + std::string{ input_text };
+    }
+
+    TEST_CASE("A tagged union with owned members owns memory", "[Validation][Tagged_union][Ownership]")
+    {
+        test_accepted_tagged_union(create_owned_text(R"(
+function free_text(text: Text) -> ()
+{
+    switch move text
+    {
+    case Text.none:
+        break;
+    case Text.characters as characters:
+        destroy_characters(move characters);
+        break;
+    case Text.pointer as pointer:
+        destroy_pointer(move pointer);
+        break;
+    case Text.set as set:
+        destroy_set(move set);
+        break;
+    case Text.count:
+    }
+}
+function borrow() -> ()
+{
+    var text: Text = { characters: create_characters() };
+    defer destroy_text(move text);
+    switch text
+    {
+    case Text.characters as characters:
+        read(characters);
+        break;
+    case Text.pointer as pointer:
+        read_pointer(pointer);
+        break;
+    default:
+    }
+    switch &text
+    {
+    case Text.set as set:
+        read_set(set);
+        break;
+    default:
+    }
+    read_text(&text);
+}
+function take_result() -> (value: Array_slice::<owned Int32>)
+{
+    switch create_text()
+    {
+    case Text.none:
+    case Text.count:
+        return {};
+    case Text.characters as characters:
+        return move characters;
+    case Text.pointer as pointer:
+        destroy_pointer(move pointer);
+        return {};
+    case Text.set as set:
+        destroy_set(move set);
+        return {};
+    }
+}
+)"));
+    }
+
+    TEST_CASE("Owned members of tagged unions are not copied or lost", "[Validation][Tagged_union][Ownership]")
+    {
+        test_tagged_union(create_owned_text(R"(
+function copies(text: Text) -> ()
+{
+    var copy = text;
+    var characters = text.characters;
+    switch text
+    {
+    case Text.characters as value:
+        destroy_characters(value);
+        break;
+    case Text.set as set:
+        break;
+    default:
+    }
+    destroy_text(move text);
+}
+function ignores(text: Text) -> ()
+{
+    switch move text
+    {
+    case Text.characters:
+        break;
+    default:
+    }
+}
+function never_freed() -> ()
+{
+    var text: Text = { characters: create_characters() };
+}
+function binding_never_freed(text: Text) -> ()
+{
+    switch move text
+    {
+    case Text.none:
+    case Text.count:
+        break;
+    case Text.characters as characters:
+        destroy_characters(move characters);
+        break;
+    case Text.pointer as pointer:
+        break;
+    case Text.set as set:
+        destroy_set(move set);
+    }
+}
+function used_after_move(text: Text) -> ()
+{
+    destroy_text(move text);
+    switch text
+    {
+    case Text.count as count:
+        break;
+    default:
+    }
+}
+)"),
             {
-                "5: The tagged union member 'Text.characters' cannot own memory. Use a type without 'owned'.",
+                "4: 'text' owns memory, so it cannot be copied. Use 'move text' to hand it over, or store it in a type without 'owned' to borrow it.",
+                "5: This value owns memory, so it cannot be copied. Use 'take(&place)' from 'iris.memory' to move it out, or store it in a type without 'owned' to borrow it.",
+                "9: Argument 0 type is 'Array_slice::<owned Int32>' but 'Array_slice::<mutable Int32>' was provided.",
+                "11: 'Text.set' owns memory, so 'as set' cannot copy it. Use 'switch &value' to get a pointer to it, or 'switch move value' to take it.",
+                "19: The 'default:' case ignores 'Text.pointer' and 'Text.set', so the memory that they own is never freed. Add cases that take them.",
+                "21: This case ignores 'Text.characters', which owns memory, so it is never freed. Use 'case Text.characters as value:', and move the value to the function that frees it.",
+                "28: 'text' owns memory that is not freed when its scope ends. Move it to the function that frees it, or to a new owner.",
+                "40: 'pointer' owns memory that is not freed when its scope is left on line 41. Move it to the function that frees it, or to a new owner.",
+                "49: 'text' was moved on line 48, so it no longer holds a value. Assign it again first, or borrow it instead of moving it.",
             }
         );
     }

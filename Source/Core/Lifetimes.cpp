@@ -78,34 +78,245 @@ namespace iris
         return false;
     }
 
+    // Nothing for a type without a name.
+    static std::optional<std::string> create_type_key(Type_reference const& type)
+    {
+        if (std::holds_alternative<Custom_type_reference>(type.data))
+        {
+            Custom_type_reference const& custom_type = std::get<Custom_type_reference>(type.data);
+            return std::format("{}.{}", std::string_view{custom_type.module_reference.name}, std::string_view{custom_type.name});
+        }
+
+        if (std::holds_alternative<Type_instance>(type.data))
+        {
+            Type_instance const& type_instance = std::get<Type_instance>(type.data);
+            return std::format("{}.{}", std::string_view{type_instance.type_constructor.module_reference.name}, std::string_view{mangle_type_instance_name(type_instance)});
+        }
+
+        return std::nullopt;
+    }
+
     bool Pointer_type_cache::is_owned(Type_reference const& type)
     {
         if (!holds_pointer(type))
             return false;
 
-        std::string key;
-        if (std::holds_alternative<Custom_type_reference>(type.data))
-        {
-            Custom_type_reference const& custom_type = std::get<Custom_type_reference>(type.data);
-            key = std::format("{}.{}", std::string_view{custom_type.module_reference.name}, std::string_view{custom_type.name});
-        }
-        else if (std::holds_alternative<Type_instance>(type.data))
-        {
-            Type_instance const& type_instance = std::get<Type_instance>(type.data);
-            key = std::format("{}.{}", std::string_view{type_instance.type_constructor.module_reference.name}, std::string_view{mangle_type_instance_name(type_instance)});
-        }
-        else
-        {
+        std::optional<std::string> key = create_type_key(type);
+        if (!key.has_value())
             return is_owned_type(m_declaration_database, type);
-        }
 
-        auto const location = m_owned_results.find(key);
+        auto const location = m_owned_results.find(key.value());
         if (location != m_owned_results.end())
             return location->second;
 
         bool const result = is_owned_type(m_declaration_database, type);
-        m_owned_results.emplace(std::move(key), result);
+        m_owned_results.emplace(std::move(key.value()), result);
         return result;
+    }
+
+    enum class Part_kind
+    {
+        // Stored in the value itself.
+        Value,
+        // Stored in the value, as the member of a tagged union.
+        Tagged_union_member,
+        // Stored where the value points.
+        Pointee
+    };
+
+    // Calls `on_part` with the type of each part of a type: its members, its elements and what it points to.
+    template <typename Function_t>
+    static void visit_type_parts(Declaration_database const& declaration_database, Type_reference const& underlying_type, Function_t const& on_part)
+    {
+        auto const visit = [&](std::span<Type_reference const> const types, Part_kind const kind) -> void
+        {
+            for (Type_reference const& type : types)
+                on_part(type, kind);
+        };
+
+        auto const visit_declaration = [&](auto const& declaration) -> void
+        {
+            using Declaration_type = std::remove_cvref_t<decltype(declaration)>;
+            if constexpr (std::is_same_v<Declaration_type, Struct_declaration> || std::is_same_v<Declaration_type, Union_declaration>)
+                visit(declaration.member_types, Part_kind::Value);
+            else if constexpr (std::is_same_v<Declaration_type, Tagged_union_declaration>)
+                visit(get_data_member_types(declaration), Part_kind::Tagged_union_member);
+            else if constexpr (std::is_same_v<Declaration_type, Alias_type_declaration>)
+                visit(declaration.type, Part_kind::Value);
+        };
+
+        if (std::holds_alternative<Pointer_type>(underlying_type.data))
+        {
+            visit(std::get<Pointer_type>(underlying_type.data).element_type, Part_kind::Pointee);
+        }
+        else if (std::holds_alternative<Array_slice_type>(underlying_type.data))
+        {
+            visit(std::get<Array_slice_type>(underlying_type.data).element_type, Part_kind::Pointee);
+        }
+        else if (std::holds_alternative<Soa_array_view_type>(underlying_type.data))
+        {
+            visit(std::get<Soa_array_view_type>(underlying_type.data).value_type, Part_kind::Pointee);
+        }
+        else if (std::holds_alternative<Optional_type>(underlying_type.data))
+        {
+            visit(std::get<Optional_type>(underlying_type.data).value_type, Part_kind::Value);
+        }
+        else if (std::holds_alternative<Constant_array_type>(underlying_type.data))
+        {
+            visit(std::get<Constant_array_type>(underlying_type.data).value_type, Part_kind::Value);
+        }
+        else if (std::holds_alternative<Fixed_capacity_array_type>(underlying_type.data))
+        {
+            visit(std::get<Fixed_capacity_array_type>(underlying_type.data).value_type, Part_kind::Value);
+        }
+        else if (std::holds_alternative<Soa_array_type>(underlying_type.data))
+        {
+            visit(std::get<Soa_array_type>(underlying_type.data).value_type, Part_kind::Value);
+        }
+        else if (std::holds_alternative<Type_instance>(underlying_type.data))
+        {
+            Declaration_instance_storage const storage = instantiate_type_instance(declaration_database, std::get<Type_instance>(underlying_type.data));
+            std::visit(visit_declaration, storage.data);
+        }
+        else if (std::holds_alternative<Custom_type_reference>(underlying_type.data))
+        {
+            std::optional<Declaration> const declaration = find_underlying_declaration(declaration_database, underlying_type);
+            if (declaration.has_value())
+                std::visit([&](auto const* const value) -> void { visit_declaration(*value); }, declaration->data);
+        }
+    }
+
+    bool Pointer_type_cache::contains_tagged_union(Type_reference const& type)
+    {
+        if (!m_declaration_database.has_tagged_unions)
+            return false;
+
+        std::optional<Type_reference> const underlying_type = get_underlying_type(m_declaration_database, type);
+        if (!underlying_type.has_value())
+            return false;
+
+        std::optional<std::string> const key = create_type_key(underlying_type.value());
+        if (key.has_value())
+        {
+            // The entry stops a type that contains itself.
+            auto const [location, inserted] = m_tagged_union_results.try_emplace(key.value(), false);
+            if (!inserted)
+                return location->second;
+        }
+
+        bool result = false;
+        visit_type_parts(m_declaration_database, underlying_type.value(), [&](Type_reference const& part, Part_kind const kind) -> void
+        {
+            result = result || kind == Part_kind::Tagged_union_member || (kind == Part_kind::Value && contains_tagged_union(part));
+        });
+
+        if (key.has_value())
+            m_tagged_union_results[key.value()] = result;
+        return result;
+    }
+
+    std::vector<Type_reference> const& Pointer_type_cache::get_types_in_tagged_unions(Type_reference const& type)
+    {
+        // A pointer leads to the same tagged unions as what it points to.
+        if (std::holds_alternative<Pointer_type>(type.data) && !std::get<Pointer_type>(type.data).element_type.empty())
+            return get_types_in_tagged_unions(std::get<Pointer_type>(type.data).element_type[0]);
+
+        std::optional<std::string> const cache_key = create_type_key(type);
+        auto const location = cache_key.has_value() ? m_types_in_tagged_unions.find(cache_key.value()) : m_types_in_tagged_unions.end();
+        if (location != m_types_in_tagged_unions.end())
+            return location->second;
+
+        std::vector<Type_reference> output;
+        std::set<std::pair<std::string, bool>> visited;
+
+        auto const collect = [&](auto const& self, Type_reference const& current, bool const is_in_tagged_union) -> void
+        {
+            std::optional<Type_reference> const underlying_type = get_underlying_type(m_declaration_database, current);
+            if (!underlying_type.has_value())
+                return;
+
+            std::optional<std::string> key = create_type_key(underlying_type.value());
+            if (key.has_value() && !visited.insert({ std::move(key.value()), is_in_tagged_union }).second)
+                return;
+
+            if (is_in_tagged_union && std::find(output.begin(), output.end(), underlying_type.value()) == output.end())
+                output.push_back(underlying_type.value());
+
+            visit_type_parts(m_declaration_database, underlying_type.value(), [&](Type_reference const& part, Part_kind const kind) -> void
+            {
+                self(self, part, kind == Part_kind::Tagged_union_member || (kind == Part_kind::Value && is_in_tagged_union));
+            });
+        };
+        collect(collect, type, false);
+
+        return m_types_in_tagged_unions.insert_or_assign(cache_key.value_or(std::string{}), std::move(output)).first->second;
+    }
+
+    static bool is_byte(Type_reference const& type)
+    {
+        if (std::holds_alternative<Integer_type>(type.data))
+            return std::get<Integer_type>(type.data).number_of_bits == 8;
+
+        if (!std::holds_alternative<Fundamental_type>(type.data))
+            return false;
+
+        Fundamental_type const fundamental_type = std::get<Fundamental_type>(type.data);
+        return
+            fundamental_type == Fundamental_type::Byte ||
+            fundamental_type == Fundamental_type::C_char ||
+            fundamental_type == Fundamental_type::C_schar ||
+            fundamental_type == Fundamental_type::C_uchar;
+    }
+
+    bool Pointer_type_cache::may_point_into_tagged_union(Type_reference const& result, Type_reference const& argument)
+    {
+        if (!m_declaration_database.has_tagged_unions)
+            return false;
+
+        std::vector<Type_reference> const& types = get_types_in_tagged_unions(argument);
+        if (types.empty())
+            return false;
+
+        std::set<std::string> visited;
+        auto const may_point = [&](auto const& self, Type_reference const& current) -> bool
+        {
+            std::optional<Type_reference> const underlying_type = get_underlying_type(m_declaration_database, current);
+            if (!underlying_type.has_value())
+                return false;
+
+            Type_reference const& value = underlying_type.value();
+
+            if (is_string_view_type_reference(value) || is_c_string_type_reference(value))
+                return std::any_of(types.begin(), types.end(), is_byte);
+
+            // What a lambda captured, the elements of a structure of arrays, and '*Void' can be anything.
+            if (is_lambda_type(value) || std::holds_alternative<Soa_array_view_type>(value.data))
+                return true;
+            if (std::holds_alternative<Pointer_type>(value.data) && std::get<Pointer_type>(value.data).element_type.empty())
+                return true;
+
+            std::optional<std::string> key = create_type_key(value);
+            if (key.has_value() && !visited.insert(std::move(key.value())).second)
+                return false;
+
+            bool output = false;
+            visit_type_parts(m_declaration_database, value, [&](Type_reference const& part, Part_kind const kind) -> void
+            {
+                if (output)
+                    return;
+
+                if (kind != Part_kind::Pointee)
+                {
+                    output = self(self, part);
+                    return;
+                }
+
+                std::optional<Type_reference> const pointee = get_underlying_type(m_declaration_database, part);
+                output = pointee.has_value() && std::find(types.begin(), types.end(), pointee.value()) != types.end();
+            });
+            return output;
+        };
+        return may_point(may_point, result);
     }
 
     bool Pointer_type_cache::may_borrow(Type_reference const& type)

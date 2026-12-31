@@ -174,6 +174,7 @@ namespace iris
         Declaration_map& map = database.map[module_name.data()];
         for (Tagged_union_declaration const& declaration : declarations.tagged_union_declarations)
             map.insert_or_assign(declaration.name, Declaration{ .data = &declaration, .module_name = std::pmr::string{ module_name }, .is_export = are_export});
+        database.has_tagged_unions |= !declarations.tagged_union_declarations.empty();
     }
 
     void add_declarations(

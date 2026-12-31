@@ -222,7 +222,7 @@ A checked module also rejects:
 |---|---|
 | a borrowed pointer or slice where an owned one is expected | the owned value; or, where the memory is allocated, `reinterpret_as` in an unsafe block |
 | a lambda that captures an owned value | capture a pointer or a slice that borrows from it |
-| an owned union member | a struct |
+| an owned union member | a struct or a tagged union |
 | a pipeline over owned elements | loop over the indices |
 
 Memory that is never freed is reported too: an owned variable has to be moved on every path that leaves its scope, and cannot be assigned while it still owns memory. For structs, arrays and optionals, it is enough that the function moves or invalidates the variable somewhere.

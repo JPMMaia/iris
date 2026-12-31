@@ -70,6 +70,8 @@ namespace iris
         // Memory safety level of the artifact that owns each module. A module without an entry is
         // 'checked'. A module's own @memory_safety attribute takes precedence.
         std::pmr::unordered_map<Module_name, Memory_safety_level, String_hash, String_equal> default_memory_safety_levels;
+        // Whether any of the modules declares a tagged union.
+        bool has_tagged_unions = false;
     };
 
     export Declaration_database create_declaration_database();

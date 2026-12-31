@@ -70,6 +70,11 @@ namespace iris::compiler
             // Set on what `take(&place)` returned: it left the place, so it stays valid when the place is
             // invalidated.
             bool is_taken = false;
+            // Set when the value may point into a member of a tagged union, so that it dies when another member
+            // becomes the active one. The tagged union is that many loads away from the variable, plus one. A
+            // call may return a pointer into any tagged union that its argument leads to, which gives a range.
+            std::uint8_t first_union_depth = 0;
+            std::uint8_t last_union_depth = 0;
 
             friend auto operator<=>(Origin const&, Origin const&) = default;
         };
@@ -119,8 +124,12 @@ namespace iris::compiler
             Take,
             // destination contains what a call returned that depends on source.
             Borrow,
+            // Like Borrow, when the result may point into a tagged union that source leads to.
+            Borrow_into_tagged_union,
             // destination contains the address of a member of what source points to.
-            Select_field
+            Select_field,
+            // Like Select_field, for a member of a tagged union.
+            Select_active_member
         };
 
         struct Constraint
@@ -180,6 +189,8 @@ namespace iris::compiler
             Store_in_place,
             // Reads what is stored in a place behind a pointer: `table->rows`.
             Read_place,
+            // Assigns something that has a tagged union in it, which may get another active member.
+            Replace_tagged_union,
             // The function returns, after its deferred statements.
             Exit
         };
@@ -193,6 +204,7 @@ namespace iris::compiler
             Node value = g_empty_node;
             // Invalidate: index in Lifetime_checker::m_invalidating_calls. Move: index in m_moves. Own: index in
             // m_owned_values. Store_in_place: index in m_place_stores. Read_place: index in m_place_reads.
+            // Replace_tagged_union: index in m_tagged_union_assignments.
             std::uint32_t call = 0;
             bool is_unsafe = false;
             std::optional<iris::Source_range> source_range;
@@ -283,13 +295,29 @@ namespace iris::compiler
             std::optional<iris::Source_range> source_range;
         };
 
+        // `shape = value`, where the type of `shape` is a tagged union, or has one in it.
+        struct Tagged_union_assignment
+        {
+            Node address = g_empty_node;
+            bool is_unsafe = false;
+            std::optional<iris::Source_range> source_range;
+        };
+
+        enum class Death_reason
+        {
+            Call,
+            Move,
+            Assignment
+        };
+
         struct Dead_value
         {
-            // Index in Lifetime_checker::m_invalidating_calls, or in m_moves when the target was moved.
+            // Index in Lifetime_checker::m_invalidating_calls, in m_moves when the target was moved, or in
+            // m_tagged_union_assignments.
             std::uint32_t call = 0;
             // What the call invalidated.
             Origin target;
-            bool is_move = false;
+            Death_reason reason = Death_reason::Call;
 
             friend auto operator<=>(Dead_value const&, Dead_value const&) = default;
         };
@@ -526,15 +554,30 @@ namespace iris::compiler
             }
 
             // What a call returns that points into `value`.
-            Node borrow(Node const value)
+            Node borrow(Node const value, bool const may_point_into_tagged_union)
             {
-                return m_tracks_invalidation ? load(value, Constraint_kind::Borrow) : value;
+                return m_tracks_invalidation ? load(value, may_point_into_tagged_union ? Constraint_kind::Borrow_into_tagged_union : Constraint_kind::Borrow) : value;
             }
 
-            // The address of a member of what `address` points to.
-            Node select_field(Node const address, std::string_view const member_name)
+            // What the call returns that points into one of its arguments.
+            Node borrow_argument(Statement_context& context, Scope& scope, std::size_t const call_index, Argument const& argument, Node const value)
             {
-                return m_tracks_invalidation ? load(address, Constraint_kind::Select_field, get_field(member_name)) : address;
+                if (!m_tracks_invalidation)
+                    return value;
+
+                std::optional<iris::Type_reference> const& result_type = get_type(context, scope, call_index);
+                std::optional<iris::Type_reference> const& argument_type = get_type(context, scope, argument.index);
+                return borrow(value, result_type.has_value() && argument_type.has_value() && m_pointer_types.may_point_into_tagged_union(result_type.value(), argument_type.value()));
+            }
+
+            // The address of a member of what `address` points to. `type` is the type that has the member.
+            Node select_field(Node const address, std::string_view const member_name, std::optional<iris::Type_reference> const& type)
+            {
+                if (!m_tracks_invalidation)
+                    return address;
+
+                bool const is_tagged_union = find_switched_tagged_union(m_declaration_database, type) != nullptr;
+                return load(address, is_tagged_union ? Constraint_kind::Select_active_member : Constraint_kind::Select_field, get_field(member_name));
             }
 
             // The index of a member name in m_fields.
@@ -634,9 +677,23 @@ namespace iris::compiler
                 origin.depth = std::min(origin.depth + 1, g_maximum_origin_depth);
             }
 
+            // What is read out of a tagged union stays valid when another member becomes the active one.
+            void read_from(Origin& origin, std::uint32_t const field) const
+            {
+                origin.first_union_depth = 0;
+                origin.last_union_depth = 0;
+                make_deeper(origin, field);
+            }
+
+            // How a depth is stored in Origin::first_union_depth.
+            static std::uint8_t get_union_depth(std::uint32_t const depth)
+            {
+                return static_cast<std::uint8_t>(depth + 1);
+            }
+
             void solve()
             {
-                bool changed = !m_sinks.empty() || !m_invalidating_calls.empty() || !m_moves.empty();
+                bool changed = !m_sinks.empty() || !m_invalidating_calls.empty() || !m_moves.empty() || !m_tagged_union_assignments.empty();
                 while (changed)
                 {
                     changed = false;
@@ -649,12 +706,25 @@ namespace iris::compiler
                             continue;
                         }
 
-                        if (constraint.kind == Constraint_kind::Borrow || constraint.kind == Constraint_kind::Select_field)
+                        bool const is_borrow = constraint.kind == Constraint_kind::Borrow || constraint.kind == Constraint_kind::Borrow_into_tagged_union;
+                        if (is_borrow || constraint.kind == Constraint_kind::Select_field || constraint.kind == Constraint_kind::Select_active_member)
                         {
                             for (std::size_t index = 0; index < m_nodes[constraint.source].size(); ++index)
                             {
                                 Origin origin = m_nodes[constraint.source][index];
-                                if (constraint.kind == Constraint_kind::Borrow)
+                                if (constraint.kind == Constraint_kind::Borrow_into_tagged_union && origin.kind != Origin_kind::Other)
+                                {
+                                    if (origin.first_union_depth == 0)
+                                        origin.first_union_depth = get_union_depth(origin.depth);
+                                    origin.last_union_depth = get_union_depth(g_maximum_origin_depth);
+                                }
+                                else if (constraint.kind == Constraint_kind::Select_active_member && origin.kind != Origin_kind::Other)
+                                {
+                                    origin.first_union_depth = get_union_depth(origin.depth);
+                                    origin.last_union_depth = origin.first_union_depth;
+                                }
+
+                                if (is_borrow)
                                     make_deeper(origin, 0);
                                 else if (origin.kind != Origin_kind::Other)
                                     set_field(origin, constraint.field);
@@ -686,7 +756,7 @@ namespace iris::compiler
                                     Origin borrowed = origin;
                                     borrowed.kind = Origin_kind::Borrowed;
                                     borrowed.is_allocated = origin.is_allocated || is_allocated;
-                                    make_deeper(borrowed, constraint.field);
+                                    read_from(borrowed, constraint.field);
                                     changed |= insert(m_nodes[constraint.destination], borrowed);
                                 }
                             }
@@ -698,7 +768,7 @@ namespace iris::compiler
                                     contents.kind = Origin_kind::Parameter_contents;
                                 if (contents.kind == Origin_kind::Parameter_contents || contents.kind == Origin_kind::Borrowed)
                                     contents.is_allocated = origin.is_allocated || is_allocated;
-                                make_deeper(contents, constraint.field);
+                                read_from(contents, constraint.field);
                                 changed |= insert(m_nodes[constraint.destination], contents);
                             }
                         }
@@ -866,6 +936,12 @@ namespace iris::compiler
                 std::optional<iris::Type_reference> const& type = get_type(context, scope, index);
                 // An unknown type is not a reason to miss an error.
                 return !type.has_value() || m_pointer_types.holds_pointer(type.value());
+            }
+
+            bool has_tagged_union(Statement_context& context, Scope const& scope, std::size_t const index)
+            {
+                std::optional<iris::Type_reference> const& type = get_type(context, scope, index);
+                return type.has_value() && m_pointer_types.contains_tagged_union(type.value());
             }
 
             bool is_enum(Statement_context& context, Scope const& scope, std::size_t const index)
@@ -1203,7 +1279,8 @@ namespace iris::compiler
                 if (std::holds_alternative<iris::Access_expression>(expression.data))
                 {
                     iris::Access_expression const& access_expression = std::get<iris::Access_expression>(expression.data);
-                    return select_field(get_address(context, scope, access_expression.expression.expression_index), access_expression.member_name);
+                    Node const address = get_address(context, scope, access_expression.expression.expression_index);
+                    return select_field(address, access_expression.member_name, get_type(context, scope, access_expression.expression.expression_index));
                 }
 
                 if (std::holds_alternative<iris::Access_array_expression>(expression.data))
@@ -1215,7 +1292,8 @@ namespace iris::compiler
                 if (std::holds_alternative<iris::Dereference_and_access_expression>(expression.data))
                 {
                     iris::Dereference_and_access_expression const& access_expression = std::get<iris::Dereference_and_access_expression>(expression.data);
-                    return select_field(get_value(context, scope, access_expression.expression.expression_index), access_expression.member_name);
+                    Node const address = get_value(context, scope, access_expression.expression.expression_index);
+                    return select_field(address, access_expression.member_name, get_type(context, scope, access_expression.expression.expression_index));
                 }
 
                 if (std::holds_alternative<iris::Unary_expression>(expression.data))
@@ -1517,7 +1595,7 @@ namespace iris::compiler
                 iris::Function_declaration const* const declaration = find_callee_declaration(context, scope, call_expression, arguments.size(), &is_take);
 
                 if (declaration == nullptr)
-                    return get_indirect_call_value(context, scope, callee_index, arguments);
+                    return get_indirect_call_value(context, scope, index, callee_index, arguments);
 
                 // Without a clause the result depends on the only pointer input. When there are more, the
                 // clause is missing, and the result may point into any of them.
@@ -1545,7 +1623,7 @@ namespace iris::compiler
                     {
                         Node const argument_value = get_argument_value(context, scope, argument, parameter_type);
                         bool const is_indirection = dependency != nullptr && !is_dependency_input(*dependency, parameter_name, false);
-                        value = combine(value, is_indirection ? load(argument_value, is_take ? Constraint_kind::Take : Constraint_kind::Load_allocated) : borrow(argument_value));
+                        value = combine(value, is_indirection ? load(argument_value, is_take ? Constraint_kind::Take : Constraint_kind::Load_allocated) : borrow_argument(context, scope, index, argument, argument_value));
                         returns_new_memory |= is_indirection;
                     }
                 }
@@ -1627,7 +1705,7 @@ namespace iris::compiler
 
             // The result of a function pointer or a lambda may point into any argument, and into what the
             // lambda captured.
-            Node get_indirect_call_value(Statement_context& context, Scope& scope, std::size_t const callee_index, std::span<Argument const> const arguments)
+            Node get_indirect_call_value(Statement_context& context, Scope& scope, std::size_t const call_index, std::size_t const callee_index, std::span<Argument const> const arguments)
             {
                 Node value = g_empty_node;
 
@@ -1643,7 +1721,7 @@ namespace iris::compiler
                         parameter_type = function_type->input_parameter_types[argument_index];
 
                     if (!parameter_type.has_value() || m_pointer_types.holds_pointer(parameter_type.value()))
-                        value = combine(value, borrow(get_argument_value(context, scope, arguments[argument_index], parameter_type)));
+                        value = combine(value, borrow_argument(context, scope, call_index, arguments[argument_index], get_argument_value(context, scope, arguments[argument_index], parameter_type)));
                 }
                 return value == g_empty_node ? add_returned_memory(g_other_node) : value;
             }
@@ -1924,6 +2002,7 @@ namespace iris::compiler
                             continue;
 
                         std::size_t const destination = assignment.left_hand_side.expression_index;
+                        m_needs_order |= !m_tracks_invalidation && has_tagged_union(context, scope, destination);
                         if (!holds_pointer(context, scope, destination))
                             continue;
 
@@ -2101,7 +2180,10 @@ namespace iris::compiler
                             declare_switch_case_binding(context, scope, switch_expression, pair);
                         walk_statements(pair.statements, scope);
                         if (scope.variables.size() > variable_count)
+                        {
+                            leave_variables(variable_count, scope, std::nullopt);
                             leave_scope(scope, variable_count, scope.pipelines.size());
+                        }
                     }
                     add_flow_edge(m_current_block, after_block);
 
@@ -2172,16 +2254,40 @@ namespace iris::compiler
             )
             {
                 std::size_t const value_index = switch_expression.value.expression_index;
-                std::optional<iris::Type_reference> const type = get_switch_case_binding_type(m_declaration_database, context.statement, pair, get_type(context, scope, value_index));
+                std::optional<iris::Type_reference> const type = get_switch_case_binding_type(m_declaration_database, context.statement, switch_expression, pair, get_type(context, scope, value_index));
                 if (!type.has_value())
                     return;
 
-                Node const value = m_pointer_types.holds_pointer(type.value()) ? get_value(context, scope, value_index) : g_empty_node;
+                std::optional<iris::Type_reference> const& value_type = get_type(context, scope, value_index);
+                std::string_view const member_name = get_switch_case_member_name(context.statement, pair).value();
+                bool const is_pointer_to_member = is_non_void_pointer(value_type.value());
+
+                Node value = g_empty_node;
+                if (is_pointer_to_member)
+                {
+                    value = select_field(get_value(context, scope, value_index), member_name, value_type);
+                }
+                else if (m_pointer_types.holds_pointer(type.value()))
+                {
+                    std::optional<std::uint32_t> const variable = m_tracks_invalidation ? find_expression_variable(context, scope, value_index) : std::nullopt;
+                    value = variable.has_value() ? read_variable(variable.value(), get_field(member_name)) : get_value(context, scope, value_index);
+                }
 
                 scope.variables.push_back(create_variable(pair.binding_name.value(), type.value(), false, false, pair.binding_source_position));
                 add_local_variables(scope);
                 add_copy(m_variables[m_scope_variables.back()].contents, value);
                 add_flow_event({ .kind = Flow_event_kind::Assign, .variable = m_scope_variables.back(), .value = value }, scope);
+
+                if (!is_pointer_to_member && !is_place(context.statement, value_index))
+                {
+                    std::optional<iris::Source_range> source_range;
+                    if (pair.binding_source_position.has_value())
+                    {
+                        iris::Source_position const start = pair.binding_source_position.value();
+                        source_range = iris::Source_range{ .start = start, .end = { start.line, start.column + static_cast<std::uint32_t>(pair.binding_name->size()) } };
+                    }
+                    own_memory(m_scope_variables.back(), scope, source_range);
+                }
             }
 
             // Walks the body of a loop. The current block decides whether the loop goes on.
@@ -2821,7 +2927,17 @@ namespace iris::compiler
 
                 std::optional<std::uint32_t> const variable = record_place(context, scope, destination);
                 record_expression(context, scope, assignment.right_hand_side.expression_index);
-                if (!m_tracks_invalidation || !holds_pointer(context, scope, destination))
+                if (!m_tracks_invalidation)
+                    return;
+
+                if (has_tagged_union(context, scope, destination))
+                {
+                    Node const address = compute_quietly([&]() -> Node { return get_address(context, scope, destination); });
+                    m_tagged_union_assignments.push_back({ .address = address, .is_unsafe = scope.is_unsafe, .source_range = context.get_expression(destination).source_range });
+                    add_flow_event({ .kind = Flow_event_kind::Replace_tagged_union, .call = static_cast<std::uint32_t>(m_tagged_union_assignments.size() - 1) }, scope);
+                }
+
+                if (!holds_pointer(context, scope, destination))
                     return;
 
                 Node const value = compute_quietly([&]() -> Node { return get_converted_value(context, scope, assignment.right_hand_side.expression_index, get_type(context, scope, destination)); });
@@ -3211,7 +3327,7 @@ namespace iris::compiler
                             bool const is_borrowed_from_target =
                                 origin.variable == target.variable &&
                                 is_parameter_origin(origin) == is_parameter_origin(target) &&
-                                origin.depth > target.depth &&
+                                (origin.depth > target.depth || origin.last_union_depth >= get_union_depth(target.depth)) &&
                                 (origin.field == target.field || origin.field == 0 || target.field == 0);
                             if (!is_borrowed_from_target)
                                 continue;
@@ -3288,6 +3404,45 @@ namespace iris::compiler
                 }
             }
 
+            // After `shape = value`, what pointed into the member that was active before may point into another one.
+            void replace_tagged_union(std::uint32_t const assignment_index, Flow_state& state) const
+            {
+                auto const points_into = [](Origin const& origin, Origin const& target) -> bool
+                {
+                    std::uint8_t const depth = get_union_depth(target.depth);
+                    return
+                        origin.variable == target.variable &&
+                        is_parameter_origin(origin) == is_parameter_origin(target) &&
+                        origin.first_union_depth != 0 && origin.first_union_depth <= depth && depth <= origin.last_union_depth &&
+                        (origin.field == target.field || origin.field == 0 || target.field == 0);
+                };
+
+                for (Origin const& target : m_nodes[m_tagged_union_assignments[assignment_index].address])
+                {
+                    if (target.kind == Origin_kind::Other || target.is_allocated || target.is_taken)
+                        continue;
+
+                    for (auto& [variable, variable_state] : state)
+                    {
+                        // What a variable holds does not depend on the variable itself.
+                        if (!is_parameter_origin(target) && variable == target.variable)
+                            continue;
+
+                        bool const is_dead = std::any_of(variable_state.values.begin(), variable_state.values.end(), [&](Node const value) -> bool
+                        {
+                            return std::any_of(m_nodes[value].begin(), m_nodes[value].end(), [&](Origin const& origin) -> bool { return points_into(origin, target); });
+                        });
+                        if (!is_dead)
+                            continue;
+
+                        // A target with a name is preferred, since it is part of the message.
+                        bool const has_unnamed_target = variable_state.dead.has_value() && variable_state.dead->reason == Death_reason::Assignment && variable_state.dead->call == assignment_index && m_variables[variable_state.dead->target.variable].name.empty();
+                        if (!variable_state.dead.has_value() || (has_unnamed_target && !m_variables[target.variable].name.empty()))
+                            variable_state.dead = Dead_value{ .call = assignment_index, .target = target, .reason = Death_reason::Assignment };
+                    }
+                }
+            }
+
             // Whether an origin says that the value was borrowed from what the variable owns. A member that owns
             // nothing, such as a pointer to an allocator, stays valid when the variable is moved.
             bool is_borrowed_from_owner(Origin const& origin, std::uint32_t const variable) const
@@ -3321,7 +3476,7 @@ namespace iris::compiler
                             return std::any_of(m_nodes[value].begin(), m_nodes[value].end(), [&](Origin const& origin) -> bool { return is_borrowed_from_owner(origin, moved_variable); });
                         });
                         if (is_borrowed)
-                            variable_state.dead = Dead_value{ .call = move_index, .target = Origin{ .kind = Origin_kind::Local, .variable = moved_variable }, .is_move = true };
+                            variable_state.dead = Dead_value{ .call = move_index, .target = Origin{ .kind = Origin_kind::Local, .variable = moved_variable }, .reason = Death_reason::Move };
                     }
                 }
 
@@ -3399,6 +3554,10 @@ namespace iris::compiler
                     {
                         invalidate(event.call, state);
                     }
+                    else if (event.kind == Flow_event_kind::Replace_tagged_union)
+                    {
+                        replace_tagged_union(event.call, state);
+                    }
                     else if (event.kind == Flow_event_kind::Move)
                     {
                         move_variable(event.call, state);
@@ -3455,9 +3614,20 @@ namespace iris::compiler
                 return output;
             }
 
+            std::string format_tagged_union(Origin const& target) const
+            {
+                return m_variables[target.variable].name.empty() ? std::string{"a tagged union"} : format_target(target);
+            }
+
+            std::uint32_t get_assignment_line(Dead_value const& dead) const
+            {
+                std::optional<iris::Source_range> const& source_range = m_tagged_union_assignments[dead.call].source_range;
+                return source_range.has_value() ? source_range->start.line : 0;
+            }
+
             std::string format_dead_value(std::string_view const name, Dead_value const& dead) const
             {
-                if (dead.is_move)
+                if (dead.reason == Death_reason::Move)
                 {
                     Move const& move = m_moves[dead.call];
                     return std::format(
@@ -3465,6 +3635,16 @@ namespace iris::compiler
                         name,
                         m_variables[move.variable].name,
                         move.source_range.has_value() ? move.source_range->start.line : 0
+                    );
+                }
+
+                if (dead.reason == Death_reason::Assignment)
+                {
+                    return std::format(
+                        "{} may point into a member of {} that is no longer active after the assignment on line {}. Get it again after the assignment.",
+                        name,
+                        format_tagged_union(dead.target),
+                        get_assignment_line(dead)
                     );
                 }
 
@@ -3480,13 +3660,22 @@ namespace iris::compiler
 
             std::string format_dead_store(Dead_value const& dead) const
             {
-                if (dead.is_move)
+                if (dead.reason == Death_reason::Move)
                 {
                     Move const& move = m_moves[dead.call];
                     return std::format(
                         "What is stored here may point into '{}', which was moved on line {}, and the caller can still read it. Borrow it from the new owner after the move, or store another value before the function returns.",
                         m_variables[move.variable].name,
                         move.source_range.has_value() ? move.source_range->start.line : 0
+                    );
+                }
+
+                if (dead.reason == Death_reason::Assignment)
+                {
+                    return std::format(
+                        "What is stored here may point into a member of {} that is no longer active after the assignment on line {}, and the caller can still read it. Get it again after the assignment, or store another value before the function returns.",
+                        format_tagged_union(dead.target),
+                        get_assignment_line(dead)
                     );
                 }
 
@@ -3501,7 +3690,7 @@ namespace iris::compiler
 
             void report_invalidated_values()
             {
-                if (m_invalidating_calls.empty() && m_moves.empty() && m_owned_values.empty())
+                if (m_invalidating_calls.empty() && m_moves.empty() && m_owned_values.empty() && m_tagged_union_assignments.empty())
                     return;
 
                 std::vector<std::optional<Flow_state>> states(m_flow_blocks.size());
@@ -3747,6 +3936,28 @@ namespace iris::compiler
                             format_input(name, missing_clause.is_indirection)
                         )
                     );
+                }
+
+                std::set<std::uint32_t> reported_variables;
+                for (Tagged_union_assignment const& assignment : m_tagged_union_assignments)
+                {
+                    if (assignment.is_unsafe)
+                        continue;
+
+                    for (Origin const& target : m_nodes[assignment.address])
+                    {
+                        std::string const& name = m_variables[target.variable].name;
+                        if (!is_visible_to_caller(target) || missing_clauses.contains(target.variable) || find_invalidation(*m_function_declaration, name, false) != nullptr)
+                            continue;
+
+                        if (!reported_variables.insert(target.variable).second)
+                            continue;
+
+                        add_diagnostic(
+                            { .source_range = assignment.source_range },
+                            std::format("This can change the active member of a tagged union, and callers may have pointers to the old one. Add 'where {} is_invalidated' to this function, so that they get them again.", name)
+                        );
+                    }
                 }
             }
 
@@ -4052,6 +4263,7 @@ namespace iris::compiler
             std::vector<Move> m_moves;
             std::vector<Place_store> m_place_stores;
             std::vector<Place_read> m_place_reads;
+            std::vector<Tagged_union_assignment> m_tagged_union_assignments;
             // Where a variable was given memory that it owns.
             std::vector<std::optional<iris::Source_range>> m_owned_values;
             // The variables that were moved, or that a call may have freed, while following the flow graph.

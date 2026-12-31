@@ -660,11 +660,24 @@ namespace iris::compiler
         iris::Switch_case_expression_pair const& switch_case
     );
 
+    // Whether the expression names something that is stored somewhere, such as `shape` or `holder->shape`. A result of
+    // a call and `move shape` are not places: what uses them gets the only copy.
+    export bool is_place(iris::Statement const& statement, std::size_t expression_index);
+
+    // The type that borrows from a value of a type that owns memory: `*mutable T` for `*owned T`. Other types are
+    // returned as they are. Nothing for a struct that owns memory, since it can only be borrowed through a pointer.
+    export std::optional<iris::Type_reference> get_borrowed_type(
+        iris::Declaration_database const& declaration_database,
+        iris::Type_reference const& type
+    );
+
     // The type of `radius` in `case Shape.circle as radius:`. It is the type of the member in `switch shape`, and a
-    // pointer to it in `switch &shape`. `value_type` is the type of what the switch is over.
+    // pointer to it in `switch &shape`. `value_type` is the type of what the switch is over. `switch shape` borrows a
+    // member that owns memory, and `switch move shape` takes it.
     export std::optional<iris::Type_reference> get_switch_case_binding_type(
         iris::Declaration_database const& declaration_database,
         iris::Statement const& statement,
+        iris::Switch_expression const& switch_expression,
         iris::Switch_case_expression_pair const& switch_case,
         std::optional<iris::Type_reference> const& value_type
     );

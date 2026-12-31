@@ -26,7 +26,17 @@ namespace iris
         // Like is_owned_type, but remembers the answer for each declared type.
         bool is_owned(Type_reference const& type);
 
+        // Whether a value of the type has a tagged union in it, and not only behind a pointer.
+        bool contains_tagged_union(Type_reference const& type);
+
+        // Whether a value of type `result` can point into a member of a tagged union that a value of type `argument`
+        // leads to, going by the types of the members.
+        bool may_point_into_tagged_union(Type_reference const& result, Type_reference const& argument);
+
     private:
+        // The types of what is stored in the members of the tagged unions that a value of the type leads to.
+        std::vector<Type_reference> const& get_types_in_tagged_unions(Type_reference const& type);
+
         template <typename Function_t>
         bool find_or_compute(std::string key, Function_t const& compute);
 
@@ -37,6 +47,8 @@ namespace iris
         Declaration_database const& m_declaration_database;
         std::unordered_map<std::string, bool> m_results;
         std::unordered_map<std::string, bool> m_owned_results;
+        std::unordered_map<std::string, bool> m_tagged_union_results;
+        std::unordered_map<std::string, std::vector<Type_reference>> m_types_in_tagged_unions;
         // For each forward declared type, whether no module defines it.
         std::unordered_map<std::string, bool> m_opaque_types;
     };

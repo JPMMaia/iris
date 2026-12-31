@@ -8899,6 +8899,7 @@ namespace iris::compiler
     // `radius` in `case Shape.circle as radius:`.
     static Value_and_type create_switch_case_binding(
         Switched_tagged_union const& tagged_union,
+        Switch_expression const& expression,
         Switch_case_expression_pair const& switch_case,
         Statement const& statement,
         Expression_parameters const& parameters
@@ -8913,7 +8914,10 @@ namespace iris::compiler
 
         Value_and_type const member = create_access_tagged_union_member_without_check(tagged_union.place, tagged_union.declaration, member_name.value(), parameters);
 
-        Type_reference const type = tagged_union.is_pointer ? create_pointer_type_type_reference({ member.type.value() }, tagged_union.is_mutable) : member.type.value();
+        Type_reference const type =
+            tagged_union.is_pointer ?
+            create_pointer_type_type_reference({ member.type.value() }, tagged_union.is_mutable) :
+            get_switch_case_binding_type(parameters.declaration_database, statement, expression, switch_case, tagged_union.place.type).value_or(member.type.value());
         llvm::Type* const llvm_type = type_reference_to_llvm_type(parameters.llvm_context, llvm_data_layout, type, parameters.type_database);
         llvm::Value* const value = tagged_union.is_pointer ? member.value : create_load_instruction(llvm_builder, llvm_data_layout, llvm_type, member.value);
 
@@ -9039,7 +9043,7 @@ namespace iris::compiler
             if (tagged_union.has_value() && switch_case.binding_name.has_value())
             {
                 local_variables.assign(parameters.local_variables.begin(), parameters.local_variables.end());
-                local_variables.push_back(create_switch_case_binding(tagged_union.value(), switch_case, statement, parameters));
+                local_variables.push_back(create_switch_case_binding(tagged_union.value(), expression, switch_case, statement, parameters));
                 new_parameters.local_variables = local_variables;
             }
 
