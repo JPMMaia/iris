@@ -181,7 +181,10 @@ namespace iris::c
 
         std::pmr::string const full_expected_content = create_expected_cpp_header_content(core_module->name, c_header_file_path, expected_content);
 
-        Exported_cpp_header const exported_cpp_header = export_module_as_cpp_header(core_module.value(), c_header_file_path, "build/include", {}, {});
+        iris::Declaration_database declaration_database = iris::create_declaration_database();
+        iris::add_declarations(declaration_database, core_module.value());
+
+        Exported_cpp_header const exported_cpp_header = export_module_as_cpp_header(core_module.value(), declaration_database, c_header_file_path, "build/include", {}, {});
         CHECK(exported_cpp_header.content == full_expected_content);
     }
 
@@ -383,6 +386,141 @@ export function find() -> (point: Optional::<Holder>);
             CAPTURE(text);
             position = content.find(text, position);
             REQUIRE(position != std::pmr::string::npos);
+        }
+    }
+
+    TEST_CASE("Export aliases as typedefs", "[C_header_exporter][Alias]")
+    {
+        std::string_view const source = R"RAW(module my.namespace;
+
+export using Numbers = Constant_array::<Int32, 4>;
+export using Callback = function<(node: *Node) -> (result: Id)>;
+export using Id = Uint32;
+// These have no C type, so they are left out.
+export using Wide = Soa_array_view::<Node>;
+export using Wide_2 = Wide;
+
+export struct Node
+{
+    id: Id = 0u32;
+    callback: Callback = null;
+    ids: Array_slice::<Id> = {};
+}
+)RAW";
+
+        std::pmr::string const content = export_c_header_content(source, {}, {});
+        CAPTURE(content);
+
+        std::array<std::string_view, 6> const expected_order
+        {
+            "/** IRIS_META v=1 module=my.namespace name=Numbers kind=alias */\ntypedef int32_t my_namespace_Numbers[4];\n",
+            "\nstruct my_namespace_Node;\n",
+            "/** IRIS_META v=1 module=my.namespace name=Id kind=alias */\ntypedef uint32_t my_namespace_Id;\n",
+            "/** IRIS_META v=1 module=my.namespace name=Callback kind=alias */\ntypedef my_namespace_Id(",
+            "my_namespace_Callback)(struct my_namespace_Node const* IRIS_NONNULL node);\n",
+            "    my_namespace_Id id;\n    my_namespace_Callback callback;\n    struct Array_slice_my_namespace_Id ids;\n",
+        };
+
+        for (std::string_view const text : expected_order)
+        {
+            CAPTURE(text);
+            std::size_t const position = content.find(text);
+            REQUIRE(position != std::pmr::string::npos);
+            CHECK(content.find(text, position + 1) == std::pmr::string::npos);
+        }
+
+        CHECK(!content.contains("Wide"));
+
+        // The types that an alias uses come first.
+        CHECK(content.find("name=Id kind=alias") < content.find("name=Callback kind=alias"));
+        CHECK(content.find("\nstruct my_namespace_Node;\n") < content.find("name=Callback kind=alias"));
+    }
+
+    TEST_CASE("Declare a struct before the first function that uses it", "[C_header_exporter]")
+    {
+        std::string_view const source = R"RAW(module my.namespace;
+
+export struct Table
+{
+    visit: function<(node: *Node) -> ()> = null;
+    next: Optional::<*Table> = {};
+}
+
+export struct Node
+{
+    x: Int32 = 0;
+}
+)RAW";
+
+        std::pmr::string const content = export_c_header_content(source, {}, {});
+        CAPTURE(content);
+
+        std::size_t const position = content.find("\nstruct my_namespace_Node;\n");
+        REQUIRE(position != std::pmr::string::npos);
+        CHECK(position < content.find("\nstruct my_namespace_Table\n{\n"));
+        CHECK(content.find("\nstruct my_namespace_Table;\n") == std::pmr::string::npos);
+    }
+
+    TEST_CASE("Export functions with every type to a C++ header", "[C_header_exporter][Cpp_header]")
+    {
+        std::string_view const source = R"RAW(module my.namespace;
+
+import my.library as library;
+
+export using Id = Uint32;
+
+export struct Node
+{
+    x: Int32 = 0;
+}
+
+export function get(id: Id, count: Optional::<Int32>, node: Optional::<*Node>, nodes: Array_slice::<Node>, ids: Array_slice::<Id>) -> (result: Fixed_capacity_array::<Node, 2>);
+export function use(box: *library.Box, boxes: Array_slice::<library.Box>, vector: Simd::<Float32, 4>) -> ();
+)RAW";
+
+        std::string_view const library_source = R"RAW(module my.library;
+
+export struct Box
+{
+    x: Int32 = 0;
+}
+)RAW";
+
+        std::optional<iris::Module> const core_module = iris::parser::parse_and_convert_to_module(source, std::nullopt, {}, {});
+        REQUIRE(core_module.has_value());
+        std::optional<iris::Module> const library_module = iris::parser::parse_and_convert_to_module(library_source, std::nullopt, {}, {});
+        REQUIRE(library_module.has_value());
+
+        iris::Declaration_database declaration_database = iris::create_declaration_database();
+        iris::add_declarations(declaration_database, library_module.value());
+        iris::add_declarations(declaration_database, core_module.value());
+
+        Exported_cpp_header const header = export_module_as_cpp_header(core_module.value(), declaration_database, "build/include/my/module.h", "build/include", {}, {});
+        CAPTURE(header.content);
+
+        CHECK(header.content.contains("    using Id = ::my_namespace_Id;\n"));
+        CHECK(header.content.contains("inline auto get(Id id, ::Optional_Int32 count, Node const* node, Array_slice_Node nodes, ::Array_slice_my_namespace_Id ids) -> ::Fixed_capacity_array_my_namespace_Node_2 {"));
+        CHECK(header.content.contains("inline auto use(::my_library_Box const* box, ::Array_slice_my_library_Box boxes, "));
+        CHECK(header.content.contains(" vector) -> void {"));
+    }
+
+    TEST_CASE("Exporting a type that C does not have is an error", "[C_header_exporter]")
+    {
+        std::string_view const type = GENERATE("Wide", "Soa_array::<Node, 4>", "Soa_array_view::<Node>", "Simd_mask::<Float32, 4>");
+        CAPTURE(type);
+
+        std::string const source = std::format("module my.namespace;\n\nexport struct Node\n{{\n    x: Int32 = 0;\n}}\n\nexport using Wide = Soa_array_view::<Node>;\n\nexport function take(value: {}) -> ();\n", type);
+
+        try
+        {
+            export_c_header_content(source, {}, {});
+            FAIL("Expected an error.");
+        }
+        catch (iris::c::Export_error const& error)
+        {
+            CHECK(std::string_view{error.what()}.starts_with("Cannot export"));
+            REQUIRE(error.source_location.has_value());
+            CHECK(error.source_location->range.start.line == 10);
         }
     }
 
@@ -1594,7 +1732,10 @@ export struct My_struct
         std::filesystem::path const include_directory = std::filesystem::temp_directory_path() / "c_header_exporter" / "other" / "include";
         std::filesystem::path const c_header_file_path = include_directory / "my" / "module.h";
 
-        Exported_cpp_header const exported_cpp_header = export_module_as_cpp_header(core_module.value(), c_header_file_path, include_directory, {}, {});
+        iris::Declaration_database declaration_database = iris::create_declaration_database();
+        iris::add_declarations(declaration_database, core_module.value());
+
+        Exported_cpp_header const exported_cpp_header = export_module_as_cpp_header(core_module.value(), declaration_database, c_header_file_path, include_directory, {}, {});
         CAPTURE(exported_cpp_header.content);
         CHECK(exported_cpp_header.content.contains("#include <my/module.h>\n"));
         CHECK(!exported_cpp_header.content.contains(".."));

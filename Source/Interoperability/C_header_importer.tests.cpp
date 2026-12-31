@@ -2629,6 +2629,80 @@ export function take_4(a: Array_slice::<Kind>, b: Array_slice::<Node>, c: Array_
         CHECK(std::get<iris::Constant_array_type>(grid.value_type[0].data).size == 2);
     }
 
+    TEST_CASE("Aliases keep their names when an exported header is imported", "[C_header_importer][Alias]")
+    {
+        iris::Module const header_module = export_and_import("alias_round_trip", R"(module my_library.shapes;
+
+import my_library.geometry as geometry;
+
+export using Id = Uint32;
+export using Numbers = Constant_array::<Int32, 4>;
+export using Box_pointer = *geometry.Box;
+export using Callback = function<(id: Id, node: *Node) -> (result: Id)>;
+
+export struct Node
+{
+    id: Id = 0u32;
+    numbers: Numbers = {};
+}
+
+export function get_id(node: *Node, callback: Callback) -> (id: Id);
+)", g_geometry_source);
+
+        auto const find_alias = [&](std::string_view const name) -> iris::Alias_type_declaration const&
+        {
+            std::pmr::vector<iris::Alias_type_declaration> const& declarations = header_module.export_declarations.alias_type_declarations;
+            auto const location = std::ranges::find_if(declarations, [&](iris::Alias_type_declaration const& declaration) -> bool { return declaration.name == name; });
+            CAPTURE(name);
+            REQUIRE(location != declarations.end());
+            return *location;
+        };
+
+        iris::Type_reference const id_type = iris::create_custom_type_reference("my_library.shapes", "Id");
+        CHECK(find_alias("Id").type[0] == iris::create_integer_type_type_reference(32, false));
+        CHECK(std::get<iris::Constant_array_type>(find_alias("Numbers").type[0].data).size == 4);
+        CHECK(std::get<iris::Pointer_type>(find_alias("Box_pointer").type[0].data).element_type[0] == iris::create_custom_type_reference("my_library.geometry", "Box"));
+        CHECK(std::get<iris::Function_pointer_type>(find_alias("Callback").type[0].data).type.input_parameter_types[0] == id_type);
+
+        iris::Struct_declaration const& node = iris::c::find_struct_declaration(header_module, "Node");
+        CHECK(node.member_types[0] == id_type);
+        CHECK(node.member_types[1] == iris::create_custom_type_reference("my_library.shapes", "Numbers"));
+
+        iris::Function_declaration const& get_id = iris::c::find_function_declaration(header_module, "get_id");
+        CHECK(get_id.type.input_parameter_types[1] == iris::create_custom_type_reference("my_library.shapes", "Callback"));
+        CHECK(get_id.type.output_parameter_types[0] == id_type);
+    }
+
+    TEST_CASE("Exported functions can use the aliases of a C header", "[C_header_importer][Alias]")
+    {
+        std::filesystem::path const root_directory_path = std::filesystem::temp_directory_path() / "c_header_importer" / "c_aliases";
+        std::filesystem::create_directories(root_directory_path);
+        std::filesystem::path const header_path = root_directory_path / "library.h";
+        iris::common::write_to_file(header_path, "typedef __builtin_va_list My_list;\ntypedef void Nothing;\ntypedef unsigned int Flags;\n");
+
+        std::optional<iris::Module> const library_module = iris::c::import_header("c.library", header_path, {});
+        REQUIRE(library_module.has_value());
+
+        std::optional<iris::Module> const core_module = iris::parser::parse_and_convert_to_module(R"(module app;
+
+import c.library as library;
+
+export using Flags = library.Flags;
+
+export function f(list: *library.My_list, nothing: *library.Nothing, flags: Flags) -> ();
+)", std::nullopt, {}, {});
+        REQUIRE(core_module.has_value());
+
+        iris::Declaration_database declaration_database = iris::create_declaration_database();
+        iris::add_declarations(declaration_database, library_module.value());
+        iris::add_declarations(declaration_database, core_module.value());
+
+        Exported_c_header const header = export_module_as_c_header(core_module.value(), declaration_database, { { "c.library", header_path } }, root_directory_path, {}, {});
+        CAPTURE(header.content);
+        CHECK(header.content.contains("typedef Flags app_Flags;\n"));
+        CHECK(header.content.contains("app_f(My_list const* IRIS_NONNULL list, Nothing const* IRIS_NONNULL nothing, app_Flags flags);"));
+    }
+
     TEST_CASE("Lambdas keep their types when an exported header is imported", "[C_header_importer][Lambda]")
     {
         std::string_view const source = R"(module my_library.shapes;

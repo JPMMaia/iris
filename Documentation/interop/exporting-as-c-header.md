@@ -142,6 +142,24 @@ defines it. All others are written in the header that uses them. For example, th
 
 Slices of functions, `Simd_mask`, `Soa_array` and `Soa_array_view` have no C type, and give an error.
 
+## Type Aliases
+
+An alias is exported as a `typedef`:
+
+```iris
+module my_library;
+
+export using Id = Uint32;
+```
+
+```c
+/** IRIS_META v=1 module=my_library name=Id kind=alias */
+typedef uint32_t my_library_Id;
+```
+
+An alias that names an instance of a generic type is exported as a `struct`. An alias of a type that C does not
+have, such as `Soa_array`, is not exported, and using it in an exported function is an error.
+
 ## C Strings
 
 A `C_string` is exported as `C_string` and an `Optional::<C_string>` as `Optional_C_string`. Both are
@@ -151,3 +169,4 @@ typedefs of `char const*` in `iris_builtin.h`, and importing the header gives th
 
 - Generics (function/type constructors) are not exported; only concrete instantiations would be.
 - Iris-specific features (e.g. named return values, contracts) are dropped in the C header — only the ABI-compatible signature remains.
+- The header does not include handwritten C headers. If a module exports something that uses their types, include them before the exported header.

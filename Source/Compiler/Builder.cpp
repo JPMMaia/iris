@@ -1648,11 +1648,12 @@ namespace iris::compiler
         create_directory_if_it_does_not_exist(output_c_header_path.parent_path());
 
         write_task_output(context, "Generating c header \"{}\"\n", output_c_header_path.generic_string());
-        iris::c::Exported_c_header const c_header = [&]() -> iris::c::Exported_c_header
+        // A declaration that C does not support is an error in the user's code.
+        auto const export_header = [&](auto const& create_header)
         {
             try
             {
-                return iris::c::export_module_as_c_header(core_module, declaration_database, output_header_paths, include_directory, temporaries_allocator, temporaries_allocator);
+                return create_header();
             }
             catch (iris::c::Export_error const& error)
             {
@@ -1664,11 +1665,13 @@ namespace iris::compiler
                 compile_error.file_path = core_module.source_file_path;
                 throw compile_error;
             }
-        }();
+        };
+
+        iris::c::Exported_c_header const c_header = export_header([&]() { return iris::c::export_module_as_c_header(core_module, declaration_database, output_header_paths, include_directory, temporaries_allocator, temporaries_allocator); });
         iris::common::write_to_file(output_c_header_path, c_header.content);
 
         write_task_output(context, "Generating c++ header \"{}\"\n", output_cpp_header_path.generic_string());
-        iris::c::Exported_cpp_header const cpp_header = iris::c::export_module_as_cpp_header(core_module, output_c_header_path, include_directory, temporaries_allocator, temporaries_allocator);
+        iris::c::Exported_cpp_header const cpp_header = export_header([&]() { return iris::c::export_module_as_cpp_header(core_module, declaration_database, output_c_header_path, include_directory, temporaries_allocator, temporaries_allocator); });
         iris::common::write_to_file(output_cpp_header_path, cpp_header.content);
     }
 

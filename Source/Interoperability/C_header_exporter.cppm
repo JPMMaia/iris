@@ -39,6 +39,7 @@ namespace iris::c
 
     export Exported_cpp_header export_module_as_cpp_header(
         iris::Module const& core_module,
+        iris::Declaration_database const& declaration_database,
         std::filesystem::path const& c_header_file_path,
         std::filesystem::path const& include_directory,
         std::pmr::polymorphic_allocator<> const& output_allocator,
