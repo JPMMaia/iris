@@ -1850,10 +1850,11 @@ namespace iris::c
     // read from the metadata rather than reconstructed from the fields.
     //
     // The Iris parser reads it as part of a small module, which imports every module that a type names.
-    static std::optional<iris::Lambda_declaration> parse_lambda_signature(
+    static std::optional<iris::Module> parse_iris_meta_declaration(
         std::string_view const module_name,
-        std::string_view const lambda_name,
-        std::string_view const signature
+        std::string_view const declaration_start,
+        std::string_view const signature,
+        std::string_view const declaration_end
     )
     {
         auto const is_name_character = [](char const character) -> bool
@@ -1897,9 +1898,18 @@ namespace iris::c
         std::string source = std::format("module {};\n", module_name);
         for (std::size_t module_index = 0; module_index < imported_modules.size(); ++module_index)
             source += std::format("import {} as imported_module_{};\n", imported_modules[module_index], module_index);
-        source += std::format("export lambda {}{};\n", lambda_name, text);
+        source += std::format("export {}{}{}\n", declaration_start, text, declaration_end);
 
-        std::optional<iris::Module> core_module = iris::parser::parse_and_convert_to_module(source, std::nullopt, {}, {});
+        return iris::parser::parse_and_convert_to_module(source, std::nullopt, {}, {});
+    }
+
+    static std::optional<iris::Lambda_declaration> parse_lambda_signature(
+        std::string_view const module_name,
+        std::string_view const lambda_name,
+        std::string_view const signature
+    )
+    {
+        std::optional<iris::Module> core_module = parse_iris_meta_declaration(module_name, std::format("lambda {}", lambda_name), signature, ";");
         if (!core_module.has_value() || core_module->export_declarations.lambda_declarations.size() != 1)
             return std::nullopt;
 
@@ -1931,6 +1941,162 @@ namespace iris::c
             .comment = std::nullopt,
             .source_location = cursor_location.source_location,
         };
+    }
+
+    static std::vector<CXCursor> get_child_cursors(CXCursor const cursor, CXCursorKind const kind)
+    {
+        struct Client_data
+        {
+            CXCursorKind kind;
+            std::vector<CXCursor> cursors;
+        };
+
+        Client_data client_data{ .kind = kind, .cursors = {} };
+        auto const visitor = [](CXCursor const child, CXCursor, CXClientData const data) -> CXChildVisitResult
+        {
+            Client_data& output = *static_cast<Client_data*>(data);
+            if (clang_getCursorKind(child) == output.kind)
+                output.cursors.push_back(child);
+            return CXChildVisit_Continue;
+        };
+        clang_visitChildren(cursor, visitor, &client_data);
+
+        return std::move(client_data.cursors);
+    }
+
+    static bool is_number_or_bool(iris::Type_reference const& type)
+    {
+        if (std::holds_alternative<iris::Integer_type>(type.data))
+            return true;
+
+        if (!std::holds_alternative<iris::Fundamental_type>(type.data))
+            return false;
+
+        iris::Fundamental_type const fundamental_type = std::get<iris::Fundamental_type>(type.data);
+        return
+            fundamental_type == iris::Fundamental_type::Bool ||
+            fundamental_type == iris::Fundamental_type::Float16 ||
+            fundamental_type == iris::Fundamental_type::Float32 ||
+            fundamental_type == iris::Fundamental_type::Float64;
+    }
+
+    // Reads the declaration in the `data=` metadata of a tagged union, for example
+    // `Shape_tag { none; circle: Float32; }`. The C struct has to be the one that Iris wrote for it. If it is not,
+    // somebody edited the header, and the program would read the wrong bytes.
+    static iris::Tagged_union_declaration create_tagged_union_declaration(
+        C_declarations const& declarations,
+        CXCursor const cursor,
+        Iris_meta_comment const& metadata
+    )
+    {
+        Header_source_location const cursor_location = get_cursor_source_location(cursor);
+
+        auto const throw_error = [&](std::string_view const difference) -> void
+        {
+            String const c_name = { clang_getCursorSpelling(cursor) };
+            throw std::runtime_error{ std::format(
+                "{}:{}: The struct '{}' does not match the tagged union '{}.{}' in its IRIS_META comment: {}. Export the header again instead of editing it.",
+                cursor_location.source_location.file_path.has_value() ? cursor_location.source_location.file_path->generic_string() : std::string{"<unknown>"},
+                cursor_location.source_location.range.start.line,
+                c_name.string_view(),
+                metadata.module_name,
+                metadata.declaration_name,
+                difference
+            ) };
+        };
+
+        std::optional<iris::Module> parsed_module =
+            metadata.data.has_value() ?
+            parse_iris_meta_declaration(metadata.module_name, std::format("tagged_union {}: ", metadata.declaration_name), metadata.data.value(), "") :
+            std::nullopt;
+        if (!parsed_module.has_value() || parsed_module->export_declarations.tagged_union_declarations.size() != 1)
+            throw_error("the comment is not valid");
+
+        iris::Tagged_union_declaration output = std::move(parsed_module->export_declarations.tagged_union_declarations[0]);
+
+        std::vector<CXCursor> const fields = get_child_cursors(cursor, CXCursor_FieldDecl);
+        auto const has_name = [](CXCursor const field, std::string_view const name) -> bool
+        {
+            String const field_name = { clang_getCursorSpelling(field) };
+            return field_name.string_view() == name;
+        };
+        if (fields.size() != 2 || !has_name(fields[0], "tag") || !has_name(fields[1], "value"))
+            throw_error("it needs the members 'tag' and 'value'");
+
+        // The tag:
+        CXCursor const tag_cursor = clang_getTypeDeclaration(clang_getCanonicalType(clang_getCursorType(fields[0])));
+        if (clang_getCursorKind(tag_cursor) != CXCursor_EnumDecl)
+            throw_error("'tag' is not an enum");
+
+        // The values of an enum that Iris exported start with the name of the enum.
+        std::optional<Iris_meta_comment> const tag_metadata = parse_iris_meta_comment(tag_cursor);
+        if (tag_metadata.has_value())
+        {
+            String const tag_name = { clang_getCursorSpelling(tag_cursor) };
+            std::string const prefix = std::format("{}_", tag_name.string_view());
+
+            std::vector<CXCursor> const values = get_child_cursors(tag_cursor, CXCursor_EnumConstantDecl);
+            if (values.size() != output.member_names.size())
+                throw_error(std::format("the enum '{}' has {} values instead of {}", tag_name.string_view(), values.size(), output.member_names.size()));
+
+            // A tag that Iris generated has the members in the same order, and counts from zero.
+            bool is_generated =
+                output.tag_type == iris::create_custom_type_reference(metadata.module_name, std::format("{}_tag", std::string_view{metadata.declaration_name})) &&
+                tag_metadata->module_name == metadata.module_name;
+
+            for (std::size_t index = 0; index < values.size(); ++index)
+            {
+                String const value_name = { clang_getCursorSpelling(values[index]) };
+                std::string_view name = value_name.string_view();
+                if (name.starts_with(prefix))
+                    name.remove_prefix(prefix.size());
+
+                std::optional<std::size_t> const member_index = iris::find_member_index(output, name);
+                if (!member_index.has_value())
+                    throw_error(std::format("the comment has no member for the value '{}'", value_name.string_view()));
+
+                is_generated = is_generated && member_index.value() == index && clang_getEnumConstantDeclValue(values[index]) == static_cast<long long>(index);
+            }
+
+            output.is_tag_generated = is_generated;
+        }
+
+        // The members that carry data:
+        CXCursor const value_cursor = clang_getTypeDeclaration(clang_getCanonicalType(clang_getCursorType(fields[1])));
+        if (clang_getCursorKind(value_cursor) != CXCursor_UnionDecl)
+            throw_error("'value' is not a union");
+
+        std::vector<CXCursor> const value_fields = get_child_cursors(value_cursor, CXCursor_FieldDecl);
+        std::pmr::vector<iris::Source_position> member_source_positions(output.member_names.size(), get_source_position(cursor_location));
+
+        std::size_t field_index = 0;
+        for (std::size_t member_index = 0; member_index < output.member_names.size(); ++member_index)
+        {
+            if (!output.member_types[member_index].has_value())
+                continue;
+
+            std::string_view const member_name = output.member_names[member_index];
+            if (field_index >= value_fields.size() || !has_name(value_fields[field_index], member_name))
+                throw_error(std::format("member {} of 'value' is not '{}'", field_index + 1, member_name));
+
+            // Only types that C has too are compared. The others may lose something in C.
+            iris::Type_reference const& member_type = output.member_types[member_index].value();
+            std::optional<iris::Type_reference> const c_type = create_type_reference(declarations, value_fields[field_index], clang_getCursorType(value_fields[field_index]));
+            if (c_type.has_value() && is_number_or_bool(member_type) && is_number_or_bool(c_type.value()) && c_type.value() != member_type)
+                throw_error(std::format("the type of '{}' is not the same", member_name));
+
+            member_source_positions[member_index] = get_source_position(get_cursor_source_location(value_fields[field_index]));
+            field_index += 1;
+        }
+
+        if (field_index != value_fields.size())
+            throw_error(std::format("'value' has {} members instead of {}", value_fields.size(), field_index));
+
+        output.name = metadata.declaration_name;
+        output.unique_name = metadata.declaration_name;
+        output.source_location = cursor_location.source_location;
+        output.member_source_positions = std::move(member_source_positions);
+        return output;
     }
 
     iris::Union_declaration create_union_declaration(C_declarations& declarations, CXCursor const cursor);
@@ -2777,7 +2943,7 @@ namespace iris::c
                     iris::add_enum_value_expressions(statement, enum_declaration->name, enum_declaration->values[0].name);
                     return;
                 }
-                else if (std::holds_alternative<iris::Struct_declaration const*>(declaration.data))
+                else if (std::holds_alternative<iris::Struct_declaration const*>(declaration.data) || std::holds_alternative<iris::Tagged_union_declaration const*>(declaration.data))
                 {
                     add_expression(statement, iris::create_instantiate_expression(Instantiate_expression_type::Default, {}));
                     return;
@@ -3155,6 +3321,14 @@ namespace iris::c
                 internal_declarations.union_declarations.push_back(declaration);
         }
 
+        for (iris::Tagged_union_declaration const& declaration : declarations.tagged_union_declarations)
+        {
+            if (is_public_declaration(*declaration.unique_name, public_prefixes))
+                export_declarations.tagged_union_declarations.push_back(declaration);
+            else
+                internal_declarations.tagged_union_declarations.push_back(declaration);
+        }
+
         for (iris::Function_declaration const& declaration : declarations.function_declarations)
         {
             if (is_public_declaration(*declaration.unique_name, public_prefixes))
@@ -3211,6 +3385,17 @@ namespace iris::c
         }
 
         for (Union_declaration const& declaration : declarations.union_declarations)
+        {
+            auto const predicate_with_name = [&](iris::Type_reference const& type_reference) -> bool
+            {
+                return predicate(declaration.name, type_reference);
+            };
+
+            if (iris::visit_type_references_recursively(declaration, predicate_with_name))
+                return true;
+        }
+
+        for (Tagged_union_declaration const& declaration : declarations.tagged_union_declarations)
         {
             auto const predicate_with_name = [&](iris::Type_reference const& type_reference) -> bool
             {
@@ -3434,6 +3619,9 @@ namespace iris::c
         for (iris::Union_declaration& declaration : declarations.union_declarations)
             transform_name(declaration, remove_prefixes);
 
+        for (iris::Tagged_union_declaration& declaration : declarations.tagged_union_declarations)
+            transform_name(declaration, remove_prefixes);
+
         for (iris::Function_declaration& declaration : declarations.function_declarations)
             transform_name(declaration, remove_prefixes);
 
@@ -3463,6 +3651,8 @@ namespace iris::c
         for (iris::Struct_declaration const& declaration : declarations.struct_declarations)
             type_names.insert(declaration.name);
         for (iris::Union_declaration const& declaration : declarations.union_declarations)
+            type_names.insert(declaration.name);
+        for (iris::Tagged_union_declaration const& declaration : declarations.tagged_union_declarations)
             type_names.insert(declaration.name);
         for (iris::Forward_declaration const& declaration : declarations.forward_declarations)
             type_names.insert(declaration.name);
@@ -3700,6 +3890,12 @@ namespace iris::c
                         }
                     }
 
+                    if (metadata.has_value() && metadata->kind == "tagged_union")
+                    {
+                        declarations->tagged_union_declarations.push_back(create_tagged_union_declaration(*declarations, current_cursor, metadata.value()));
+                        return CXChildVisit_Continue;
+                    }
+
                     declarations->struct_declarations.push_back(create_struct_declaration(*declarations, current_cursor));
                 }
                 else if (is_forward_declaration_needed(*declarations, current_cursor))
@@ -3778,7 +3974,9 @@ namespace iris::c
             {},
             {}
         );
-        
+        iris::Module_declarations const tagged_unions{ .tagged_union_declarations = declarations_with_fixed_width_integers.tagged_union_declarations };
+        iris::add_declarations(declaration_database, header_name, true, tagged_unions);
+
         iris::Module header_module
         {
             .language_version = {

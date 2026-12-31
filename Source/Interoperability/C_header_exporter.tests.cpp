@@ -526,6 +526,67 @@ export struct Box
         CHECK(header.content.contains(" vector) -> void {"));
     }
 
+    TEST_CASE("Export tagged unions to C headers", "[C_header_exporter][Tagged_union]")
+    {
+        std::string_view const source = R"RAW(module my.namespace;
+
+import my.library as library;
+
+export tagged_union Shape
+{
+    none;
+    circle: Float32;
+    box: library.Box;
+}
+
+@unique_name("My_command")
+export tagged_union Command: library.Kind
+{
+    Quit;
+    Draw: Shape;
+}
+)RAW";
+
+        std::string_view const library_source = R"RAW(module my.library;
+
+export enum Kind
+{
+    Quit = 3,
+    Draw,
+}
+
+export struct Box
+{
+    x: Int32 = 0;
+}
+)RAW";
+
+        std::pmr::string const content = export_c_header_content(source, { { "my.library", library_source } }, { { "my.library", "build/include/my/library.h" } });
+        CAPTURE(content);
+
+        CHECK(content.contains(R"RAW(/** IRIS_META v=1 module=my.namespace name=Shape kind=tagged_union data=Shape_tag { none; circle: Float32; box: my.library.Box; } */
+struct my_namespace_Shape
+{
+    my_namespace_Shape_tag tag;
+    union
+    {
+        float circle;
+        struct my_library_Box box;
+    } value;
+};
+)RAW"));
+        CHECK(content.contains(R"RAW(/** IRIS_META v=1 module=my.namespace name=Command kind=tagged_union data=my.library.Kind { Quit; Draw: Shape; } */
+struct My_command
+{
+    my_library_Kind tag;
+    union
+    {
+        struct my_namespace_Shape Draw;
+    } value;
+};
+)RAW"));
+    }
+
     TEST_CASE("Exporting a type that C does not have is an error", "[C_header_exporter]")
     {
         std::string_view const type = GENERATE("Wide", "Soa_array::<Node, 4>", "Soa_array_view::<Node>", "Simd_mask::<Float32, 4>");

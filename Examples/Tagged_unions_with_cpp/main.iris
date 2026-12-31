@@ -1,0 +1,93 @@
+module tagged_unions_with_cpp;
+
+import my_library.shapes as shapes;
+import c_interface as c_interface;
+
+@test
+function test_sizes_are_the_same_in_cpp() -> ()
+{
+    check(c_interface.cpp_size_of_shape() == @size_of::<shapes.Shape>());
+    check(c_interface.cpp_size_of_small() == @size_of::<shapes.Small>());
+    check(c_interface.cpp_size_of_command() == @size_of::<shapes.Command>());
+    check(c_interface.cpp_size_of_value() == @size_of::<shapes.Value>());
+    check(c_interface.cpp_size_of_scene() == @size_of::<shapes.Scene>());
+    check(c_interface.cpp_size_of_wide() == @size_of::<shapes.Wide>());
+
+    mutable wide: shapes.Wide = {};
+    c_interface.cpp_fill_wide(&wide);
+    check(wide.byte == 200u8);
+}
+
+@test
+function test_cpp_reads_tagged_unions() -> ()
+{
+    check(c_interface.cpp_get_area({ none: {} }) == 0.0f32);
+    check(c_interface.cpp_get_area({ circle: 2.0f32 }) == 12.0f32);
+    check(c_interface.cpp_get_area({ box: { width: 3.0f32 } }) == 6.0f32);
+
+    var small = c_interface.cpp_double_small({ number: 21i16 });
+    check(small.number == 42i16);
+    check(c_interface.cpp_double_small({ flag: true }).flag);
+
+    var command = c_interface.cpp_move_down({ Move_to: {} });
+    check(command.Move_to.x == 1i64);
+    check(command.Move_to.y == 3i64);
+    check(command.Move_to.z == 3i64);
+}
+
+@test
+function test_tagged_unions_come_back_from_cpp() -> ()
+{
+    mutable shape = c_interface.cpp_create_circle(5.0f32);
+    var is_circle = shape.tag == shapes.Shape.circle;
+    check(is_circle);
+    check(shape.circle == 5.0f32);
+
+    c_interface.cpp_make_box(&shape);
+    check(shape.box.width == 5.0f32);
+    check(shape.box.height == 2.0f32);
+
+    check(c_interface.cpp_choose(7u8).yes == 7u8);
+}
+
+@test
+function test_members_of_every_type_come_back_from_cpp() -> ()
+{
+    check(c_interface.cpp_create_value(0).integer == 1234567890123i64);
+    check(c_interface.cpp_create_value(1).integers[2] == 6);
+    check(c_interface.cpp_create_value(2).maybe.value == 2.5f64);
+    check(c_interface.cpp_create_value(3).pointer.has_value);
+    check(c_interface.cpp_create_value(4).numbers[2] == 9);
+    check(c_interface.cpp_create_value(5).shape.circle == 4.0f32);
+}
+
+@test
+function test_nested_tagged_unions_come_back_from_cpp() -> ()
+{
+    var scene = c_interface.cpp_create_scene();
+    var is_none = scene.first.tag == shapes.Shape.none;
+    check(is_none);
+    check(scene.second.circle == 3.0f32);
+    check(scene.shapes[1].circle == 2.0f32);
+}
+
+@test
+function test_cpp_calls_iris_with_tagged_unions() -> ()
+{
+    check(c_interface.cpp_get_area_with_iris(2.0f32) == 12.0f32);
+    check(c_interface.cpp_double_small_with_iris(4i16) == 8);
+    check(c_interface.cpp_move_right_with_iris(8i64) == 923i64);
+}
+
+// It aborts, because the switch has no case for the tag.
+@test
+function test_unknown_tag_aborts() -> ()
+{
+    check(shapes.get_area(c_interface.cpp_create_unknown()) == 0.0f32);
+}
+
+@unique_name("main")
+export function main() -> (result: Int32)
+{
+    return 0;
+}

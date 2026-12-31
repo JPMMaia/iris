@@ -980,6 +980,69 @@ namespace iris::compiler
         }
     }
 
+    TEST_CASE("Build and run Tagged_unions_with_cpp in test mode", "[Builder][C_header]")
+    {
+        iris::compiler::Target const target = iris::compiler::get_default_target();
+
+        std::pmr::vector<std::filesystem::path> const repository_paths
+        {
+        };
+
+        std::pmr::vector<std::filesystem::path> const expected_output_paths
+        {
+            std::filesystem::path{"bin"} / get_binary_name("tagged_unions_with_cpp.iris.test", target)
+        };
+
+        std::filesystem::path const build_directory_path = test_builder(
+            "Tagged_unions_with_cpp",
+            {"iris_artifact.json"},
+            target,
+            repository_paths,
+            expected_output_paths,
+            std::nullopt,
+            {.is_test_mode = true},
+            {}
+        );
+
+        std::array<std::string_view, 6> const passing_tests
+        {
+            "test_sizes_are_the_same_in_cpp",
+            "test_cpp_reads_tagged_unions",
+            "test_tagged_unions_come_back_from_cpp",
+            "test_members_of_every_type_come_back_from_cpp",
+            "test_nested_tagged_unions_come_back_from_cpp",
+            "test_cpp_calls_iris_with_tagged_unions",
+        };
+
+        for (std::string_view const test_name : passing_tests)
+        {
+            CAPTURE(test_name);
+
+            Test_run_output const result = run_test_executable_and_capture(
+                build_directory_path,
+                target,
+                "tagged_unions_with_cpp.iris.test",
+                std::format(" --test-name=tagged_unions_with_cpp.{}", test_name),
+                std::format("{}_output.txt", test_name)
+            );
+
+            CHECK(result.output.find("1 tests selected, 1 run, 1 passed, 0 failed (0 crashed), 0 not run") != std::string::npos);
+            CHECK(result.exit_code == 0);
+        }
+
+        Test_run_output const unknown_tag = run_test_executable_and_capture(
+            build_directory_path,
+            target,
+            "tagged_unions_with_cpp.iris.test",
+            " --test-name=tagged_unions_with_cpp.test_unknown_tag_aborts",
+            "test_unknown_tag_aborts_output.txt"
+        );
+
+        CAPTURE(unknown_tag.output);
+        CHECK(unknown_tag.output.contains("The tag of a 'Shape' is not one of its members in 'my_library.shapes.get_area'!"));
+        CHECK(unknown_tag.exit_code != 0);
+    }
+
     // The example allocates and frees real memory, and counts the blocks that are left.
     TEST_CASE("Build and run Ownership in test mode", "[Builder][Ownership]")
     {

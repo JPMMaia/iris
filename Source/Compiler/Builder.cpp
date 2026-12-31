@@ -3852,6 +3852,8 @@ namespace iris::compiler
         };
         iris::compiler::LLVM_data llvm_data = iris::compiler::initialize_llvm(options);
 
+        iris::add_tagged_union_layout_declarations(*core_module);
+
         iris::Declaration_database declaration_database = iris::create_declaration_database();
         iris::add_declarations(declaration_database, *core_module);
 

@@ -42,6 +42,12 @@ namespace iris::c
         iris::Union_declaration const& declaration
     );
 
+    static void add_tagged_union_declaration(
+        std::pmr::vector<iris::Declaration>& sorted_declarations,
+        iris::Module const& core_module,
+        iris::Tagged_union_declaration const& declaration
+    );
+
     static void add_lambda_declaration(
         std::pmr::vector<iris::Declaration>& sorted_declarations,
         iris::Module const& core_module,
@@ -95,6 +101,13 @@ namespace iris::c
                 if (union_type.has_value())
                 {
                     add_union_declaration(sorted_declarations, core_module, *union_type.value());
+                    return;
+                }
+
+                std::optional<Tagged_union_declaration const*> const tagged_union_type = find_tagged_union_declaration(core_module, custom_type_reference.name);
+                if (tagged_union_type.has_value())
+                {
+                    add_tagged_union_declaration(sorted_declarations, core_module, *tagged_union_type.value());
                     return;
                 }
 
@@ -165,6 +178,25 @@ namespace iris::c
 
         for (iris::Type_reference const& member_type : declaration.member_types)
             add_type_reference_declaration(sorted_declarations, core_module, member_type);
+
+        sorted_declarations.push_back(iris::Declaration{.data = &declaration});
+    }
+
+    // Its tag does not need to be added, because enums come first.
+    void add_tagged_union_declaration(
+        std::pmr::vector<iris::Declaration>& sorted_declarations,
+        iris::Module const& core_module,
+        iris::Tagged_union_declaration const& declaration
+    )
+    {
+        if (contains_declaration(sorted_declarations, iris::Declaration{.data = &declaration}))
+            return;
+
+        for (std::optional<iris::Type_reference> const& member_type : declaration.member_types)
+        {
+            if (member_type.has_value())
+                add_type_reference_declaration(sorted_declarations, core_module, member_type.value());
+        }
 
         sorted_declarations.push_back(iris::Declaration{.data = &declaration});
     }
@@ -243,6 +275,16 @@ namespace iris::c
         for (iris::Union_declaration const& declaration : core_module.internal_declarations.union_declarations)
         {
             add_union_declaration(sorted_declarations, core_module, declaration);
+        }
+
+        for (iris::Tagged_union_declaration const& declaration : core_module.export_declarations.tagged_union_declarations)
+        {
+            add_tagged_union_declaration(sorted_declarations, core_module, declaration);
+        }
+
+        for (iris::Tagged_union_declaration const& declaration : core_module.internal_declarations.tagged_union_declarations)
+        {
+            add_tagged_union_declaration(sorted_declarations, core_module, declaration);
         }
 
         return std::pmr::vector<iris::Declaration>{sorted_declarations.begin(), sorted_declarations.end(), output_allocator};
@@ -443,7 +485,7 @@ namespace iris::c
             return "struct";
         else if (std::holds_alternative<Union_declaration const*>(declaration.data))
             return "union";
-        else if (std::holds_alternative<Lambda_declaration const*>(declaration.data))
+        else if (std::holds_alternative<Lambda_declaration const*>(declaration.data) || std::holds_alternative<Tagged_union_declaration const*>(declaration.data))
             return "struct";
         else
             return std::nullopt;
@@ -1158,10 +1200,75 @@ namespace iris::c
         stream << ";\n\n";
     }
 
+    // The types in an IRIS_META comment have the full names of other modules, because the reader does not know the
+    // aliases.
+    static iris::Module_dependencies create_dependencies_with_full_names(iris::Module_dependencies const& dependencies)
+    {
+        iris::Module_dependencies full_names = dependencies;
+        for (iris::Import_module_with_alias& import_module : full_names.alias_imports)
+            import_module.alias = import_module.module_name;
+        return full_names;
+    }
+
+    // The `data=` payload of a tagged union's IRIS_META comment: the declaration as it was written in Iris, after its
+    // name. The C union has no members without data, and its types lose what C does not have, such as `owned`.
+    static std::pmr::string create_tagged_union_text(
+        iris::Module_dependencies const& dependencies,
+        iris::Tagged_union_declaration const& declaration
+    )
+    {
+        iris::Module_dependencies const full_names = create_dependencies_with_full_names(dependencies);
+
+        std::pmr::string result = iris::format_type_reference(full_names, declaration.tag_type, {}, {});
+        result += " {";
+
+        for (std::size_t index = 0; index < declaration.member_names.size(); ++index)
+        {
+            result += " ";
+            result += declaration.member_names[index];
+            if (declaration.member_types[index].has_value())
+            {
+                result += ": ";
+                result += iris::format_type_reference(full_names, declaration.member_types[index].value(), {}, {});
+            }
+            result += ";";
+        }
+
+        result += " }";
+        return result;
+    }
+
+    void write_c_tagged_union_declaration(
+        String_stream& stream,
+        iris::Declaration_database const& declaration_database,
+        iris::Module const& core_module,
+        iris::Tagged_union_declaration const& declaration
+    )
+    {
+        write_iris_meta_comment(stream, core_module.name, declaration.name, "tagged_union", create_tagged_union_text(core_module.dependencies, declaration));
+
+        stream << "struct ";
+        write_c_declaration_name(stream, core_module.name, declaration.name, declaration.unique_name);
+        stream << "\n{\n    ";
+        write_c_type_name(stream, declaration_database, declaration.tag_type, "tag");
+        stream << ";\n    union\n    {\n";
+
+        for (std::size_t index = 0; index < declaration.member_names.size(); ++index)
+        {
+            if (!declaration.member_types[index].has_value())
+                continue;
+
+            stream << "        ";
+            write_c_type_name(stream, declaration_database, declaration.member_types[index].value(), declaration.member_names[index]);
+            stream << ";\n";
+        }
+
+        stream << "    } value;\n};\n\n";
+    }
+
     // The `data=` payload of a lambda's IRIS_META comment: the signature as it was written in Iris,
     // which is what the importer reads back to rebuild the Lambda_declaration. The C struct below it
     // is the ABI, and cannot be inverted into Iris types on its own (Int32 and C_int are both int32_t).
-    // Types of other modules have the full module name, because the reader does not know the aliases.
     static std::pmr::string create_lambda_signature_text(
         iris::Module_dependencies const& dependencies,
         iris::Lambda_declaration const& declaration
@@ -1169,9 +1276,7 @@ namespace iris::c
     {
         std::pmr::string result;
 
-        iris::Module_dependencies full_names = dependencies;
-        for (iris::Import_module_with_alias& import_module : full_names.alias_imports)
-            import_module.alias = import_module.module_name;
+        iris::Module_dependencies const full_names = create_dependencies_with_full_names(dependencies);
 
         auto const add_parameters = [&full_names, &result](
             std::span<std::pmr::string const> const parameter_names,
@@ -1314,6 +1419,10 @@ namespace iris::c
             iris::Lambda_declaration const& lambda_declaration = *std::get<iris::Lambda_declaration const*>(declaration.data);
             write_c_lambda_declaration(stream, declaration_database, core_module, lambda_declaration);
         }
+        else if (std::holds_alternative<iris::Tagged_union_declaration const*>(declaration.data))
+        {
+            write_c_tagged_union_declaration(stream, declaration_database, core_module, *std::get<iris::Tagged_union_declaration const*>(declaration.data));
+        }
     }
 
     // The types that the C declaration written by write_c_declaration uses.
@@ -1327,6 +1436,9 @@ namespace iris::c
 
         if (std::holds_alternative<iris::Union_declaration const*>(declaration.data))
             return std::get<iris::Union_declaration const*>(declaration.data)->member_types;
+
+        if (std::holds_alternative<iris::Tagged_union_declaration const*>(declaration.data))
+            return iris::get_data_member_types(*std::get<iris::Tagged_union_declaration const*>(declaration.data));
 
         if (std::holds_alternative<iris::Lambda_declaration const*>(declaration.data))
         {
@@ -1433,6 +1545,8 @@ namespace iris::c
                 return std::get<iris::Struct_declaration const*>(declaration.data)->name;
             if (std::holds_alternative<iris::Union_declaration const*>(declaration.data))
                 return std::get<iris::Union_declaration const*>(declaration.data)->name;
+            if (std::holds_alternative<iris::Tagged_union_declaration const*>(declaration.data))
+                return std::get<iris::Tagged_union_declaration const*>(declaration.data)->name;
             if (std::holds_alternative<iris::Lambda_declaration const*>(declaration.data))
                 return std::get<iris::Lambda_declaration const*>(declaration.data)->name;
 
@@ -2189,6 +2303,9 @@ namespace iris::c
             write_cpp_using_declaration(stream, core_module.name, declaration.name, declaration.unique_name, true);
 
         for (iris::Union_declaration const& declaration : core_module.export_declarations.union_declarations)
+            write_cpp_using_declaration(stream, core_module.name, declaration.name, declaration.unique_name, true);
+
+        for (iris::Tagged_union_declaration const& declaration : core_module.export_declarations.tagged_union_declarations)
             write_cpp_using_declaration(stream, core_module.name, declaration.name, declaration.unique_name, true);
 
         for (iris::Lambda_declaration const& declaration : core_module.export_declarations.lambda_declarations)

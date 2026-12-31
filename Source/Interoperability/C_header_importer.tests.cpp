@@ -2517,6 +2517,23 @@ struct maia_runtime_scene_Camera maia_runtime_scene_create_camera(void);
         return std::move(header_module.value());
     }
 
+    static iris::Tagged_union_declaration const& find_imported_tagged_union(iris::Module const& core_module, std::string_view const name)
+    {
+        for (iris::Module_declarations const* const declarations : { &core_module.export_declarations, &core_module.internal_declarations })
+        {
+            for (iris::Tagged_union_declaration const& declaration : declarations->tagged_union_declarations)
+            {
+                if (declaration.name == name)
+                    return declaration;
+            }
+        }
+
+        FAIL("The header has no tagged union '" << name << "'.");
+        throw std::runtime_error{"unreachable"};
+    }
+
+    static std::optional<iris::Module> import_through_wrapper_header(std::string_view directory_name, std::string_view header_content, std::string_view wrapper_prefix);
+
     static constexpr std::string_view g_geometry_source = R"(module my_library.geometry;
 
 export struct Box
@@ -2586,6 +2603,174 @@ export function get_kind(holder: *Holder) -> (kind: Kind);
         iris::Function_declaration const& get_kind = iris::c::find_function_declaration(header_module, "get_kind");
         REQUIRE(get_kind.type.output_parameter_types.size() == 1);
         CHECK(get_kind.type.output_parameter_types[0] == iris::create_custom_type_reference("my_library.shapes", "Kind"));
+    }
+
+    TEST_CASE("Tagged unions stay the same when an exported header is imported", "[C_header_importer][Tagged_union]")
+    {
+        std::string_view const source = R"(module my_library.shapes;
+
+import my_library.geometry as geometry;
+
+export enum Command_kind
+{
+    Quit = 4,
+    Open_file = -1,
+}
+
+export tagged_union Shape
+{
+    none;
+    circle: Float32;
+    box: geometry.Box;
+}
+
+export tagged_union Value
+{
+    pointer: *Int32;
+    maybe_pointer: Optional::<*mutable Shape>;
+    maybe: Optional::<Int32>;
+    text: C_string;
+    slice: Array_slice::<Int32>;
+    mutable_slice: Array_slice::<mutable Int32>;
+    array: Constant_array::<Float32, 3>;
+    fixed: Fixed_capacity_array::<Int32, 4>;
+    shape: Shape;
+    kind: Command_kind;
+    flag: Bool;
+    byte: Byte;
+    small: Uint8;
+    big: Uint64;
+    half: Float16;
+    precise: Float64;
+    character: C_char;
+    c_integer: C_int;
+    owner: *owned Int32;
+    owned_slice: Array_slice::<owned Shape>;
+}
+
+export tagged_union Command: Command_kind
+{
+    Quit;
+    Open_file: C_string;
+}
+
+@unique_name("My_shape")
+export tagged_union Renamed
+{
+    a: Int32;
+    b;
+}
+
+export struct Holder
+{
+    shape: Shape = {};
+}
+
+export function get_shape(command: Command, value: *Value) -> (shape: Shape);
+)";
+
+        iris::Module const header_module = export_and_import("tagged_union_round_trip", source, g_geometry_source);
+
+        std::optional<iris::Module> const core_module = iris::parser::parse_and_convert_to_module(source, std::nullopt, {}, {});
+        REQUIRE(core_module.has_value());
+
+        for (iris::Tagged_union_declaration const& expected : core_module->export_declarations.tagged_union_declarations)
+        {
+            CAPTURE(expected.name);
+            iris::Tagged_union_declaration const& actual = find_imported_tagged_union(header_module, expected.name);
+            CHECK(actual.tag_type == expected.tag_type);
+            CHECK(actual.is_tag_generated == expected.is_tag_generated);
+            CHECK(actual.member_names == expected.member_names);
+            CHECK(actual.member_types == expected.member_types);
+        }
+
+        // The tag that Iris generated is an enum of the header.
+        iris::Enum_declaration const& tag = iris::c::find_enum_declaration(header_module, "Shape_tag");
+        REQUIRE(tag.values.size() == 3);
+        CHECK(tag.values[1].name == "circle");
+
+        iris::Struct_declaration const& holder = iris::c::find_struct_declaration(header_module, "Holder");
+        REQUIRE(holder.member_types.size() == 1);
+        CHECK(holder.member_types[0] == iris::create_custom_type_reference("my_library.shapes", "Shape"));
+
+        iris::Function_declaration const& get_shape = iris::c::find_function_declaration(header_module, "get_shape");
+        CHECK(get_shape.type.input_parameter_types == core_module->export_declarations.function_declarations[0].type.input_parameter_types);
+        CHECK(get_shape.type.output_parameter_types == core_module->export_declarations.function_declarations[0].type.output_parameter_types);
+    }
+
+    static std::string create_tagged_union_header(std::string_view const comment, std::string_view const enum_values, std::string_view const members)
+    {
+        return std::format(R"(
+/** IRIS_META v=1 module=c.wrapper name=Shape_tag kind=enum */
+typedef enum c_wrapper_Shape_tag
+{{
+    {}
+}} c_wrapper_Shape_tag;
+
+{}
+struct c_wrapper_Shape
+{{
+    {}
+}};
+)", enum_values, comment, members);
+    }
+
+    static constexpr std::string_view g_shape_comment = "/** IRIS_META v=1 module=c.wrapper name=Shape kind=tagged_union data=Shape_tag { none; circle: Float32; size: Int32; } */";
+    static constexpr std::string_view g_shape_values = "c_wrapper_Shape_tag_none = 0, c_wrapper_Shape_tag_circle = 1, c_wrapper_Shape_tag_size = 2,";
+    static constexpr std::string_view g_shape_members = "c_wrapper_Shape_tag tag; union { float circle; int size; } value;";
+
+    TEST_CASE("A struct like a tagged union without its comment stays a struct", "[C_header_importer][Tagged_union]")
+    {
+        std::optional<iris::Module> const with_comment = import_through_wrapper_header("tagged_union_comment", create_tagged_union_header(g_shape_comment, g_shape_values, g_shape_members), "");
+        REQUIRE(with_comment.has_value());
+        CHECK(find_imported_tagged_union(with_comment.value(), "Shape").member_names.size() == 3);
+
+        std::optional<iris::Module> const without_comment = import_through_wrapper_header("tagged_union_no_comment", create_tagged_union_header("", g_shape_values, g_shape_members), "");
+        REQUIRE(without_comment.has_value());
+        CHECK(without_comment->export_declarations.tagged_union_declarations.empty());
+        CHECK(without_comment->internal_declarations.tagged_union_declarations.empty());
+        CHECK(iris::c::find_struct_declaration(without_comment.value(), "c_wrapper_Shape").member_types.size() == 2);
+    }
+
+    TEST_CASE("A tagged union that was edited in its header is an error", "[C_header_importer][Tagged_union]")
+    {
+        struct Edited_header
+        {
+            std::string_view comment = g_shape_comment;
+            std::string_view enum_values = g_shape_values;
+            std::string_view members = g_shape_members;
+            std::string_view difference;
+        };
+
+        std::array<Edited_header, 9> const headers
+        {{
+            { .comment = "/** IRIS_META v=1 module=c.wrapper name=Shape kind=tagged_union */", .difference = "the comment is not valid" },
+            { .comment = "/** IRIS_META v=1 module=c.wrapper name=Shape kind=tagged_union data=Shape_tag */", .difference = "the comment is not valid" },
+            { .comment = "/** IRIS_META v=1 module=c.wrapper name=Shape kind=tagged_union data=Shape_tag { none; circle: Float64; size: Int32; } */", .difference = "the type of 'circle' is not the same" },
+            { .enum_values = "c_wrapper_Shape_tag_none = 0, c_wrapper_Shape_tag_circle = 1,", .difference = "the enum 'c_wrapper_Shape_tag' has 2 values instead of 3" },
+            { .enum_values = "c_wrapper_Shape_tag_none = 0, c_wrapper_Shape_tag_circle = 1, c_wrapper_Shape_tag_box = 2,", .difference = "the comment has no member for the value 'c_wrapper_Shape_tag_box'" },
+            { .members = "c_wrapper_Shape_tag tag; int extra; union { float circle; int size; } value;", .difference = "it needs the members 'tag' and 'value'" },
+            { .members = "int tag; union { float circle; int size; } value;", .difference = "'tag' is not an enum" },
+            { .members = "c_wrapper_Shape_tag tag; union { int size; float circle; } value;", .difference = "member 1 of 'value' is not 'circle'" },
+            { .members = "c_wrapper_Shape_tag tag; union { float circle; int size; int more; } value;", .difference = "'value' has 3 members instead of 2" },
+        }};
+
+        for (Edited_header const& header : headers)
+        {
+            CAPTURE(header.difference);
+            std::string message;
+            try
+            {
+                import_through_wrapper_header("tagged_union_edited", create_tagged_union_header(header.comment, header.enum_values, header.members), "");
+            }
+            catch (std::exception const& error)
+            {
+                message = error.what();
+            }
+
+            CAPTURE(message);
+            CHECK(message.contains(std::format("The struct 'c_wrapper_Shape' does not match the tagged union 'c.wrapper.Shape' in its IRIS_META comment: {}.", header.difference)));
+        }
     }
 
     // The import fails if clang has an error or a warning, so this also checks that the header is valid C.

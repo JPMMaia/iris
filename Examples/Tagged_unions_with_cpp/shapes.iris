@@ -1,0 +1,105 @@
+module my_library.shapes;
+
+import my_library.geometry as geometry;
+
+// 12 bytes.
+export tagged_union Shape
+{
+    none;
+    circle: Float32;
+    box: geometry.Box;
+}
+
+// 8 bytes, which the C ABI passes in a register.
+export tagged_union Small
+{
+    number: Int16;
+    flag: Bool;
+    nothing;
+}
+
+// Aligned to 16 bytes.
+export tagged_union Wide
+{
+    vector: Simd::<Float32, 4>;
+    byte: Uint8;
+}
+
+@unique_name("My_choice")
+export tagged_union Choice
+{
+    yes: Uint8;
+    no;
+}
+
+export struct Target
+{
+    x: Int64 = 1i64;
+    y: Int64 = 2i64;
+    z: Int64 = 3i64;
+}
+
+// Uses an enum of another module, and is passed in memory.
+export tagged_union Command: geometry.Command_kind
+{
+    Quit;
+    Move_to: Target;
+    Say: C_string;
+}
+
+export tagged_union Value
+{
+    integer: Int64;
+    integers: Array_slice::<Int32>;
+    maybe: Optional::<Float64>;
+    pointer: Optional::<*Int32>;
+    numbers: Constant_array::<Int32, 3>;
+    shape: Shape;
+}
+
+export struct Scene
+{
+    first: Shape = {};
+    second: Shape = { circle: 2.0f32 };
+    shapes: Array_slice::<Shape> = {};
+}
+
+export function get_area(shape: Shape) -> (area: Float32)
+{
+    switch shape
+    {
+    case Shape.none:
+        return 0.0f32;
+    case Shape.circle as radius:
+        return radius * radius * 3.0f32;
+    case Shape.box as box:
+        return box.width * box.height;
+    }
+}
+
+export function create_box(width: Float32) -> (shape: Shape)
+{
+    return { box: { width: width } };
+}
+
+export function double_small(small: Small) -> (result: Small)
+{
+    switch small
+    {
+    case Small.number as number:
+        return { number: number * 2i16 };
+    default:
+        return small;
+    }
+}
+
+export function move_right(command: Command) -> (result: Command)
+{
+    switch command
+    {
+    case Command.Move_to as target:
+        return { Move_to: { x: target.x + 1i64, y: target.y, z: target.z } };
+    default:
+        return command;
+    }
+}
