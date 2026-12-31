@@ -2586,6 +2586,49 @@ export function get_kind(holder: *Holder) -> (kind: Kind);
         CHECK(get_kind.type.output_parameter_types[0] == iris::create_custom_type_reference("my_library.shapes", "Kind"));
     }
 
+    // The import fails if clang has an error or a warning, so this also checks that the header is valid C.
+    TEST_CASE("Exported headers with slices, arrays and recursive types are valid", "[C_header_importer][Array_slice]")
+    {
+        iris::Module const header_module = export_and_import("slices_round_trip", R"(module my_library.shapes;
+
+import my_library.geometry as geometry;
+
+export enum Kind
+{
+    Circle,
+}
+
+export struct Node
+{
+    children: Array_slice::<Node> = {};
+    later: Array_slice::<Later> = {};
+    maybe_later: Array_slice::<Optional::<Later>> = {};
+    pair: Array_slice::<*Later> = {};
+}
+
+export struct Later
+{
+    half: Float16 = 0.0f16;
+    grid: Constant_array::<Constant_array::<Int32, 2>, 3> = {};
+    names: Constant_array::<Optional::<*Int32>, 2> = {};
+}
+
+export function take_1(a: Array_slice::<Float16>, b: Array_slice::<Float32>, c: Array_slice::<Float64>, d: Array_slice::<Bool>, e: Array_slice::<Byte>) -> ();
+export function take_2(a: Array_slice::<C_bool>, b: Array_slice::<C_char>, c: Array_slice::<C_int>, d: Array_slice::<C_string>, e: Array_slice::<String_view>, f: Array_slice::<Decimal2>) -> ();
+export function take_3(a: Array_slice::<*Int32>, b: Array_slice::<*mutable Node>, c: Array_slice::<Array_slice::<Int32>>, d: Array_slice::<Optional::<Int32>>, e: Array_slice::<Constant_array::<Int32, 2>>) -> ();
+export function take_4(a: Array_slice::<Kind>, b: Array_slice::<Node>, c: Array_slice::<geometry.Box>, d: Array_slice::<Optional::<*Node>>, e: Array_slice::<Fixed_capacity_array::<Node, 2>>) -> (result: Array_slice::<Uint8>);
+)", g_geometry_source);
+
+        for (std::string_view const name : { "take_1", "take_2", "take_3", "take_4" })
+            iris::c::find_function_declaration(header_module, name);
+
+        iris::Struct_declaration const& later = iris::c::find_struct_declaration(header_module, "Later");
+        REQUIRE(later.member_types.size() == 3);
+        iris::Constant_array_type const& grid = std::get<iris::Constant_array_type>(later.member_types[1].data);
+        CHECK(grid.size == 3);
+        CHECK(std::get<iris::Constant_array_type>(grid.value_type[0].data).size == 2);
+    }
+
     TEST_CASE("Lambdas keep their types when an exported header is imported", "[C_header_importer][Lambda]")
     {
         std::string_view const source = R"(module my_library.shapes;

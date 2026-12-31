@@ -163,6 +163,8 @@ namespace iris
     // Stable, C-identifier-safe record name for one Optional::<T> instantiation. The compiler uses it
     // as the synthetic Clang record name and the C header exporter as the emitted struct name, so the
     // compiled layout and the exported header describe the same type by construction.
+    // The name of the type inside the names of generated structs, such as `pointer_to_Int32`.
+    export std::pmr::string mangle_type_name(Type_reference const& type_reference);
     export std::pmr::string mangle_optional_type_name(std::pmr::vector<Type_reference> const& value_type);
     export std::pmr::string mangle_fixed_capacity_array_type_name(std::pmr::vector<Type_reference> const& value_type, std::uint64_t capacity);
     export iris::Struct_declaration create_fixed_capacity_array_type_struct_declaration(std::pmr::vector<Type_reference> const& value_type, std::uint64_t capacity);

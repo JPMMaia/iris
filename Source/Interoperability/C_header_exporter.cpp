@@ -440,7 +440,7 @@ namespace iris::c
                 break;
             }
             case iris::Fundamental_type::Float16: {
-                stream << "_float16";
+                stream << "_Float16";
                 break;
             }
             case iris::Fundamental_type::Float32: {
@@ -539,6 +539,39 @@ namespace iris::c
         stream << value.scale;
     }
 
+    // Whether every type inside `type_reference` can be written in C, and has a name of its own.
+    static bool is_c_array_slice_element_type(iris::Type_reference const& type_reference)
+    {
+        if (std::holds_alternative<iris::Simd_type>(type_reference.data))
+            return std::get<iris::Simd_type>(type_reference.data).lane_count.has_value();
+
+        bool const is_unsupported =
+            std::holds_alternative<iris::Builtin_type_reference>(type_reference.data) ||
+            std::holds_alternative<iris::Function_pointer_type>(type_reference.data) ||
+            std::holds_alternative<iris::Lambda_type>(type_reference.data) ||
+            std::holds_alternative<iris::Null_pointer_type>(type_reference.data) ||
+            std::holds_alternative<iris::Parameter_type>(type_reference.data) ||
+            std::holds_alternative<iris::Simd_mask_type>(type_reference.data) ||
+            std::holds_alternative<iris::Soa_array_type>(type_reference.data) ||
+            std::holds_alternative<iris::Soa_array_view_type>(type_reference.data);
+        if (is_unsupported)
+            return false;
+
+        std::span<iris::Type_reference const> element_types;
+        if (std::holds_alternative<iris::Pointer_type>(type_reference.data))
+            element_types = std::get<iris::Pointer_type>(type_reference.data).element_type;
+        else if (std::holds_alternative<iris::Array_slice_type>(type_reference.data))
+            element_types = std::get<iris::Array_slice_type>(type_reference.data).element_type;
+        else if (std::holds_alternative<iris::Constant_array_type>(type_reference.data))
+            element_types = std::get<iris::Constant_array_type>(type_reference.data).value_type;
+        else if (std::holds_alternative<iris::Fixed_capacity_array_type>(type_reference.data))
+            element_types = std::get<iris::Fixed_capacity_array_type>(type_reference.data).value_type;
+        else if (std::holds_alternative<iris::Optional_type>(type_reference.data))
+            element_types = std::get<iris::Optional_type>(type_reference.data).value_type;
+
+        return std::ranges::all_of(element_types, is_c_array_slice_element_type);
+    }
+
     static void write_array_slice_type_name(
         String_stream& stream,
         std::span<iris::Type_reference const> const array_slice_element_type,
@@ -572,7 +605,10 @@ namespace iris::c
             }
             else
             {
-                throw std::runtime_error{"C Header Exporter: Array_slice type not implemented yet!"};
+                if (!is_c_array_slice_element_type(type_reference[0]))
+                    throw Export_error{ std::format("Cannot export a slice of '{}' to a C header.", iris::format_type_reference({}, type_reference[0], {}, {})), std::nullopt };
+
+                stream << iris::mangle_type_name(type_reference[0]);
             }
         };
 
@@ -763,7 +799,7 @@ namespace iris::c
             // cannot know, so only explicit widths are exported.
             iris::Simd_type const& data = std::get<iris::Simd_type>(type_reference.data);
             if (!data.lane_count.has_value())
-                throw std::runtime_error{"C Header Exporter: Simd types with the native width cannot be exported. Use an explicit width such as Simd::<Float32, 4>."};
+                throw Export_error{"Cannot export a Simd type with the native width to a C header. Use an explicit width such as Simd::<Float32, 4>.", std::nullopt};
 
             write_c_type_name(stream, declaration_database, data.element_type, std::nullopt);
             stream << " __attribute__((vector_size(" << data.lane_count.value() << " * sizeof(";
@@ -775,7 +811,7 @@ namespace iris::c
         }
         else if (std::holds_alternative<iris::Simd_mask_type>(type_reference.data))
         {
-            throw std::runtime_error{"C Header Exporter: Simd_mask types cannot be exported."};
+            throw Export_error{"Cannot export a Simd_mask type to a C header.", std::nullopt};
         }
         else if (std::holds_alternative<iris::Builtin_type_reference>(type_reference.data))
         {
@@ -785,11 +821,15 @@ namespace iris::c
         else if (std::holds_alternative<iris::Constant_array_type>(type_reference.data))
         {
             iris::Constant_array_type const& data = std::get<iris::Constant_array_type>(type_reference.data);
-            write_c_type_name(stream, declaration_database, data.value_type, std::nullopt);
 
+            // The size comes after the name, and before the sizes of the arrays inside: `int32_t values[3][2]`.
             if (variable_name.has_value())
-                stream << ' ' << variable_name.value();
+            {
+                write_c_type_name(stream, declaration_database, data.value_type, std::format("{}[{}]", variable_name.value(), data.size));
+                return;
+            }
 
+            write_c_type_name(stream, declaration_database, data.value_type, std::nullopt);
             stream << '[' << data.size << ']';
         }
         else if (std::holds_alternative<iris::Custom_type_reference>(type_reference.data))
@@ -921,42 +961,6 @@ namespace iris::c
         stream << "};\n#endif\n\n";
     }
 
-    // Collects the per-type builtin records that type_reference uses, each after the records its
-    // members use, so that a C struct is always written after the structs it contains.
-    static void collect_c_builtin_struct_type_references(
-        std::pmr::vector<iris::Type_reference>& output_types,
-        std::pmr::vector<std::pmr::string>& output_names,
-        iris::Type_reference const& type_reference
-    )
-    {
-        iris::visit_type_references_recursively(
-            type_reference,
-            [&](iris::Type_reference const& nested_type_reference) -> bool
-            {
-                bool const is_optional_record =
-                    std::holds_alternative<iris::Optional_type>(nested_type_reference.data) &&
-                    !iris::is_optional_represented_as_pointer(nested_type_reference);
-                bool const is_fixed_capacity_array = std::holds_alternative<iris::Fixed_capacity_array_type>(nested_type_reference.data);
-                if (!is_optional_record && !is_fixed_capacity_array)
-                    return false;
-
-                std::optional<iris::Struct_declaration> const struct_declaration = iris::try_get_builtin_struct_declaration(nested_type_reference);
-                if (!struct_declaration.has_value())
-                    return false;
-
-                if (std::find(output_names.begin(), output_names.end(), struct_declaration->name) != output_names.end())
-                    return false;
-
-                for (iris::Type_reference const& member_type : struct_declaration->member_types)
-                    collect_c_builtin_struct_type_references(output_types, output_names, member_type);
-
-                output_types.push_back(nested_type_reference);
-                output_names.push_back(struct_declaration->name);
-                return false;
-            }
-        );
-    }
-
     void write_c_array_slice_struct(
         String_stream& stream,
         iris::Declaration_database const declaration_database,
@@ -1023,8 +1027,6 @@ namespace iris::c
         }
         
         stream << "};\n\n";
-        
-        write_c_array_slice_struct(stream, declaration_database, declaration_type, core_module_name, declaration_name, unique_name);
     }
 
     void write_c_enum_declaration(
@@ -1062,8 +1064,6 @@ namespace iris::c
         stream << "} ";
         write_c_declaration_name(stream, core_module_name, declaration.name, declaration.unique_name);
         stream << ";\n\n";
-
-        write_c_array_slice_struct(stream, declaration_database, "", core_module_name, declaration.name, declaration.unique_name);
     }
 
     // The `data=` payload of a lambda's IRIS_META comment: the signature as it was written in Iris,
@@ -1138,8 +1138,6 @@ namespace iris::c
         stream << "void* IRIS_NULLABLE user_data);\n";
         stream << "    void* IRIS_NULLABLE user_data;\n";
         stream << "};\n\n";
-
-        write_c_array_slice_struct(stream, declaration_database, "struct", core_module.name, declaration.name, declaration.unique_name);
     }
 
     void write_c_declaration(
@@ -1213,33 +1211,338 @@ namespace iris::c
         }
     }
 
-    // Visits the types that the C declaration written by write_c_declaration uses.
-    static void visit_c_declaration_type_references(
+    // The types that the C declaration written by write_c_declaration uses.
+    static std::pmr::vector<iris::Type_reference> get_c_declaration_types(
         iris::Declaration_database const& declaration_database,
-        iris::Declaration const& declaration,
-        std::function<bool(iris::Type_reference const&)> const& visitor
+        iris::Declaration const& declaration
     )
     {
         if (std::holds_alternative<iris::Struct_declaration const*>(declaration.data))
+            return std::get<iris::Struct_declaration const*>(declaration.data)->member_types;
+
+        if (std::holds_alternative<iris::Union_declaration const*>(declaration.data))
+            return std::get<iris::Union_declaration const*>(declaration.data)->member_types;
+
+        if (std::holds_alternative<iris::Lambda_declaration const*>(declaration.data))
         {
-            iris::visit_type_references(*std::get<iris::Struct_declaration const*>(declaration.data), visitor);
+            iris::Lambda_declaration const& lambda_declaration = *std::get<iris::Lambda_declaration const*>(declaration.data);
+            std::pmr::vector<iris::Type_reference> types = lambda_declaration.input_parameter_types;
+            types.insert(types.end(), lambda_declaration.output_parameter_types.begin(), lambda_declaration.output_parameter_types.end());
+            return types;
         }
-        else if (std::holds_alternative<iris::Union_declaration const*>(declaration.data))
-        {
-            iris::visit_type_references(*std::get<iris::Union_declaration const*>(declaration.data), visitor);
-        }
-        else if (std::holds_alternative<iris::Lambda_declaration const*>(declaration.data))
-        {
-            iris::visit_type_references(*std::get<iris::Lambda_declaration const*>(declaration.data), visitor);
-        }
-        else if (std::holds_alternative<iris::Alias_type_declaration const*>(declaration.data))
+
+        if (std::holds_alternative<iris::Alias_type_declaration const*>(declaration.data))
         {
             iris::Alias_type_declaration const& alias_type_declaration = *std::get<iris::Alias_type_declaration const*>(declaration.data);
             if (alias_type_declaration.type.empty() || !std::holds_alternative<iris::Type_instance>(alias_type_declaration.type[0].data))
-                return;
+                return {};
 
             iris::Declaration_instance_storage const storage = iris::instantiate_type_instance(declaration_database, std::get<iris::Type_instance>(alias_type_declaration.type[0].data));
-            iris::visit_type_references(std::get<iris::Struct_declaration>(storage.data), visitor);
+            return std::get<iris::Struct_declaration>(storage.data).member_types;
+        }
+
+        return {};
+    }
+
+    // Writes the structs that other declarations need, such as Array_slice_<T> and Optional_<T>, and
+    // knows which types the header has declared until now.
+    struct C_type_writer
+    {
+        String_stream& stream;
+        iris::Declaration_database const& declaration_database;
+        iris::Module const& core_module;
+
+        // C names of the structs and unions that have been named or defined.
+        std::pmr::unordered_set<std::pmr::string> declared_names;
+        std::pmr::unordered_set<std::pmr::string> defined_names;
+        // Optional_<T> and Fixed_capacity_array_<T>_<N> that wait until T is defined.
+        std::pmr::vector<iris::Type_reference> postponed_types;
+
+        // A struct, union, lambda or enum that this header defines.
+        struct Own_declaration
+        {
+            std::string_view keyword;
+            std::string_view name;
+            std::optional<std::pmr::string> unique_name;
+            std::pmr::string c_name;
+        };
+
+        std::optional<Own_declaration> get_own_declaration(iris::Declaration const& declaration) const
+        {
+            std::optional<std::string_view> const name = get_c_declaration_name(declaration);
+            if (!name.has_value())
+                return std::nullopt;
+
+            // The struct of an alias to a type instance is written without the unique name of the alias.
+            bool const is_alias = std::holds_alternative<iris::Alias_type_declaration const*>(declaration.data);
+            std::optional<std::string_view> const unique_name = is_alias ? std::nullopt : iris::get_declaration_unique_name(declaration);
+
+            String_stream name_stream;
+            write_c_declaration_name(name_stream, core_module.name, name.value(), unique_name);
+
+            return Own_declaration
+            {
+                .keyword = is_alias ? std::string_view{"struct"} : get_declaration_type(declaration).value_or(""),
+                .name = name.value(),
+                .unique_name = unique_name.has_value() ? std::optional<std::pmr::string>{unique_name.value()} : std::nullopt,
+                .c_name = std::pmr::string{name_stream.view()},
+            };
+        }
+
+        std::optional<Own_declaration> find_own_declaration(iris::Type_reference const& type_reference) const
+        {
+            std::optional<iris::Declaration> declaration;
+            if (std::holds_alternative<iris::Custom_type_reference>(type_reference.data))
+            {
+                iris::Custom_type_reference const& custom_type_reference = std::get<iris::Custom_type_reference>(type_reference.data);
+                declaration = iris::find_declaration(declaration_database, custom_type_reference.module_reference.name, custom_type_reference.name);
+            }
+            else if (std::holds_alternative<iris::Type_instance>(type_reference.data))
+            {
+                declaration = find_alias_for_type_instance(declaration_database, std::get<iris::Type_instance>(type_reference.data));
+            }
+
+            if (!declaration.has_value() || declaration->module_name != core_module.name)
+                return std::nullopt;
+
+            return get_own_declaration(declaration.value());
+        }
+
+        // An alias is only a struct in C if it names a type instance.
+        static std::optional<std::string_view> get_c_declaration_name(iris::Declaration const& declaration)
+        {
+            if (std::holds_alternative<iris::Alias_type_declaration const*>(declaration.data))
+            {
+                iris::Alias_type_declaration const& alias = *std::get<iris::Alias_type_declaration const*>(declaration.data);
+                if (alias.type.empty() || !std::holds_alternative<iris::Type_instance>(alias.type[0].data))
+                    return std::nullopt;
+                return alias.name;
+            }
+
+            if (std::holds_alternative<iris::Enum_declaration const*>(declaration.data))
+                return std::get<iris::Enum_declaration const*>(declaration.data)->name;
+            if (std::holds_alternative<iris::Struct_declaration const*>(declaration.data))
+                return std::get<iris::Struct_declaration const*>(declaration.data)->name;
+            if (std::holds_alternative<iris::Union_declaration const*>(declaration.data))
+                return std::get<iris::Union_declaration const*>(declaration.data)->name;
+            if (std::holds_alternative<iris::Lambda_declaration const*>(declaration.data))
+                return std::get<iris::Lambda_declaration const*>(declaration.data)->name;
+
+            return std::nullopt;
+        }
+
+        // Whether C knows the size of the type at this point of the header.
+        bool is_defined(iris::Type_reference const& type_reference) const
+        {
+            if (std::holds_alternative<iris::Constant_array_type>(type_reference.data))
+                return std::ranges::all_of(std::get<iris::Constant_array_type>(type_reference.data).value_type, [&](iris::Type_reference const& type) { return is_defined(type); });
+            if (std::holds_alternative<iris::Fixed_capacity_array_type>(type_reference.data))
+                return std::ranges::all_of(std::get<iris::Fixed_capacity_array_type>(type_reference.data).value_type, [&](iris::Type_reference const& type) { return is_defined(type); });
+            if (std::holds_alternative<iris::Optional_type>(type_reference.data))
+                return std::ranges::all_of(std::get<iris::Optional_type>(type_reference.data).value_type, [&](iris::Type_reference const& type) { return is_defined(type); });
+
+            std::optional<Own_declaration> const own_declaration = find_own_declaration(type_reference);
+            return !own_declaration.has_value() || defined_names.contains(own_declaration->c_name);
+        }
+
+        // `struct X;`, so that a pointer to X can be written before X.
+        void declare_struct(std::string_view const keyword, std::string_view const c_name)
+        {
+            if (declared_names.insert(std::pmr::string{c_name}).second)
+                stream << keyword << ' ' << c_name << ";\n\n";
+        }
+
+        void set_as_defined(std::string_view const c_name)
+        {
+            declared_names.insert(std::pmr::string{c_name});
+            defined_names.insert(std::pmr::string{c_name});
+        }
+
+        // Writes everything that has to come before a declaration that uses `type_reference`.
+        void write_used_types(iris::Type_reference const& type_reference)
+        {
+            if (std::holds_alternative<iris::Pointer_type>(type_reference.data))
+            {
+                write_used_types(std::get<iris::Pointer_type>(type_reference.data).element_type);
+            }
+            else if (std::holds_alternative<iris::Constant_array_type>(type_reference.data))
+            {
+                write_used_types(std::get<iris::Constant_array_type>(type_reference.data).value_type);
+            }
+            else if (std::holds_alternative<iris::Function_pointer_type>(type_reference.data))
+            {
+                iris::Function_type const& function_type = std::get<iris::Function_pointer_type>(type_reference.data).type;
+                write_used_types(function_type.input_parameter_types);
+                write_used_types(function_type.output_parameter_types);
+            }
+            else if (std::holds_alternative<iris::Array_slice_type>(type_reference.data))
+            {
+                std::pmr::vector<iris::Type_reference> const& element_type = std::get<iris::Array_slice_type>(type_reference.data).element_type;
+                write_used_types(element_type);
+                write_array_slice_struct(element_type);
+            }
+            else if (std::holds_alternative<iris::Optional_type>(type_reference.data) && iris::is_optional_represented_as_pointer(type_reference))
+            {
+                write_used_types(std::get<iris::Optional_type>(type_reference.data).value_type);
+            }
+            else if (std::holds_alternative<iris::Optional_type>(type_reference.data))
+            {
+                write_used_types(std::get<iris::Optional_type>(type_reference.data).value_type);
+                write_builtin_struct(type_reference);
+            }
+            else if (std::holds_alternative<iris::Fixed_capacity_array_type>(type_reference.data))
+            {
+                write_used_types(std::get<iris::Fixed_capacity_array_type>(type_reference.data).value_type);
+                write_builtin_struct(type_reference);
+            }
+        }
+
+        void write_used_types(std::span<iris::Type_reference const> const type_references)
+        {
+            for (iris::Type_reference const& type_reference : type_references)
+                write_used_types(type_reference);
+        }
+
+        // Every distinct Optional::<T> and Fixed_capacity_array::<T, N> needs its own C struct, written
+        // after T and before anything that contains it.
+        void write_builtin_struct(iris::Type_reference const& type_reference)
+        {
+            std::optional<iris::Struct_declaration> const struct_declaration = iris::try_get_builtin_struct_declaration(type_reference);
+            if (!struct_declaration.has_value() || defined_names.contains(struct_declaration->name))
+                return;
+
+            if (!is_defined(type_reference))
+            {
+                // Only a pointer to it can be used here, because it contains a type that comes later.
+                if (!declared_names.contains(struct_declaration->name))
+                    postponed_types.push_back(type_reference);
+                declare_struct("struct", struct_declaration->name);
+                return;
+            }
+
+            set_as_defined(struct_declaration->name);
+            write_c_builtin_struct(stream, declaration_database, type_reference);
+        }
+
+        void write_postponed_types()
+        {
+            std::pmr::vector<iris::Type_reference> const types = std::move(postponed_types);
+            postponed_types.clear();
+
+            for (iris::Type_reference const& type_reference : types)
+            {
+                if (is_defined(type_reference))
+                    write_builtin_struct(type_reference);
+                else
+                    postponed_types.push_back(type_reference);
+            }
+        }
+
+        // Structs, unions, lambdas and enums have their slice struct after them, unless something needs it
+        // before. The slices of the types of other modules are in the headers of those modules.
+        void write_array_slice_struct(std::span<iris::Type_reference const> const element_type)
+        {
+            if (!element_type.empty())
+            {
+                // iris_builtin.h has these.
+                if (std::holds_alternative<iris::Integer_type>(element_type[0].data))
+                    return;
+
+                std::optional<Own_declaration> const own_declaration = find_own_declaration(element_type[0]);
+                if (own_declaration.has_value())
+                {
+                    if (!own_declaration->keyword.empty())
+                        declare_struct(own_declaration->keyword, own_declaration->c_name);
+                    write_own_array_slice_struct(own_declaration.value());
+                    return;
+                }
+
+                if (std::holds_alternative<iris::Type_instance>(element_type[0].data))
+                    return;
+
+                if (std::holds_alternative<iris::Custom_type_reference>(element_type[0].data) && !is_alias_without_struct(element_type[0]))
+                    return;
+
+                if (!is_c_array_slice_element_type(element_type[0]))
+                    return;
+            }
+
+            String_stream name_stream;
+            write_c_array_slice_type_name(name_stream, declaration_database, element_type);
+            std::string_view const name = name_stream.view();
+            if (defined_names.contains(std::pmr::string{name}))
+                return;
+            set_as_defined(name);
+
+            // Two headers can use the same type, so the struct has its own include guard.
+            stream << "#ifndef IRIS_DEFINED_" << name << '\n';
+            stream << "#define IRIS_DEFINED_" << name << '\n';
+            stream << "struct " << name << "\n{\n    ";
+
+            if (!element_type.empty() && std::holds_alternative<iris::Constant_array_type>(element_type[0].data))
+            {
+                write_c_type_name(stream, declaration_database, element_type[0], "(* IRIS_NULLABLE data)");
+            }
+            else
+            {
+                write_c_type_name(stream, declaration_database, element_type, std::nullopt);
+                stream << "* IRIS_NULLABLE data";
+            }
+
+            // The size of void is not known.
+            if (!element_type.empty())
+                stream << " IRIS_COUNTED_BY(size)";
+
+            stream << ";\n    uint64_t size;\n};\n#endif\n\n";
+        }
+
+        bool is_alias_without_struct(iris::Type_reference const& type_reference) const
+        {
+            iris::Custom_type_reference const& custom_type_reference = std::get<iris::Custom_type_reference>(type_reference.data);
+            std::optional<iris::Declaration> const declaration = iris::find_declaration(declaration_database, custom_type_reference.module_reference.name, custom_type_reference.name);
+            return
+                declaration.has_value() &&
+                std::holds_alternative<iris::Alias_type_declaration const*>(declaration->data) &&
+                !get_c_declaration_name(declaration.value()).has_value();
+        }
+
+        void write_own_array_slice_struct(Own_declaration const& own_declaration)
+        {
+            if (defined_names.insert("Array_slice_" + own_declaration.c_name).second)
+                write_c_array_slice_struct(stream, declaration_database, own_declaration.keyword, core_module.name, own_declaration.name, own_declaration.unique_name);
+        }
+
+        void write_declaration(iris::Declaration const& declaration)
+        {
+            write_used_types(get_c_declaration_types(declaration_database, declaration));
+            write_c_declaration(stream, declaration_database, core_module, declaration);
+
+            std::optional<Own_declaration> const own_declaration = get_own_declaration(declaration);
+            if (!own_declaration.has_value())
+                return;
+
+            set_as_defined(own_declaration->c_name);
+            write_own_array_slice_struct(own_declaration.value());
+            write_postponed_types();
+        }
+    };
+
+    // Runs `write`, and adds the location of the declaration to its errors.
+    template <typename Function_t>
+    static void write_with_source_location(
+        std::optional<iris::Source_range_location> const& source_location,
+        Function_t const& write
+    )
+    {
+        try
+        {
+            write();
+        }
+        catch (Export_error const& error)
+        {
+            if (error.source_location.has_value())
+                throw;
+            throw Export_error{ error.what(), source_location };
         }
     }
 
@@ -1274,6 +1577,30 @@ namespace iris::c
         stream << ");\n";
     }
 
+    // The function that a global such as `export var instance = make::<Float32>;` points to.
+    static std::optional<iris::Function_expression> create_c_global_function(
+        iris::Declaration_database const& declaration_database,
+        iris::Module const& core_module,
+        iris::Global_variable_declaration const& declaration
+    )
+    {
+        for (iris::Expression const& expression : declaration.initial_value.expressions)
+        {
+            if (!std::holds_alternative<iris::Instance_call_expression>(expression.data))
+                continue;
+
+            auto [key, function_expression] = iris::create_instance_call_expression_value(
+                declaration_database,
+                core_module.name,
+                std::get<iris::Instance_call_expression>(expression.data),
+                declaration.initial_value
+            );
+            return std::move(function_expression);
+        }
+
+        return std::nullopt;
+    }
+
     static void write_c_global_variable_declaration(
         String_stream& stream,
         iris::Declaration_database const& declaration_database,
@@ -1281,35 +1608,26 @@ namespace iris::c
         iris::Global_variable_declaration const& declaration
     )
     {
-        for (iris::Expression const& expr : declaration.initial_value.expressions)
-        {
-            if (!std::holds_alternative<iris::Instance_call_expression>(expr.data))
-                continue;
-
-            iris::Instance_call_expression const& instance_call = std::get<iris::Instance_call_expression>(expr.data);
-            auto [key, function_expression] = iris::create_instance_call_expression_value(
-                declaration_database,
-                core_module.name,
-                instance_call,
-                declaration.initial_value
-            );
-
-            // Emit the global as an extern function pointer
-            write_iris_meta_comment(stream, core_module.name, declaration.name, "global");
-            stream << "extern ";
-            write_c_type_name(stream, declaration_database, function_expression.declaration.type.output_parameter_types, std::nullopt);
-            stream << "(* IRIS_NULLABLE ";
-            write_c_declaration_name(stream, core_module.name, declaration.name, declaration.unique_name);
-            stream << ")(";
-            for (std::size_t index = 0; index < function_expression.declaration.input_parameter_names.size(); ++index)
-            {
-                write_c_type_name(stream, declaration_database, function_expression.declaration.type.input_parameter_types[index], function_expression.declaration.input_parameter_names[index]);
-                if (index + 1 < function_expression.declaration.input_parameter_names.size())
-                    stream << ", ";
-            }
-            stream << ");\n";
+        std::optional<iris::Function_expression> const function_expression = create_c_global_function(declaration_database, core_module, declaration);
+        if (!function_expression.has_value())
             return;
+
+        iris::Function_declaration const& function_declaration = function_expression->declaration;
+
+        // Emit the global as an extern function pointer
+        write_iris_meta_comment(stream, core_module.name, declaration.name, "global");
+        stream << "extern ";
+        write_c_type_name(stream, declaration_database, function_declaration.type.output_parameter_types, std::nullopt);
+        stream << "(* IRIS_NULLABLE ";
+        write_c_declaration_name(stream, core_module.name, declaration.name, declaration.unique_name);
+        stream << ")(";
+        for (std::size_t index = 0; index < function_declaration.input_parameter_names.size(); ++index)
+        {
+            write_c_type_name(stream, declaration_database, function_declaration.type.input_parameter_types[index], function_declaration.input_parameter_names[index]);
+            if (index + 1 < function_declaration.input_parameter_names.size())
+                stream << ", ";
         }
+        stream << ");\n";
     }
 
     Exported_c_header export_module_as_c_header(
@@ -1329,48 +1647,37 @@ namespace iris::c
         write_includes(stream, core_module, dependencies_c_file_paths, include_directory);
         write_extern_c_begin(stream);
 
-        // Every distinct Optional::<T> and Fixed_capacity_array::<T, N> needs its own C struct, written
-        // after T and before anything that names it. Optionals of pointers are skipped: they are
-        // spelled as the bare pointer.
-        std::pmr::vector<iris::Type_reference> builtin_type_references{temporaries_allocator};
-        std::pmr::vector<std::pmr::string> builtin_type_names{temporaries_allocator};
-        std::size_t written_builtin_type_count = 0;
-
-        auto const collect_builtin_types = [&](iris::Type_reference const& type_reference) -> bool
-        {
-            collect_c_builtin_struct_type_references(builtin_type_references, builtin_type_names, type_reference);
-            return false;
-        };
-
-        auto const write_new_builtin_structs = [&]() -> void
-        {
-            for (; written_builtin_type_count < builtin_type_references.size(); ++written_builtin_type_count)
-                write_c_builtin_struct(stream, declaration_database, builtin_type_references[written_builtin_type_count]);
-        };
+        C_type_writer type_writer{ .stream = stream, .declaration_database = declaration_database, .core_module = core_module };
 
         for (iris::Declaration const& declaration : declarations)
         {
-            // The declarations are sorted, so the types that these structs contain were written already.
-            visit_c_declaration_type_references(declaration_database, declaration, collect_builtin_types);
-            write_new_builtin_structs();
-            write_c_declaration(stream, declaration_database, core_module, declaration);
+            write_with_source_location(iris::get_declaration_source_location(declaration), [&]() -> void { type_writer.write_declaration(declaration); });
         }
 
-        // The rest is only used by functions and global variables.
-        iris::visit_type_references(
-            core_module,
-            [&](std::string_view const, iris::Type_reference const& type_reference) -> bool { return collect_builtin_types(type_reference); }
-        );
-        write_new_builtin_structs();
+        for (iris::Function_declaration const& declaration : core_module.export_declarations.function_declarations)
+        {
+            type_writer.write_used_types(declaration.type.input_parameter_types);
+            type_writer.write_used_types(declaration.type.output_parameter_types);
+        }
+
+        for (iris::Global_variable_declaration const& declaration : core_module.export_declarations.global_variable_declarations)
+        {
+            std::optional<iris::Function_expression> const function_expression = create_c_global_function(declaration_database, core_module, declaration);
+            if (function_expression.has_value())
+            {
+                type_writer.write_used_types(function_expression->declaration.type.input_parameter_types);
+                type_writer.write_used_types(function_expression->declaration.type.output_parameter_types);
+            }
+        }
 
         for (iris::Function_declaration const& declaration : core_module.export_declarations.function_declarations)
-            write_c_function_declaration(stream, declaration_database, core_module.name, declaration);
+            write_with_source_location(declaration.source_location, [&]() -> void { write_c_function_declaration(stream, declaration_database, core_module.name, declaration); });
 
         if (!core_module.export_declarations.function_declarations.empty())
             stream << '\n';
 
         for (iris::Global_variable_declaration const& declaration : core_module.export_declarations.global_variable_declarations)
-            write_c_global_variable_declaration(stream, declaration_database, core_module, declaration);
+            write_with_source_location(declaration.source_location, [&]() -> void { write_c_global_variable_declaration(stream, declaration_database, core_module, declaration); });
 
         if (!core_module.export_declarations.global_variable_declarations.empty())
             stream << '\n';

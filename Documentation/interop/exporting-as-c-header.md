@@ -124,6 +124,24 @@ struct Optional_Int32
 The struct's members are generated from the same declaration the compiler lays out, so the header
 and the compiled type always agree.
 
+## Slices
+
+An `Array_slice::<T>` is exported as a struct with a pointer and a size:
+
+```c
+struct Array_slice_Float32
+{
+    float* IRIS_NULLABLE data IRIS_COUNTED_BY(size);
+    uint64_t size;
+};
+```
+
+`iris_builtin.h` has the slices of integers. A struct, union, enum or lambda has its slice in the header that
+defines it. All others are written in the header that uses them. For example, the slice of `*Int32` is
+`Array_slice_pointer_to_Int32`.
+
+Slices of functions, `Simd_mask`, `Soa_array` and `Soa_array_view` have no C type, and give an error.
+
 ## C Strings
 
 A `C_string` is exported as `C_string` and an `Optional::<C_string>` as `Optional_C_string`. Both are

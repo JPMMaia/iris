@@ -1426,6 +1426,13 @@ namespace iris
         }
     }
 
+    std::pmr::string mangle_type_name(Type_reference const& type_reference)
+    {
+        std::pmr::string result;
+        append_mangled_type_name(result, type_reference);
+        return result;
+    }
+
     std::pmr::string mangle_optional_type_name(std::pmr::vector<Type_reference> const& value_type)
     {
         std::pmr::string result = "Optional_";

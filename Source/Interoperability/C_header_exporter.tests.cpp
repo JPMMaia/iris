@@ -386,6 +386,95 @@ export function find() -> (point: Optional::<Holder>);
         }
     }
 
+    TEST_CASE("Export slices of every type", "[C_header_exporter][Array_slice]")
+    {
+        std::string_view const source = R"RAW(module my.namespace;
+
+export function take(
+    floats: Array_slice::<Float32>,
+    integers: Array_slice::<Int32>,
+    pointers: Array_slice::<*mutable Int32>,
+    slices: Array_slice::<Array_slice::<Float32>>,
+    arrays: Array_slice::<Constant_array::<Int32, 2>>,
+    optionals: Array_slice::<Optional::<Int32>>
+) -> ();
+)RAW";
+
+        std::pmr::string const content = export_c_header_content(source, {}, {});
+        CAPTURE(content);
+
+        auto const check_struct = [&](std::string_view const name, std::string_view const data) -> void
+        {
+            std::string const expected = std::format("#ifndef IRIS_DEFINED_{0}\n#define IRIS_DEFINED_{0}\nstruct {0}\n{{\n    {1} IRIS_COUNTED_BY(size);\n    uint64_t size;\n}};\n#endif\n", name, data);
+            CAPTURE(expected);
+            CHECK(content.find(expected) != std::pmr::string::npos);
+        };
+
+        check_struct("Array_slice_Float32", "float* IRIS_NULLABLE data");
+        check_struct("Array_slice_mutable_pointer_to_Int32", "int32_t* IRIS_NONNULL* IRIS_NULLABLE data");
+        check_struct("Array_slice_Array_slice_Float32", "struct Array_slice_Float32* IRIS_NULLABLE data");
+        check_struct("Array_slice_Constant_array_Int32_2", "int32_t (* IRIS_NULLABLE data)[2]");
+        check_struct("Array_slice_Optional_Int32", "struct Optional_Int32* IRIS_NULLABLE data");
+
+        // iris_builtin.h has the slices of integers.
+        CHECK(content.find("struct Array_slice_Int32\n") == std::pmr::string::npos);
+        CHECK(content.find("struct Array_slice_Int32 integers") != std::pmr::string::npos);
+    }
+
+    TEST_CASE("Types that contain slices of later types come after a forward declaration", "[C_header_exporter][Array_slice]")
+    {
+        std::string_view const source = R"RAW(module my.namespace;
+
+export struct Node
+{
+    children: Array_slice::<Node> = {};
+    maybe_children: Array_slice::<Optional::<Node>> = {};
+}
+)RAW";
+
+        std::pmr::string const content = export_c_header_content(source, {}, {});
+        CAPTURE(content);
+
+        std::array<std::string_view, 6> const expected_order
+        {
+            "\nstruct my_namespace_Node;\n",
+            "\nstruct Array_slice_my_namespace_Node\n{\n",
+            "\nstruct Optional_my_namespace_Node;\n",
+            "\nstruct Array_slice_Optional_my_namespace_Node\n{\n",
+            "\nstruct my_namespace_Node\n{\n",
+            "\nstruct Optional_my_namespace_Node\n{\n",
+        };
+
+        std::size_t position = 0;
+        for (std::string_view const text : expected_order)
+        {
+            CAPTURE(text);
+            position = content.find(text, position);
+            REQUIRE(position != std::pmr::string::npos);
+            CHECK(content.find(text, position + 1) == std::pmr::string::npos);
+        }
+    }
+
+    TEST_CASE("Exporting a slice that has no C type is an error", "[C_header_exporter][Array_slice]")
+    {
+        std::string_view const source = R"RAW(module my.namespace;
+
+export function take(callbacks: Array_slice::<function<(a: Int32) -> ()>>) -> ();
+)RAW";
+
+        try
+        {
+            export_c_header_content(source, {}, {});
+            FAIL("Expected an error.");
+        }
+        catch (iris::c::Export_error const& error)
+        {
+            CHECK(std::string_view{error.what()}.starts_with("Cannot export a slice of 'function<"));
+            REQUIRE(error.source_location.has_value());
+            CHECK(error.source_location->range.start.line == 3);
+        }
+    }
+
     TEST_CASE("Export Optional type", "[C_header_exporter][Optional]")
     {
         std::string_view const source = R"RAW(module my.namespace;
@@ -1171,6 +1260,15 @@ export struct Price_buffer
 )RAW";
 
         std::string_view const expected = R"RAW(
+#ifndef IRIS_DEFINED_Array_slice_Decimal7
+#define IRIS_DEFINED_Array_slice_Decimal7
+struct Array_slice_Decimal7
+{
+    Decimal7* IRIS_NULLABLE data IRIS_COUNTED_BY(size);
+    uint64_t size;
+};
+#endif
+
 /** IRIS_META v=1 module=my.namespace name=Price_buffer kind=struct */
 struct my_namespace_Price_buffer
 {
