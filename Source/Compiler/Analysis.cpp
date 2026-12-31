@@ -5435,4 +5435,56 @@ namespace iris::compiler
 
         return &(*location);
     }
+
+    Enum_switch_cases find_enum_switch_cases(
+        Declaration_database const& declaration_database,
+        std::string_view const module_name,
+        Declaration const& enum_declaration,
+        Statement const& statement,
+        Switch_expression const& switch_expression,
+        std::pmr::polymorphic_allocator<> const& output_allocator
+    )
+    {
+        Enum_declaration const& declaration = *std::get<Enum_declaration const*>(enum_declaration.data);
+        std::optional<std::pmr::vector<std::int32_t>> const numbers = evaluate_enum_values(declaration_database, enum_declaration.module_name, declaration, output_allocator);
+
+        // Without the numbers, the position of the value in the enum takes their place.
+        auto const get_case_number = [&](Expression_index const case_value) -> std::optional<std::int64_t>
+        {
+            if (numbers.has_value())
+                return evaluate_integer_expression(declaration_database, module_name, statement, case_value);
+
+            if (!is_enum_member_expression(declaration_database, module_name, statement, case_value))
+                return std::nullopt;
+
+            std::string_view const name = std::get<Access_expression>(statement.expressions[case_value.expression_index].data).member_name;
+            auto const location = std::find_if(declaration.values.begin(), declaration.values.end(), [&](Enum_value const& value) -> bool { return value.name == name; });
+            return location != declaration.values.end() ? std::optional<std::int64_t>{ std::distance(declaration.values.begin(), location) } : std::nullopt;
+        };
+
+        Enum_switch_cases output{ .missing_values{output_allocator}, .duplicate_cases{output_allocator} };
+
+        std::pmr::unordered_map<std::int64_t, std::size_t> cases{output_allocator};
+        for (std::size_t case_index = 0; case_index < switch_expression.cases.size(); ++case_index)
+        {
+            std::optional<Expression_index> const& case_value = switch_expression.cases[case_index].case_value;
+            std::optional<std::int64_t> const number = case_value.has_value() ? get_case_number(case_value.value()) : std::nullopt;
+            if (!number.has_value())
+                continue;
+
+            auto const [location, was_added] = cases.emplace(number.value(), case_index);
+            if (!was_added)
+                output.duplicate_cases.push_back({ .case_index = case_index, .first_case_index = location->second });
+        }
+
+        std::pmr::unordered_set<std::int64_t> missing_numbers{output_allocator};
+        for (std::size_t index = 0; index < declaration.values.size(); ++index)
+        {
+            std::int64_t const number = numbers.has_value() ? numbers.value()[index] : static_cast<std::int64_t>(index);
+            if (!cases.contains(number) && missing_numbers.insert(number).second)
+                output.missing_values.push_back(declaration.values[index].name);
+        }
+
+        return output;
+    }
 }

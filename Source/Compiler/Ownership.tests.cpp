@@ -901,6 +901,79 @@ function in_unsafe() -> ()
         );
     }
 
+    TEST_CASE("Leaks follows a switch over an enum", "[Validation][Ownership]")
+    {
+        // A function that ends in a switch with every value aborts for any other number.
+        test_leaks(R"(
+enum Kind { A, B, }
+
+function at_the_end(kind: Kind) -> (result: Int32)
+{
+    var a = create();
+    if condition()
+    {
+        switch kind
+        {
+        case Kind.A:
+            destroy(move a);
+            return 0;
+        case Kind.B:
+        {
+            destroy(move a);
+            return 1;
+        }
+        }
+    }
+    else
+    {
+        destroy(move a);
+        return 2;
+    }
+}
+)", {});
+
+        // Anywhere else, no case runs for another number, and the function goes on.
+        test_leaks(R"(
+enum Kind { A, B, }
+
+function in_the_middle(kind: Kind) -> (result: Int32)
+{
+    var a = create();
+    switch kind
+    {
+    case Kind.A:
+        destroy(move a);
+        return 0;
+    case Kind.B:
+        destroy(move a);
+        return 1;
+    }
+    return 2;
+}
+
+function in_a_loop(kind: Kind) -> (result: Int32)
+{
+    while condition()
+    {
+        var b = create();
+        switch kind
+        {
+        case Kind.A:
+            destroy(move b);
+            return 0;
+        case Kind.B:
+            destroy(move b);
+            return 1;
+        }
+    }
+    return 2;
+}
+)", {
+            "6: 'a' owns memory that is not freed when its scope is left on line 16. Move it to the function that frees it, or to a new owner.",
+            "23: 'b' owns memory that is not freed when its scope ends. Move it to the function that frees it, or to a new owner.",
+        });
+    }
+
     TEST_CASE("Leaks rejects call results that nothing owns", "[Validation][Ownership]")
     {
         test_leaks(R"(

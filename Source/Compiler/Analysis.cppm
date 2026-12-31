@@ -41,6 +41,29 @@ namespace iris::compiler
         While_loop_expression const*
     >;
 
+    export struct Duplicate_switch_case
+    {
+        std::size_t case_index;
+        std::size_t first_case_index;
+    };
+
+    export struct Enum_switch_cases
+    {
+        // The values without a case, in the order of the enum. Of values with the same number, only the first one.
+        std::pmr::vector<std::string_view> missing_values;
+        std::pmr::vector<Duplicate_switch_case> duplicate_cases;
+    };
+
+    // Compares the cases of a switch with the values of the enum that it switches over.
+    export Enum_switch_cases find_enum_switch_cases(
+        Declaration_database const& declaration_database,
+        std::string_view const module_name,
+        Declaration const& enum_declaration,
+        Statement const& statement,
+        Switch_expression const& switch_expression,
+        std::pmr::polymorphic_allocator<> const& output_allocator
+    );
+
     export struct Scope_pipeline
     {
         Pipeline_expression const* pipeline;

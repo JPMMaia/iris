@@ -438,6 +438,8 @@ namespace iris::compiler
                     own_memory(m_scope_variables[index], scope, source_range);
                 }
 
+                // A function with a result aborts if it ends without returning one.
+                m_is_end_of_function = !declaration.type.output_parameter_types.empty();
                 walk_statements(definition.statements, scope);
                 leave_variables(0, scope, std::nullopt);
                 add_flow_event({ .kind = Flow_event_kind::Exit }, scope);
@@ -864,6 +866,12 @@ namespace iris::compiler
                 std::optional<iris::Type_reference> const& type = get_type(context, scope, index);
                 // An unknown type is not a reason to miss an error.
                 return !type.has_value() || m_pointer_types.holds_pointer(type.value());
+            }
+
+            bool is_enum(Statement_context& context, Scope const& scope, std::size_t const index)
+            {
+                std::optional<iris::Type_reference> const& type = get_type(context, scope, index);
+                return type.has_value() && is_enum_type(m_declaration_database, type.value());
             }
 
             std::optional<iris::Type_reference> get_underlying(std::optional<iris::Type_reference> const& type) const
@@ -1963,8 +1971,13 @@ namespace iris::compiler
                 m_depth += 1;
                 m_deferred.emplace_back();
 
+                bool const is_end_of_function = m_is_end_of_function;
                 for (iris::Statement const& statement : statements)
+                {
+                    m_is_end_of_function = is_end_of_function && &statement == &statements.back();
                     walk_statement(statement, scope);
+                }
+                m_is_end_of_function = is_end_of_function;
 
                 run_deferred_statements(m_deferred.size() - 1);
                 leave_variables(variable_count, scope, std::nullopt);
@@ -2013,6 +2026,14 @@ namespace iris::compiler
                 iris::Statement const& statement = context.statement;
                 iris::Expression const& expression = statement.expressions[root];
 
+                // What comes after the body of a loop is the next iteration.
+                bool const was_end_of_function = m_is_end_of_function;
+                m_is_end_of_function = was_end_of_function && (
+                    std::holds_alternative<iris::Block_expression>(expression.data) ||
+                    std::holds_alternative<iris::If_expression>(expression.data) ||
+                    std::holds_alternative<iris::Switch_expression>(expression.data)
+                );
+
                 if (std::holds_alternative<iris::Block_expression>(expression.data))
                 {
                     iris::Block_expression const& block_expression = std::get<iris::Block_expression>(expression.data);
@@ -2027,7 +2048,11 @@ namespace iris::compiler
                     for (iris::Condition_statement_pair const& pair : std::get<iris::If_expression>(expression.data).series)
                     {
                         if (pair.condition.has_value())
+                        {
+                            bool const is_end_of_function = m_is_end_of_function;
                             walk_statement(pair.condition.value(), scope);
+                            m_is_end_of_function = is_end_of_function;
+                        }
 
                         std::uint32_t const condition_block = m_current_block;
                         m_current_block = create_flow_block({ &condition_block, 1 });
@@ -2069,7 +2094,11 @@ namespace iris::compiler
                         walk_statements(pair.statements, scope);
                     }
                     add_flow_edge(m_current_block, after_block);
-                    if (!has_default)
+
+                    // An enum can have a number that is not one of its values, for example one that C code gave it.
+                    // No case runs for it, and the function aborts if it ends there.
+                    bool const aborts_without_case = m_is_end_of_function && is_enum(context, scope, switch_expression.value.expression_index);
+                    if (!has_default && !aborts_without_case)
                         add_flow_edge(value_block, after_block);
 
                     m_breakables.pop_back();
@@ -3984,6 +4013,8 @@ namespace iris::compiler
             // The deferred statements of each scope that encloses the current statement.
             std::vector<std::vector<Deferred_blocks>> m_deferred;
             std::vector<Breakable> m_breakables;
+            // Whether nothing runs after the current statement, in a function that has a result.
+            bool m_is_end_of_function = false;
             std::vector<Invalidating_call> m_invalidating_calls;
             std::vector<Move> m_moves;
             std::vector<Place_store> m_place_stores;

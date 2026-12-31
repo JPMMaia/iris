@@ -9781,6 +9781,31 @@ attributes #0 = { convergent "no-trapping-math"="true" "stack-protector-buffer-s
     test_create_llvm_module(input_file, module_name_to_file_path_map, expected_llvm_ir);
   }
 
+  // A number that is not a value of the enum runs no case, so a function that needs a result aborts at its end.
+  TEST_CASE("Compile Switch over an enum at the end of a function", "[LLVM_IR]")
+  {
+    std::string const llvm_ir = create_llvm_ir_body("switch_enum_at_end.iris", {}, {});
+
+    auto const get_function = [&](std::string_view const name) -> std::string
+    {
+      std::size_t const start = llvm_ir.find(std::format("@Switch_enum_at_end_{}(", name));
+      REQUIRE(start != std::string::npos);
+      return llvm_ir.substr(start, llvm_ir.find("\n}", start) - start);
+    };
+
+    for (std::string_view const name : { "last", "nested", "large_result" })
+    {
+      CAPTURE(name);
+      CHECK(get_function(name).find("call void @abort()") != std::string::npos);
+    }
+
+    for (std::string_view const name : { "with_default", "followed_by_return", "without_result" })
+    {
+      CAPTURE(name);
+      CHECK(get_function(name).find("call void @abort()") == std::string::npos);
+    }
+  }
+
   TEST_CASE("Compile Switch Expressions", "[LLVM_IR]")
   {
     char const* const input_file = "switch_expressions.iris";

@@ -1,0 +1,87 @@
+module Switch_enum_at_end;
+
+enum Kind
+{
+    A,
+    B,
+}
+
+struct Large
+{
+    a: Int64 = 0i64;
+    b: Int64 = 0i64;
+    c: Int64 = 0i64;
+}
+
+export function last(kind: Kind) -> (result: Int32)
+{
+    switch kind
+    {
+    case Kind.A:
+        return 1;
+    case Kind.B:
+        return 2;
+    }
+}
+
+export function nested(kind: Kind, flag: Bool) -> (result: Int32)
+{
+    if flag
+    {
+        return 0;
+    }
+    else
+    {
+        switch kind
+        {
+        case Kind.A:
+        case Kind.B:
+            return 2;
+        }
+    }
+}
+
+export function large_result(kind: Kind) -> (result: Large)
+{
+    switch kind
+    {
+    case Kind.A:
+        return { a: 1i64 };
+    case Kind.B:
+        return { a: 2i64 };
+    }
+}
+
+export function with_default(kind: Kind) -> (result: Int32)
+{
+    switch kind
+    {
+    case Kind.A:
+        return 1;
+    default:
+        return 2;
+    }
+}
+
+export function followed_by_return(kind: Kind) -> (result: Int32)
+{
+    switch kind
+    {
+    case Kind.A:
+        return 1;
+    case Kind.B:
+        return 2;
+    }
+
+    return 3;
+}
+
+export function without_result(kind: Kind) -> ()
+{
+    switch kind
+    {
+    case Kind.A:
+    case Kind.B:
+        return;
+    }
+}

@@ -158,6 +158,12 @@ namespace iris::compiler
         Expression_parameters const& expression_parameters
     );
 
+    // Prints the message and aborts. Nothing can be added to the current block after it.
+    export void create_check_failure_instructions(
+        std::string_view const error_message,
+        Expression_parameters const& parameters
+    );
+
     export void create_function_postconditions(
         llvm::LLVMContext& llvm_context,
         llvm::Module& llvm_module,

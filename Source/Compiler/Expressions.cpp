@@ -1572,7 +1572,7 @@ namespace iris::compiler
         return std::format("{}:{}:{}: ", file_name, parameters.source_position->line, parameters.source_position->column);
     }
 
-    static void create_check_failure_instructions(
+    void create_check_failure_instructions(
         std::string_view const error_message,
         Expression_parameters const& parameters
     )

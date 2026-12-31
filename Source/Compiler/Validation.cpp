@@ -2385,6 +2385,7 @@ namespace iris::compiler
 
     static std::pmr::vector<iris::compiler::Diagnostic> validate_function_return_expressions_with_statements(
         iris::Module const& core_module,
+        Declaration_database const& declaration_database,
         std::string_view const function_name,
         std::span<iris::Statement const> const statements,
         std::optional<Source_range> const source_range
@@ -2392,6 +2393,7 @@ namespace iris::compiler
 
     static std::pmr::vector<iris::compiler::Diagnostic> validate_function_return_expressions_with_statement_expression(
         iris::Module const& core_module,
+        Declaration_database const& declaration_database,
         std::string_view const function_name,
         iris::Statement const& last_statement,
         iris::Expression const& last_statement_expression,
@@ -2405,13 +2407,13 @@ namespace iris::compiler
         else if (std::holds_alternative<iris::Block_expression>(last_statement_expression.data))
         {
             iris::Block_expression const& block_expression = std::get<iris::Block_expression>(last_statement_expression.data);
-            return validate_function_return_expressions_with_statements(core_module, function_name, block_expression.statements, source_range);
+            return validate_function_return_expressions_with_statements(core_module, declaration_database, function_name, block_expression.statements, source_range);
         }
         else if (std::holds_alternative<iris::Compile_time_expression>(last_statement_expression.data))
         {
             iris::Compile_time_expression const& compile_time_expression = std::get<iris::Compile_time_expression>(last_statement_expression.data);
             iris::Expression const& right_side_expression = last_statement.expressions[compile_time_expression.expression.expression_index];
-            return validate_function_return_expressions_with_statement_expression(core_module, function_name, last_statement, right_side_expression, source_range);
+            return validate_function_return_expressions_with_statement_expression(core_module, declaration_database, function_name, last_statement, right_side_expression, source_range);
         }
         else if (std::holds_alternative<iris::If_expression>(last_statement_expression.data))
         {
@@ -2419,7 +2421,7 @@ namespace iris::compiler
 
             for (iris::Condition_statement_pair const& serie : if_expression.series)
             {
-                std::pmr::vector<iris::compiler::Diagnostic> const serie_diagnostics = validate_function_return_expressions_with_statements(core_module, function_name, serie.then_statements, source_range);
+                std::pmr::vector<iris::compiler::Diagnostic> const serie_diagnostics = validate_function_return_expressions_with_statements(core_module, declaration_database, function_name, serie.then_statements, source_range);
                 if (!serie_diagnostics.empty())
                     return serie_diagnostics;
             }
@@ -2448,12 +2450,22 @@ namespace iris::compiler
                 if (falls_through_to_next_case)
                     continue;
 
-                std::pmr::vector<iris::compiler::Diagnostic> const switch_case_diagnostics = validate_function_return_expressions_with_statements(core_module, function_name, switch_case.statements, source_range);
+                std::pmr::vector<iris::compiler::Diagnostic> const switch_case_diagnostics = validate_function_return_expressions_with_statements(core_module, declaration_database, function_name, switch_case.statements, source_range);
                 if (!switch_case_diagnostics.empty())
                     return switch_case_diagnostics;
             }
 
-            if (!has_default_case)
+            // A switch over an enum has a case for every value, or validate_switch_expression reports it.
+            bool const is_enum_switch = std::any_of(
+                switch_expression.cases.begin(),
+                switch_expression.cases.end(),
+                [&](iris::Switch_case_expression_pair const& switch_case) -> bool
+                {
+                    return switch_case.case_value.has_value() && is_enum_member_expression(declaration_database, core_module.name, last_statement, switch_case.case_value.value());
+                }
+            );
+
+            if (!has_default_case && !is_enum_switch)
                 return create_function_missing_return_diagnostic(core_module, function_name, source_range);
 
             return {};
@@ -2466,6 +2478,7 @@ namespace iris::compiler
 
     static std::pmr::vector<iris::compiler::Diagnostic> validate_function_return_expressions_with_statements(
         iris::Module const& core_module,
+        Declaration_database const& declaration_database,
         std::string_view const function_name,
         std::span<iris::Statement const> const statements,
         std::optional<Source_range> const source_range
@@ -2479,11 +2492,12 @@ namespace iris::compiler
             return create_function_missing_return_diagnostic(core_module, function_name, source_range);
 
         iris::Expression const& last_statement_expression = last_statement.expressions[0];
-        return validate_function_return_expressions_with_statement_expression(core_module, function_name, last_statement, last_statement_expression, source_range);
+        return validate_function_return_expressions_with_statement_expression(core_module, declaration_database, function_name, last_statement, last_statement_expression, source_range);
     }
 
     static std::pmr::vector<iris::compiler::Diagnostic> validate_function_return_expressions(
         iris::Module const& core_module,
+        Declaration_database const& declaration_database,
         iris::Function_declaration const& declaration,
         iris::Function_definition const& definition
     )
@@ -2492,7 +2506,7 @@ namespace iris::compiler
             return {};
 
         std::optional<iris::Source_range> const source_range = declaration.source_location.has_value() ? declaration.source_location->range : std::optional<iris::Source_range>{std::nullopt};
-        return validate_function_return_expressions_with_statements(core_module, declaration.name, definition.statements, source_range);
+        return validate_function_return_expressions_with_statements(core_module, declaration_database, declaration.name, definition.statements, source_range);
     }
 
     std::pmr::vector<iris::compiler::Diagnostic> validate_function(
@@ -2604,6 +2618,7 @@ namespace iris::compiler
 
             std::pmr::vector<iris::compiler::Diagnostic> function_missing_return_diagnostics = validate_function_return_expressions(
                 core_module,
+                declaration_database,
                 declaration,
                 *definition
             );
@@ -9945,6 +9960,85 @@ namespace iris::compiler
         return {};
     }
 
+    static std::string format_missing_switch_cases(
+        std::string_view const enum_name,
+        std::span<std::string_view const> const missing_values
+    )
+    {
+        // Enums of C libraries can have hundreds of values.
+        constexpr std::size_t maximum_listed_count = 5;
+        std::size_t const listed_count = missing_values.size() > maximum_listed_count + 1 ? maximum_listed_count : missing_values.size();
+        std::size_t const remaining_count = missing_values.size() - listed_count;
+
+        std::string output;
+        for (std::size_t index = 0; index < listed_count; ++index)
+        {
+            if (index > 0)
+                output += (index + 1 == listed_count && remaining_count == 0) ? " and " : ", ";
+            output += std::format("'{}.{}'", enum_name, missing_values[index]);
+        }
+        if (remaining_count > 0)
+            output += std::format(" and {} more", remaining_count);
+
+        return output;
+    }
+
+    static std::pmr::vector<iris::compiler::Diagnostic> validate_enum_switch_cases(
+        Validate_expression_parameters const& parameters,
+        iris::Switch_expression const& expression,
+        iris::Type_reference const& type,
+        bool const has_default_case
+    )
+    {
+        std::pmr::vector<iris::compiler::Diagnostic> diagnostics{parameters.temporaries_allocator};
+
+        std::optional<Declaration> const enum_declaration = find_underlying_declaration(parameters.declaration_database, type);
+        if (!enum_declaration.has_value())
+            return diagnostics;
+
+        Enum_switch_cases const cases = find_enum_switch_cases(
+            parameters.declaration_database,
+            parameters.core_module.name,
+            enum_declaration.value(),
+            parameters.statement,
+            expression,
+            parameters.temporaries_allocator
+        );
+
+        auto const get_case_expression = [&](std::size_t const case_index) -> iris::Expression const&
+        {
+            return parameters.statement.expressions[expression.cases[case_index].case_value->expression_index];
+        };
+
+        for (Duplicate_switch_case const& duplicate_case : cases.duplicate_cases)
+        {
+            std::optional<iris::Source_range> const& first_range = get_case_expression(duplicate_case.first_case_index).source_range;
+            diagnostics.push_back(
+                create_error_diagnostic(
+                    parameters.core_module.source_file_path,
+                    get_case_expression(duplicate_case.case_index).source_range,
+                    first_range.has_value() ?
+                    std::format("This value already has a case on line {}.", first_range->start.line) :
+                    std::string{"This value already has a case."}
+                )
+            );
+        }
+
+        if (!has_default_case && !cases.missing_values.empty())
+        {
+            std::pmr::string const enum_name = iris::format_type_reference(parameters.core_module.dependencies, type, parameters.temporaries_allocator, parameters.temporaries_allocator);
+            diagnostics.push_back(
+                create_error_diagnostic(
+                    parameters.core_module.source_file_path,
+                    parameters.statement.expressions[expression.value.expression_index].source_range,
+                    std::format("The switch has no case for {}. Add the missing cases, or a 'default:' case.", format_missing_switch_cases(enum_name, cases.missing_values))
+                )
+            );
+        }
+
+        return diagnostics;
+    }
+
     std::pmr::vector<iris::compiler::Diagnostic> validate_switch_expression(
         Validate_expression_parameters const& parameters,
         iris::Switch_expression const& expression,
@@ -9974,6 +10068,7 @@ namespace iris::compiler
         std::pmr::vector<iris::compiler::Diagnostic> diagnostics{parameters.temporaries_allocator};
 
         std::size_t default_case_count = 0;
+        bool has_valid_cases = true;
 
         Scope new_scope = parameters.scope;
         new_scope.blocks.push_back(&expression);
@@ -10003,6 +10098,7 @@ namespace iris::compiler
 
                 if (!are_compatible_types(parameters.declaration_database, type_optional, case_value_type_optional))
                 {
+                    has_valid_cases = false;
                     std::pmr::string const expected_type_name = iris::format_type_reference(parameters.core_module.dependencies, type_optional, parameters.temporaries_allocator, parameters.temporaries_allocator);
                     std::pmr::string const provided_type_name = iris::format_type_reference(parameters.core_module.dependencies, case_value_type_optional, parameters.temporaries_allocator, parameters.temporaries_allocator);
 
@@ -10022,6 +10118,7 @@ namespace iris::compiler
                 }
                 else if (!is_computable_at_compile_time(case_value_expression, case_value_type_optional, parameters))
                 {
+                    has_valid_cases = false;
                     diagnostics.push_back(
                         create_error_diagnostic(
                             parameters.core_module.source_file_path,
@@ -10044,6 +10141,13 @@ namespace iris::compiler
                 if (!statements_diagnostics.empty())
                     diagnostics.insert(diagnostics.end(), statements_diagnostics.begin(), statements_diagnostics.end());
             }
+        }
+
+        // A case that is not valid can be the one that is missing.
+        if (has_valid_cases && is_enum_type(parameters.declaration_database, type_optional.value()))
+        {
+            std::pmr::vector<iris::compiler::Diagnostic> const case_diagnostics = validate_enum_switch_cases(parameters, expression, type_optional.value(), default_case_count > 0);
+            diagnostics.insert(diagnostics.begin(), case_diagnostics.begin(), case_diagnostics.end());
         }
 
         return diagnostics;

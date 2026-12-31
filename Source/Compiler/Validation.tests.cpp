@@ -6157,7 +6157,9 @@ function run(int_value: Int32, enum_value: My_enum) -> (result: Int32)
     }
 
     switch enum_value {
-        case My_enum.A: {
+        case My_enum.A:
+        case My_enum.B:
+        case My_enum.C: {
             return 3;
         }
     }
@@ -6290,6 +6292,202 @@ function run(enum_value: My_enum) -> (result: Int32)
         };
 
         test_validate_module(input, {}, expected_diagnostics);
+    }
+
+    static std::vector<std::string> get_switch_messages(std::string_view const input, std::span<std::string_view const> const dependencies = {})
+    {
+        std::vector<std::string> messages;
+        for (iris::compiler::Diagnostic const& diagnostic : validate_module_text(input, dependencies))
+        {
+            CHECK(diagnostic.severity == Diagnostic_severity::Error);
+            messages.push_back(std::format("{}:{}: {}", diagnostic.range.start.line, diagnostic.range.start.column, std::string_view{diagnostic.message}));
+        }
+        return messages;
+    }
+
+    TEST_CASE("Validates that a switch has a case for every value of its enum", "[Validation][Switch_expression]")
+    {
+        std::string_view const input = R"(module Test;
+
+enum My_enum
+{
+    A,
+    B,
+    C = 5,
+    Also_c = 2 + 3,
+}
+
+using My_alias = My_enum;
+
+function missing_one(value: My_enum) -> ()
+{
+    switch value
+    {
+    case My_enum.A:
+    case My_enum.C:
+    }
+}
+
+function missing_all(value: My_alias) -> ()
+{
+    switch value
+    {
+    }
+}
+
+function complete(value: My_enum) -> ()
+{
+    switch value
+    {
+    case My_alias.A:
+        break;
+    case (My_enum.B):
+    case My_enum.Also_c:
+    }
+}
+
+function with_default(value: My_enum) -> ()
+{
+    switch value
+    {
+    case My_enum.A:
+        break;
+    default:
+    }
+}
+
+function duplicate(value: My_enum) -> ()
+{
+    switch value
+    {
+    case My_enum.C:
+    case My_enum.A:
+    case My_enum.Also_c:
+    case My_enum.A:
+    default:
+    }
+}
+
+function integer(value: Int32) -> ()
+{
+    switch value
+    {
+    case 0:
+    }
+}
+)";
+
+        CHECK(get_switch_messages(input) == std::vector<std::string>{
+            "15:12: The switch has no case for 'My_enum.B'. Add the missing cases, or a 'default:' case.",
+            "24:12: The switch has no case for 'My_alias.A', 'My_alias.B' and 'My_alias.C'. Add the missing cases, or a 'default:' case.",
+            "56:10: This value already has a case on line 54.",
+            "57:10: This value already has a case on line 55.",
+        });
+    }
+
+    TEST_CASE("Validates that a switch has a case for every value of an imported enum", "[Validation][Switch_expression]")
+    {
+        std::string_view const dependency = R"(module other;
+
+export enum Letter
+{
+    A = 1,
+    B,
+    C,
+    D,
+    E,
+    F,
+    G,
+    H,
+}
+)";
+        std::string_view const input = R"(module Test;
+
+import other as other;
+
+function run(value: other.Letter) -> ()
+{
+    switch value
+    {
+    case other.Letter.A:
+    }
+}
+)";
+        std::array<std::string_view, 1> const dependencies{ dependency };
+        CHECK(get_switch_messages(input, dependencies) == std::vector<std::string>{
+            "7:12: The switch has no case for 'other.Letter.B', 'other.Letter.C', 'other.Letter.D', 'other.Letter.E', 'other.Letter.F' and 2 more. Add the missing cases, or a 'default:' case.",
+        });
+    }
+
+    TEST_CASE("Validates that a switch with a case for every value of its enum returns", "[Validation][Return_expression]")
+    {
+        std::string_view const input = R"(module Test;
+
+enum My_enum
+{
+    A,
+    B,
+}
+
+function run(value: My_enum, flag: Bool) -> (result: Int32)
+{
+    if flag
+    {
+        switch value
+        {
+        case My_enum.A:
+            return 0;
+        case My_enum.B:
+        {
+            return 1;
+        }
+        }
+    }
+    else
+    {
+        return 2;
+    }
+}
+)";
+
+        test_validate_and_compile(input);
+    }
+
+    TEST_CASE("Validates that a switch that misses a value of its enum gives one error", "[Validation][Return_expression]")
+    {
+        std::string_view const input = R"(module Test;
+
+enum My_enum
+{
+    A,
+    B,
+}
+
+function run(value: My_enum) -> (result: Int32)
+{
+    switch value
+    {
+    case My_enum.A:
+        return 0;
+    }
+}
+
+function breaks(value: My_enum) -> (result: Int32)
+{
+    switch value
+    {
+    case My_enum.A:
+        break;
+    case My_enum.B:
+        return 0;
+    }
+}
+)";
+
+        CHECK(get_switch_messages(input) == std::vector<std::string>{
+            "11:12: The switch has no case for 'My_enum.B'. Add the missing cases, or a 'default:' case.",
+            "18:10: 'Test.breaks': not all control paths return a value.",
+        });
     }
 
     TEST_CASE("Validates that statements inside switch are validated", "[Validation][Switch_expression]")

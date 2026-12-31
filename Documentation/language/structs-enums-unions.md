@@ -67,7 +67,8 @@ export enum My_enum
 }
 ```
 
-Access values with `My_enum.Value_0`. Use `switch` to branch on enum values:
+Access values with `My_enum.Value_0`. Use `switch` to branch on enum values. Every value needs a case, unless there is
+a `default:` case:
 
 ```iris
 switch enum_argument
@@ -77,8 +78,12 @@ case My_enum.Value_1:
     return 0;
 case My_enum.Value_10:
     return 1;
+default:
+    return 2;
 }
 ```
+
+See [Control Flow](./control-flow.md#switch-over-an-enum).
 
 ---
 

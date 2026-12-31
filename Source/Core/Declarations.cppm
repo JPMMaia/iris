@@ -176,6 +176,22 @@ namespace iris
         std::pmr::polymorphic_allocator<> const& output_allocator
     );
 
+    // The number of a constant expression such as `Kind.Circle`, or nullopt if it is not evaluated here.
+    export std::optional<std::int64_t> evaluate_integer_expression(
+        Declaration_database const& database,
+        std::string_view const module_name,
+        Statement const& statement,
+        Expression_index const expression_index
+    );
+
+    // Whether the expression names a value of an enum, such as `Kind.Circle` or `alias.Kind.Circle`.
+    export bool is_enum_member_expression(
+        Declaration_database const& database,
+        std::string_view const module_name,
+        Statement const& statement,
+        Expression_index const expression_index
+    );
+
     export std::optional<Declaration> find_declaration_in_instanced_module_declarations(
         iris::Module_instanced_declarations const& declarations,
         std::string_view const module_name,

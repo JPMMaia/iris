@@ -533,11 +533,16 @@ namespace iris
         {
             Cast_expression const& cast = std::get<Cast_expression>(expression.data);
             std::optional<Type_reference> const destination_type = get_underlying_type(parameters.database, cast.destination_type);
-            if (!destination_type.has_value() || !std::holds_alternative<Integer_type>(destination_type->data))
+            if (!destination_type.has_value())
                 return std::nullopt;
 
             std::optional<Integer_value> const source = evaluate_integer_expression(statement, cast.source, parameters);
             if (!source.has_value())
+                return std::nullopt;
+
+            if (is_enum_type(parameters.database, destination_type.value()))
+                return create_integer_value(static_cast<std::uint64_t>(source->value), 32, true);
+            if (!std::holds_alternative<Integer_type>(destination_type->data))
                 return std::nullopt;
 
             Integer_type const& type = std::get<Integer_type>(destination_type->data);
@@ -627,6 +632,55 @@ namespace iris
         }
 
         return std::nullopt;
+    }
+
+    std::optional<std::int64_t> evaluate_integer_expression(
+        Declaration_database const& database,
+        std::string_view const module_name,
+        Statement const& statement,
+        Expression_index const expression_index
+    )
+    {
+        std::optional<Integer_value> const value = evaluate_integer_expression(statement, expression_index, { .database = database, .module_name = module_name });
+        return value.has_value() ? std::optional<std::int64_t>{ value->value } : std::nullopt;
+    }
+
+    bool is_enum_member_expression(
+        Declaration_database const& database,
+        std::string_view const module_name,
+        Statement const& statement,
+        Expression_index const expression_index
+    )
+    {
+        auto const get_access_expression = [&](std::size_t const index) -> Access_expression const*
+        {
+            return index < statement.expressions.size() ? std::get_if<Access_expression>(&statement.expressions[index].data) : nullptr;
+        };
+        auto const get_variable_expression = [&](std::size_t const index) -> Variable_expression const*
+        {
+            return index < statement.expressions.size() ? std::get_if<Variable_expression>(&statement.expressions[index].data) : nullptr;
+        };
+
+        Access_expression const* const access = get_access_expression(expression_index.expression_index);
+        if (access == nullptr)
+            return false;
+
+        std::optional<Declaration> declaration;
+        if (Variable_expression const* const type_name = get_variable_expression(access->expression.expression_index))
+        {
+            declaration = find_underlying_declaration(database, module_name, type_name->name);
+        }
+        else if (Access_expression const* const type_access = get_access_expression(access->expression.expression_index))
+        {
+            if (Variable_expression const* const module_alias = get_variable_expression(type_access->expression.expression_index))
+                declaration = find_underlying_declaration_using_import_alias(database, module_name, module_alias->name, type_access->member_name);
+        }
+
+        if (!declaration.has_value() || !std::holds_alternative<Enum_declaration const*>(declaration->data))
+            return false;
+
+        std::pmr::vector<Enum_value> const& values = std::get<Enum_declaration const*>(declaration->data)->values;
+        return std::any_of(values.begin(), values.end(), [&](Enum_value const& value) -> bool { return value.name == access->member_name; });
     }
 
     std::optional<std::pmr::vector<std::int32_t>> evaluate_enum_values(

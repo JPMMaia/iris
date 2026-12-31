@@ -31,17 +31,49 @@ Conditions do not need parentheses. The branches must be enclosed in curly brace
 ## Switch
 
 ```iris
-switch enum_argument
+switch number
 {
-case My_enum.Value_0:
-case My_enum.Value_1:
+case 0:
+case 1:
     return 0;
-case My_enum.Value_10:
+case 10:
     return 1;
+default:
+    return 2;
 }
 ```
 
-Multiple `case` labels can share a body. Each case falls through automatically to the next case label until a statement is reached.
+Multiple `case` labels can share a body. A case that does not end with `break` or `return` continues with the next one.
+
+### Switch Over an Enum
+
+A `switch` over an enum needs a case for every value, or a `default:` case. A missing value is an error, so adding a
+value to an enum shows every `switch` that has to handle it:
+
+```iris
+enum Direction
+{
+    Left,
+    Right,
+}
+
+function get_step(direction: Direction) -> (step: Int32)
+{
+    switch direction
+    {
+    case Direction.Left:
+        return -1;
+    case Direction.Right:
+        return 1;
+    }
+}
+```
+
+- This includes the enums of C headers. Values with the same number need only one case, and two cases with the same
+  number are an error.
+- When every case returns, the function needs no `return` after the `switch`.
+- An enum can still hold a number that none of its values has, for example one that C code wrote. No case runs for it.
+  If the function ends without its result because of that, the program prints a message and aborts.
 
 ## For Loop
 

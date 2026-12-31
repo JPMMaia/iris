@@ -375,6 +375,27 @@ namespace iris::compiler
         return enum_value_constants;
     }
 
+    static bool is_reachable(llvm::BasicBlock const& block)
+    {
+        std::vector<llvm::BasicBlock const*> blocks{ &block.getParent()->getEntryBlock() };
+        std::unordered_set<llvm::BasicBlock const*> visited_blocks{ blocks.front() };
+        while (!blocks.empty())
+        {
+            llvm::BasicBlock const* const current_block = blocks.back();
+            blocks.pop_back();
+            if (current_block == &block)
+                return true;
+
+            for (llvm::BasicBlock const* const successor : llvm::successors(current_block))
+            {
+                if (visited_blocks.insert(successor).second)
+                    blocks.push_back(successor);
+            }
+        }
+
+        return false;
+    }
+
     void create_function_definition(
         llvm::LLVMContext& llvm_context,
         llvm::DataLayout const& llvm_data_layout,
@@ -532,6 +553,23 @@ namespace iris::compiler
             }
 
             create_statement_values(function_definition.statements, expression_parameters, true);
+
+            // Nothing leads here, except a switch over an enum with a number that is not one of its values.
+            if (!function_declaration.type.output_parameter_types.empty())
+            {
+                llvm::BasicBlock* const block = llvm_builder.GetInsertBlock();
+                if (block != nullptr && block->getTerminator() == nullptr && is_reachable(*block))
+                {
+                    Expression_parameters end_parameters = expression_parameters;
+                    if (function_declaration.source_location.has_value())
+                        end_parameters.source_position = function_declaration.source_location->range.start;
+
+                    create_check_failure_instructions(
+                        std::format("Function '{}.{}' ended without a result, because the value of a switch is not a value of its enum.", core_module.name, function_declaration.name),
+                        end_parameters
+                    );
+                }
+            }
 
             auto const return_void_is_missing = [&]() -> bool
             {
