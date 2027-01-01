@@ -3490,6 +3490,10 @@ namespace iris::compiler
         {
             is_known_member = expression.member_name == "view";
         }
+        else if (std::holds_alternative<iris::Array_slice_type>(array_type.data) || iris::is_string_view_type_reference(array_type))
+        {
+            is_known_member = expression.member_name == "data" || expression.member_name == "length" || expression.member_name == "view";
+        }
         else
         {
             return {};

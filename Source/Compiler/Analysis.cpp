@@ -2816,6 +2816,34 @@ namespace iris::compiler
         };
     }
 
+    // `data`, `length` and `view` of an Array_slice or a String_view.
+    static std::optional<Type_info> get_slice_member_type_info(
+        iris::Type_reference const& slice_type,
+        std::string_view const member_name
+    )
+    {
+        if (member_name == "data")
+        {
+            if (iris::is_string_view_type_reference(slice_type))
+                return Type_info{ .type = iris::create_c_char_pointer_type_reference(false), .is_mutable = false };
+
+            iris::Array_slice_type const& array_slice_type = std::get<iris::Array_slice_type>(slice_type.data);
+            return Type_info
+            {
+                .type = create_pointer_type_type_reference(array_slice_type.element_type, array_slice_type.is_mutable),
+                .is_mutable = false,
+            };
+        }
+
+        if (member_name == "length")
+            return Type_info{ .type = iris::create_integer_type_type_reference(64, false), .is_mutable = false };
+
+        if (member_name == "view")
+            return get_view_member_type_info();
+
+        return std::nullopt;
+    }
+
     static std::optional<Type_info> get_access_expression_type_info(
         std::string_view const module_name,
         iris::Function_declaration const* const function_declaration,
@@ -2938,57 +2966,9 @@ namespace iris::compiler
 
             return std::nullopt;
         }
-        else if (std::holds_alternative<iris::Array_slice_type>(type_reference.value().data))
+        else if (std::holds_alternative<iris::Array_slice_type>(type_reference.value().data) || iris::is_string_view_type_reference(type_reference.value()))
         {
-            iris::Array_slice_type const& array_slice_type = std::get<iris::Array_slice_type>(type_reference.value().data);
-
-            if (data.member_name == "data")
-            {
-                return Type_info
-                {
-                    .type = create_pointer_type_type_reference(array_slice_type.element_type, array_slice_type.is_mutable),
-                    .is_mutable = false,
-                };
-            }
-            else if (data.member_name == "length")
-            {
-                return Type_info
-                {
-                    .type = iris::create_integer_type_type_reference(64, false),
-                    .is_mutable = false,
-                };
-            }
-            else if (data.member_name == "view")
-            {
-                return get_view_member_type_info();
-            }
-
-            return std::nullopt;
-        }
-        else if (iris::is_string_view_type_reference(type_reference.value()))
-        {
-            if (data.member_name == "data")
-            {
-                return Type_info
-                {
-                    .type = iris::create_c_char_pointer_type_reference(false),
-                    .is_mutable = false,
-                };
-            }
-            else if (data.member_name == "length")
-            {
-                return Type_info
-                {
-                    .type = iris::create_integer_type_type_reference(64, false),
-                    .is_mutable = false,
-                };
-            }
-            else if (data.member_name == "view")
-            {
-                return get_view_member_type_info();
-            }
-
-            return std::nullopt;
+            return get_slice_member_type_info(type_reference.value(), data.member_name);
         }
         else if (std::holds_alternative<iris::Fixed_capacity_array_type>(type_reference.value().data))
         {
@@ -4124,6 +4104,10 @@ namespace iris::compiler
 
             return std::nullopt;
         }
+
+        // `p->length`, `p->data` and `p->view(start, end)` on a *Array_slice or a *String_view.
+        if (std::holds_alternative<iris::Array_slice_type>(left_side_value_type->data) || iris::is_string_view_type_reference(left_side_value_type.value()))
+            return get_slice_member_type_info(left_side_value_type.value(), data.member_name);
 
         // `p->view(start, end)` on a *Constant_array.
         if (std::holds_alternative<iris::Constant_array_type>(left_side_value_type->data))

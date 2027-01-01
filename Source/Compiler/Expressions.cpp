@@ -5388,7 +5388,7 @@ namespace iris::compiler
         }
         else if (std::holds_alternative<iris::Dereference_and_access_expression>(left_hand_side.data))
         {
-            // `p->view(start, end)`: the pointer's value is the address of the array to view.
+            // `p->view(start, end)`: the pointer's value is the address of the array or slice to view.
             iris::Dereference_and_access_expression const& access_expression = std::get<iris::Dereference_and_access_expression>(left_hand_side.data);
 
             if (access_expression.member_name == "view")
@@ -5412,7 +5412,8 @@ namespace iris::compiler
                         std::nullopt :
                         get_underlying_type(parameters.declaration_database, pointer.element_type[0]);
 
-                    if (array_type.has_value() && is_viewable_array_type(array_type.value()))
+                    bool const is_slice = array_type.has_value() && (std::holds_alternative<Array_slice_type>(array_type->data) || is_string_view_type_reference(array_type.value()));
+                    if (is_slice || (array_type.has_value() && is_viewable_array_type(array_type.value())))
                     {
                         Value_and_type const pointer_value = create_loaded_expression_value(access_expression.expression.expression_index, statement, parameters);
                         Value_and_type const array_value
@@ -5421,6 +5422,9 @@ namespace iris::compiler
                             .value = pointer_value.value,
                             .type = array_type.value(),
                         };
+
+                        if (is_slice)
+                            return create_sub_view_value(array_value, array_type.value(), expression, statement, parameters);
 
                         return create_array_view_value(array_value, array_type.value(), pointer.is_mutable, expression, statement, parameters);
                     }
@@ -7365,6 +7369,18 @@ namespace iris::compiler
                             dereference_and_access_expression.member_name,
                             "iris.builtin",
                             struct_declaration,
+                            parameters
+                        );
+                    }
+
+                    // `p->length` and `p->data` on a *Array_slice or a *String_view.
+                    if (std::holds_alternative<Array_slice_type>(value_type.value().data) || is_string_view_type_reference(value_type.value()))
+                    {
+                        return create_access_struct_member(
+                            loaded_left_hand_side,
+                            dereference_and_access_expression.member_name,
+                            "iris.builtin",
+                            iris::try_get_builtin_struct_declaration(value_type.value()).value(),
                             parameters
                         );
                     }

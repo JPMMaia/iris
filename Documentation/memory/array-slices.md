@@ -29,6 +29,15 @@ export function take(integers: Array_slice::<Int32>) -> ()
 }
 ```
 
+Use `->` to access `data`, `length` and `view(start, end)` through a pointer to a slice, such as the one that a [`switch`](../language/structs-enums-unions.md#tagged-unions) over a tagged union gives. `values->length` means the same as `(*values).length`:
+
+```iris
+function count(values: *Array_slice::<Int32>) -> (count: Uint64)
+{
+    return values->length;
+}
+```
+
 ## Creating a Slice
 
 ### From a Constant Array

@@ -467,6 +467,26 @@ export function run(values: *Constant_array::<Int32, 4>) -> ()
         CHECK(find_completion_item(result, "view"));
     }
 
+    TEST_CASE("Completes the members of an Array_slice and a String_view, and of a pointer to one", "[Language_server][Completion]")
+    {
+        for (std::string_view const type : { "*Array_slice::<Int32>", "*String_view", "String_view" })
+        {
+            std::string const source = std::format(
+                R"(module A;
+
+export function run(values: {}) -> ()
+{{
+    var middle = values{}$CURSOR_POSITIONview(1u64, 2u64);
+}}
+)", type, type.starts_with('*') ? "->" : ".");
+
+            lsp::TextDocument_CompletionResult const result = run_completion_test(source);
+            CHECK(find_completion_item(result, "data"));
+            CHECK(find_completion_item(result, "length"));
+            CHECK(find_completion_item(result, "view"));
+        }
+    }
+
     TEST_CASE("Completes view on a Fixed_capacity_array", "[Language_server][Completion]")
     {
         std::string_view const source =

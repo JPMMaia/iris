@@ -7844,6 +7844,68 @@ function write(holder: *mutable Holder, array: *mutable Constant_array::<Int32, 
         test_validate_module(input, {}, expected_diagnostics);
     }
 
+    TEST_CASE("Validates the members of an Array_slice and a String_view through a pointer", "[Validation][Array_slices]")
+    {
+        std::string_view const input = R"(module Array_slices;
+
+using Integers = Array_slice::<Int32>;
+
+function read(values: *Array_slice::<Int32>, integers: *Integers, text: *String_view) -> ()
+{
+    var a: Uint64 = values->length + integers->length + text->length;
+    var b: *Int32 = values->data;
+    var c: *C_char = text->data;
+    var d: Array_slice::<Int32> = values->view(0u64, 1u64);
+    var e: Int32 = integers->view(0u64, 1u64)[0u64];
+    var f: String_view = text->view(0u64, 1u64);
+}
+
+function write(values: *Array_slice::<mutable Int32>) -> ()
+{
+    values->view(0u64, 1u64)[0u64] = 1;
+    var a: *mutable Int32 = values->data;
+}
+)";
+
+        test_validate_and_compile(input);
+    }
+
+    TEST_CASE("Validates wrong uses of the members of an Array_slice and a String_view through a pointer", "[Validation][Array_slices]")
+    {
+        std::string_view const input = R"(module Array_slices;
+
+function run(values: *mutable Array_slice::<Int32>, text: *String_view) -> ()
+{
+    var a = values->size;
+    var b = text->size;
+    var c = values->view(1u64);
+    values->length = 3u64;
+}
+)";
+
+        auto const create_error = [](iris::Source_range const range, std::pmr::string message) -> iris::compiler::Diagnostic
+        {
+            return iris::compiler::Diagnostic
+            {
+                .range = range,
+                .source = Diagnostic_source::Compiler,
+                .severity = Diagnostic_severity::Error,
+                .message = std::move(message),
+                .related_information = {},
+            };
+        };
+
+        std::pmr::vector<iris::compiler::Diagnostic> expected_diagnostics =
+        {
+            create_error(create_source_range(5, 13, 5, 25), "Member 'size' does not exist in the type 'Array_slice::<Int32>'."),
+            create_error(create_source_range(6, 13, 6, 23), "Member 'size' does not exist in the type 'String_view'."),
+            create_error(create_source_range(7, 13, 7, 31), "Function expects 2 arguments (start and end), but 1 were provided."),
+            create_error(create_source_range(8, 5, 8, 26), "Cannot modify non-mutable value."),
+        };
+
+        test_validate_module(input, {}, expected_diagnostics);
+    }
+
     TEST_CASE("Validates that a view of a non-mutable array is read-only and takes a start and an end", "[Validation][Array_slices]")
     {
         std::string_view const input = R"(module Array_slices;

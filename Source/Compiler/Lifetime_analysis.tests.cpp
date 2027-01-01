@@ -1995,4 +1995,82 @@ function good(a: *Int32, b: Array_slice::<Int32>) -> ()
             );
         }
     }
+
+    TEST_CASE("Follows pointers that come from a slice behind a pointer", "[Validation][Lifetimes]")
+    {
+        for (std::string_view const slice : { "slice->", "(*slice)." })
+        {
+            test_lifetimes(std::format(R"(module Test;
+
+function get_view(slice: *Array_slice::<Int32>) -> (result: Array_slice::<Int32>)
+{{
+    return {0}view(0u64, 1u64);
+}}
+
+function return_view() -> (result: Array_slice::<Int32>)
+{{
+    var array: Constant_array::<Int32, 2> = [1, 2];
+    var values: Array_slice::<Int32> = array;
+    var slice = &values;
+    return {0}view(0u64, 1u64);
+}}
+
+function return_data() -> (result: *Int32)
+{{
+    var array: Constant_array::<Int32, 2> = [1, 2];
+    var values: Array_slice::<Int32> = array;
+    var slice = &values;
+    return {0}data;
+}}
+
+function return_length() -> (result: Uint64)
+{{
+    var array: Constant_array::<Int32, 2> = [1, 2];
+    var values: Array_slice::<Int32> = array;
+    var slice = &values;
+    return {0}length;
+}}
+)", slice),
+                {
+                    "13: Returning a pointer to local variable 'array', which is destroyed when the function returns.",
+                    "21: Returning a pointer to local variable 'array', which is destroyed when the function returns.",
+                }
+            );
+        }
+    }
+
+    TEST_CASE("Follows invalidation of what comes from a slice behind a pointer", "[Validation][Lifetimes][Invalidation]")
+    {
+        for (std::string_view const slice : { "slice->", "(*slice)." })
+        {
+            test_lifetimes(std::format(R"(module Test;
+
+struct Holder
+{{
+    values: Array_slice::<owned Int32> = {{}};
+}}
+
+function grow(holder: *mutable Holder) -> ()
+    where holder is_invalidated;
+
+function run(holder: *mutable Holder) -> ()
+    where holder is_invalidated
+{{
+    var slice = &holder->values;
+    var view = {0}view(0u64, 1u64);
+    var data = {0}data;
+    var length = {0}length;
+    grow(holder);
+    var a = view[0u64];
+    var b = *data;
+    var c = length;
+}}
+)", slice),
+                {
+                    "19: 'view' may point into 'holder', which 'grow' invalidated on line 18. Get it again after the call.",
+                    "20: 'data' may point into 'holder', which 'grow' invalidated on line 18. Get it again after the call.",
+                }
+            );
+        }
+    }
 }

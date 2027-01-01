@@ -423,6 +423,27 @@ function test_view_through_a_member_and_a_pointer() -> ()
     check(holder.items.view(1u64, 2u64)[0u64] == 9);
 }
 
+function sum_without_last(values: *Array_slice::<Int32>) -> (total: Int32)
+{
+    return sum(values->view(1u64, values->length - 1u64)) + *values->data;
+}
+
+function get_last_character(text: *String_view) -> (character: C_char)
+{
+    return text->view(text->length - 1u64, text->length)[0u64];
+}
+
+@test
+function test_members_through_a_pointer() -> ()
+{
+    var array: Constant_array::<Int32, 4> = [1, 2, 3, 4];
+    var values: Array_slice::<Int32> = array;
+    check(sum_without_last(&values) == 6);
+
+    var text = "abc";
+    check(get_last_character(&text) == 'c');
+}
+
 @test
 function test_reinterpret_slice_computes_the_length() -> ()
 {

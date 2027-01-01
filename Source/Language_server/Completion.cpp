@@ -175,9 +175,9 @@ namespace iris::language_server
         }
     }
 
+    // The members of an Array_slice or a String_view.
     static void add_array_slice_member_items(
-        std::vector<lsp::CompletionItem>& items,
-        Array_slice_type const& type
+        std::vector<lsp::CompletionItem>& items
     )
     {
         items.push_back(
@@ -665,10 +665,10 @@ namespace iris::language_server
         iris::Type_reference const& expression_type
     )
     {
-        if (is_array_slice_type_reference(expression_type))
+        if (is_array_slice_type_reference(expression_type) || is_string_view_type_reference(expression_type))
         {
-            std::vector<lsp::CompletionItem> items = {};    
-            add_array_slice_member_items(items, std::get<Array_slice_type>(expression_type.data));
+            std::vector<lsp::CompletionItem> items = {};
+            add_array_slice_member_items(items);
 
             return lsp::CompletionList
             {

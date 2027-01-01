@@ -29,6 +29,8 @@ var tail = text.view(1u64, 3u64); // "bc", checked against length
 
 `data` and `length` cannot be assigned: build a new view instead.
 
+Use `->` to access them through a `*String_view`: `text->length`, `text->view(1u64, 3u64)`.
+
 ## Creating a String View
 
 | Builtin | Length | Checked module |
