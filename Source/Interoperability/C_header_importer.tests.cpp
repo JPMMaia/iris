@@ -2764,6 +2764,78 @@ export function get_result(result: *Z_result) -> (result: A_result);
         CHECK(get_result.type.output_parameter_types[0] == create_type("A_result"));
     }
 
+    TEST_CASE("Aliases of generic unions are imported as unions", "[C_header_importer][Union]")
+    {
+        // B_either uses C_either before its alias, by value and in a slice.
+        std::string_view const source = R"(module my_library.shapes;
+
+export type_constructor Either(First: Type, Second: Type)
+{
+    return union
+    {
+        first: First;
+        second: Second;
+    };
+}
+
+export type_constructor Pair(T: Type)
+{
+    return struct
+    {
+        first: T = {};
+        second: T = {};
+    };
+}
+
+export using A_either = Either::<Int32, *Point>;
+export using B_either = Either::<C_either, Array_slice::<C_either>>;
+export using C_either = Either::<Point, Pair::<Int16>>;
+export using Int_pair = Pair::<Int16>;
+
+export struct Point
+{
+    x: Float32 = 0.0f32;
+    either: Optional::<*C_either> = null;
+}
+
+export struct Holder
+{
+    either: Either::<Int32, *Point> = { first: 1 };
+}
+
+export function get_either(either: *B_either, other: A_either) -> (result: C_either);
+)";
+
+        iris::Module const header_module = export_and_import("generic_union_round_trip", source, g_geometry_source);
+
+        auto const create_type = [](std::string_view const name) -> iris::Type_reference { return iris::create_custom_type_reference("my_library.shapes", name); };
+
+        iris::Union_declaration const& a_either = iris::c::find_union_declaration(header_module, "A_either");
+        CHECK(a_either.member_names == std::pmr::vector<std::pmr::string>{ "first", "second" });
+        REQUIRE(a_either.member_types.size() == 2);
+        CHECK(a_either.member_types[0] == iris::create_integer_type_type_reference(32, true));
+        CHECK(a_either.member_types[1] == iris::create_pointer_type_type_reference({ create_type("Point") }, false));
+
+        iris::Union_declaration const& b_either = iris::c::find_union_declaration(header_module, "B_either");
+        REQUIRE(b_either.member_types.size() == 2);
+        CHECK(b_either.member_types[0] == create_type("C_either"));
+        CHECK(b_either.member_types[1] == iris::create_array_slice_type_reference({ create_type("C_either") }, false));
+
+        iris::Union_declaration const& c_either = iris::c::find_union_declaration(header_module, "C_either");
+        REQUIRE(c_either.member_types.size() == 2);
+        CHECK(c_either.member_types[1] == create_type("Int_pair"));
+
+        iris::Struct_declaration const& holder = iris::c::find_struct_declaration(header_module, "Holder");
+        REQUIRE(holder.member_types.size() == 1);
+        CHECK(holder.member_types[0] == create_type("A_either"));
+
+        iris::Function_declaration const& get_either = iris::c::find_function_declaration(header_module, "get_either");
+        REQUIRE(get_either.type.input_parameter_types.size() == 2);
+        CHECK(get_either.type.input_parameter_types[1] == create_type("A_either"));
+        REQUIRE(get_either.type.output_parameter_types.size() == 1);
+        CHECK(get_either.type.output_parameter_types[0] == create_type("C_either"));
+    }
+
     static std::string create_tagged_union_header(std::string_view const comment, std::string_view const enum_values, std::string_view const members)
     {
         return std::format(R"(

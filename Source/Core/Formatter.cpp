@@ -569,6 +569,11 @@ namespace iris
             Struct_expression const& value = std::get<Struct_expression>(expression.data);
             add_format_expression_struct(buffer, value, indentation, options);
         }
+        else if (std::holds_alternative<Union_expression>(expression.data))
+        {
+            Union_expression const& value = std::get<Union_expression>(expression.data);
+            add_format_union_declaration(buffer, value.declaration, indentation, options);
+        }
         else if (std::holds_alternative<Tagged_union_expression>(expression.data))
         {
             Tagged_union_expression const& value = std::get<Tagged_union_expression>(expression.data);
@@ -2642,9 +2647,14 @@ namespace iris
         Format_options const& options
     )
     {
-        add_text(buffer, "union ");
-        add_text(buffer, union_declaration.name);
+        add_text(buffer, "union");
+        if (!union_declaration.name.empty())
+        {
+            add_text(buffer, " ");
+            add_text(buffer, union_declaration.name);
+        }
         add_new_line(buffer);
+        add_indentation(buffer, outside_indentation);
         add_text(buffer, "{");
 
         for (std::size_t i = 0; i < union_declaration.member_names.size(); ++i)
@@ -2659,7 +2669,7 @@ namespace iris
             );
             if (member_comment_it != union_declaration.member_comments.end())
             {
-                add_comment(buffer, member_comment_it->comment, 4);
+                add_comment(buffer, member_comment_it->comment, outside_indentation + 4);
                 add_new_line(buffer);
                 add_indentation(buffer, outside_indentation + 4);
             }
@@ -2671,6 +2681,7 @@ namespace iris
         }
 
         add_new_line(buffer);
+        add_indentation(buffer, outside_indentation);
         add_text(buffer, "}");
     }
 

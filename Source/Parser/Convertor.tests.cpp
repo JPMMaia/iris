@@ -728,6 +728,12 @@ var g_f: Constant_array::<Int32, 0x1F> = {};
         test_convertor(input_file);
     }
 
+    TEST_CASE("Converts type_constructor_unions.iris", "[Convertor]")
+    {
+        std::string_view const input_file = "type_constructor_unions.iris";
+        test_convertor(input_file);
+    }
+
     TEST_CASE("Converts using_unions.iris", "[Convertor]")
     {
         std::string_view const input_file = "using_unions.iris";

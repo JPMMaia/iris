@@ -231,6 +231,11 @@ namespace iris
         std::optional<Declaration> const& declaration
     );
 
+    // The union that a type constructor returns, with the types still in terms of its parameters.
+    export Union_declaration const* find_union_of_type_constructor(
+        Type_constructor const& type_constructor
+    );
+
     // The tagged union that a type constructor returns, with the types still in terms of its parameters.
     export Tagged_union_declaration const* find_tagged_union_of_type_constructor(
         Type_constructor const& type_constructor

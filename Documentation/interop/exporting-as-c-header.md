@@ -198,8 +198,8 @@ export using Id = Uint32;
 typedef uint32_t my_library_Id;
 ```
 
-An alias that names an instance of a generic type is exported as a `struct` with the name of the alias. If the instance is
-a tagged union, it is exported [like one](#tagged-unions). An alias of a type that C does not
+An alias that names an instance of a generic type is exported as a `struct` with the name of the alias, or as a `union` if
+the type constructor returns one. If the instance is a tagged union, it is exported [like one](#tagged-unions). An alias of a type that C does not
 have, such as `Soa_array`, is not exported, and using it in an exported function is an error.
 
 ## C Strings

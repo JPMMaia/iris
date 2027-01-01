@@ -351,6 +351,21 @@ namespace iris::execution_engine
                 false
             );
         }
+        else if (std::holds_alternative<Union_expression>(expression.data))
+        {
+            Union_declaration declaration = std::get<Union_expression>(expression.data).declaration;
+
+            if (engine.type_constructor != nullptr)
+            {
+                replace_parameter_types_by_instance_arguments(
+                    declaration,
+                    engine.type_constructor->parameters,
+                    engine.type_instance_arguments
+                );
+            }
+
+            return make_pair(Value_storage{ .data = std::move(declaration) }, false);
+        }
         else if (std::holds_alternative<Tagged_union_expression>(expression.data))
         {
             Tagged_union_declaration declaration = std::get<Tagged_union_expression>(expression.data).declaration;

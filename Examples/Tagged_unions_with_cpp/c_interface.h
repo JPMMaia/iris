@@ -32,6 +32,12 @@ struct My_choice cpp_choose(uint8_t value);
 void cpp_move_particle(struct my_library_shapes_Particle* _Nonnull particle);
 void cpp_fill_wide(struct my_library_shapes_Wide* _Nonnull wide);
 
+uint64_t cpp_size_of_target_or_numbers(void);
+union my_library_shapes_Number cpp_create_number(int32_t value);
+union my_library_shapes_Target_or_numbers cpp_create_numbers(void);
+int64_t cpp_sum_target(union my_library_shapes_Target_or_numbers value);
+float cpp_get_second_with_iris(float value);
+
 #ifdef __cplusplus
 }
 #endif

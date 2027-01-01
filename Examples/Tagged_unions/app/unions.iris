@@ -1,0 +1,48 @@
+module tagged_unions.unions;
+
+// A plain union has no tag, so the code that uses it knows which member was written.
+export type_constructor Either(First: Type, Second: Type)
+{
+    return union
+    {
+        first: First;
+        second: Second;
+    };
+}
+
+export type_constructor Slot(Value_type: Type)
+{
+    return union
+    {
+        value: Value_type;
+        next_free: Uint32;
+        pair: Either::<Value_type, Int64>;
+        history: Constant_array::<Either::<Value_type, Int32>, 3>;
+    };
+}
+
+export using Number = Either::<Int32, Float32>;
+
+export struct Settings
+{
+    number: Number = { first: 3 };
+    slot: Slot::<Int16> = { next_free: 7u32 };
+}
+
+export function create_number(value: Int32) -> (number: Either::<Int32, Float32>)
+{
+    return { first: value };
+}
+
+export function set_second(number: *mutable Number, value: Float32) -> ()
+{
+    number->second = value;
+}
+
+export function_constructor get_first(First: Type, Second: Type)
+{
+    return function (either: *Either::<First, Second>) -> (first: First)
+    {
+        return either->first;
+    };
+}

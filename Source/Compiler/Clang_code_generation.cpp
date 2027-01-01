@@ -2435,6 +2435,10 @@ namespace iris::compiler
         if (location != clang_declarations.struct_declarations.end())
             return location->second;
 
+        auto const union_location = clang_declarations.union_declarations.find(instance_name);
+        if (union_location != clang_declarations.union_declarations.end())
+            return union_location->second;
+
         Declaration_instance_storage const storage = instantiate_type_instance(declaration_database, type_instance);
 
         auto const create_struct = [&](Struct_declaration const& struct_declaration) -> clang::RecordDecl*
@@ -2466,6 +2470,17 @@ namespace iris::compiler
             clang::RecordDecl* const record_declaration = create_struct(struct_declaration);
             ensure_member_types(struct_declaration.member_types);
             set_clang_struct_definition(clang_ast_context, *record_declaration, struct_declaration, declaration_database, clang_declaration_database);
+            return record_declaration;
+        }
+
+        if (std::holds_alternative<Union_declaration>(storage.data))
+        {
+            Union_declaration const& union_declaration = std::get<Union_declaration>(storage.data);
+
+            clang::RecordDecl* const record_declaration = create_on_demand_clang_union_declaration(clang_ast_context, module_name, union_declaration);
+            clang_declarations.union_declarations.emplace(union_declaration.name, record_declaration);
+            ensure_member_types(union_declaration.member_types);
+            add_clang_union_definition(clang_declarations.union_declarations, clang_ast_context, union_declaration, declaration_database, clang_declaration_database);
             return record_declaration;
         }
 
@@ -3271,10 +3286,14 @@ namespace iris::compiler
                 return std::nullopt;
 
             auto const struct_location = module_location->second.struct_declarations.find(mangled_name);
-            if (struct_location == module_location->second.struct_declarations.end())
-                return std::nullopt;
+            if (struct_location != module_location->second.struct_declarations.end())
+                return clang_ast_context.getCanonicalTypeDeclType(struct_location->second);
 
-            return clang_ast_context.getCanonicalTypeDeclType(struct_location->second);
+            auto const union_location = module_location->second.union_declarations.find(mangled_name);
+            if (union_location != module_location->second.union_declarations.end())
+                return clang_ast_context.getCanonicalTypeDeclType(union_location->second);
+
+            return std::nullopt;
         }
         else if (std::holds_alternative<iris::Custom_type_reference>(type_reference.data))
         {

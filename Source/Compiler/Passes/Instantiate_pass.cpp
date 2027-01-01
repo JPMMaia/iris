@@ -63,6 +63,16 @@ namespace iris::compiler
             for (iris::Type_reference& member_type : added_struct.member_types)
                 iris::visit_type_references_recursively(member_type, replace_nested_type_instances);
         }
+        else if (std::holds_alternative<Union_declaration>(storage.data))
+        {
+            instanced_declarations.union_declarations.push_back(std::move(std::get<Union_declaration>(storage.data)));
+
+            Union_declaration& added_union = instanced_declarations.union_declarations.back();
+            add_union_declaration(declaration_database, module_name, false, added_union);
+
+            for (iris::Type_reference& member_type : added_union.member_types)
+                iris::visit_type_references_recursively(member_type, replace_nested_type_instances);
+        }
         else if (std::holds_alternative<Tagged_union_declaration>(storage.data))
         {
             instanced_declarations.tagged_union_declarations.push_back(std::move(std::get<Tagged_union_declaration>(storage.data)));

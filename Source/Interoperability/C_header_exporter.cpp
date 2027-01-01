@@ -60,6 +60,9 @@ namespace iris::c
         if (std::holds_alternative<iris::Tagged_union_declaration>(storage.data))
             return iris::get_data_member_types(std::get<iris::Tagged_union_declaration>(storage.data));
 
+        if (std::holds_alternative<iris::Union_declaration>(storage.data))
+            return std::get<iris::Union_declaration>(storage.data).member_types;
+
         return std::get<iris::Struct_declaration>(storage.data).member_types;
     }
 
@@ -201,7 +204,7 @@ namespace iris::c
 
         if (!declaration.type.empty() && std::holds_alternative<iris::Type_instance>(declaration.type[0].data))
         {
-            // This alias is written as a struct, so the types of its members come first.
+            // This alias is written as a struct or a union, so the types of its members come first.
             iris::Declaration_instance_storage const storage = iris::instantiate_type_instance(declaration_database, std::get<iris::Type_instance>(declaration.type[0].data));
             for (iris::Type_reference const& member_type : get_instance_member_types(storage))
                 add_type_reference_declaration(sorted_declarations, declaration_database, core_module, member_type);
@@ -546,6 +549,18 @@ namespace iris::c
         stream << " */\n";
     }
 
+    // An alias of a type instance has the keyword of what its type constructor returns.
+    static std::string_view get_type_instance_keyword(iris::Declaration_database const& declaration_database, iris::Type_instance const& type_instance)
+    {
+        iris::Custom_type_reference const& type_constructor = type_instance.type_constructor;
+        std::optional<iris::Declaration> const declaration = iris::find_declaration(declaration_database, type_constructor.module_reference.name, type_constructor.name);
+        bool const is_union =
+            declaration.has_value() &&
+            std::holds_alternative<iris::Type_constructor const*>(declaration->data) &&
+            iris::find_union_of_type_constructor(*std::get<iris::Type_constructor const*>(declaration->data)) != nullptr;
+        return is_union ? "union" : "struct";
+    }
+
     static std::optional<std::string_view> get_declaration_type(iris::Declaration const& declaration)
     {
         if (std::holds_alternative<Struct_declaration const*>(declaration.data))
@@ -739,7 +754,7 @@ namespace iris::c
         return std::ranges::all_of(element_types, is_c_array_slice_element_type);
     }
 
-    // An alias that names a type instance is a struct in C. Every other alias is a typedef, unless it names a
+    // An alias that names a type instance is a struct or a union in C. Every other alias is a typedef, unless it names a
     // type that C does not have.
     static bool is_c_typedef(iris::Declaration_database const& declaration_database, iris::Alias_type_declaration const& declaration)
     {
@@ -1020,7 +1035,7 @@ namespace iris::c
             {
                 iris::Alias_type_declaration const& alias_type_declaration = *std::get<iris::Alias_type_declaration const*>(declaration->data);
                 if (!alias_type_declaration.type.empty() && std::holds_alternative<iris::Type_instance>(alias_type_declaration.type[0].data))
-                    stream << "struct ";
+                    stream << get_type_instance_keyword(declaration_database, std::get<iris::Type_instance>(alias_type_declaration.type[0].data)) << " ";
                 else if (!is_c_typedef(declaration_database, alias_type_declaration))
                     throw Export_error{ std::format("Cannot export the type '{}' to a C header.", data.name), std::nullopt };
             }
@@ -1081,7 +1096,7 @@ namespace iris::c
         else if (std::holds_alternative<iris::Type_instance>(type_reference.data))
         {
             iris::Type_instance const& data = std::get<iris::Type_instance>(type_reference.data);
-            stream << "struct ";
+            stream << get_type_instance_keyword(declaration_database, data) << " ";
             write_c_type_instance_name(stream, declaration_database, data);
 
             if (variable_name.has_value())
@@ -1426,6 +1441,23 @@ namespace iris::c
                     return;
                 }
 
+                if (std::holds_alternative<iris::Union_declaration>(storage.data))
+                {
+                    iris::Union_declaration const& instantiated = std::get<iris::Union_declaration>(storage.data);
+                    write_c_struct_or_union_declaration(
+                        stream,
+                        declaration_database,
+                        "union",
+                        core_module_name,
+                        alias_type_declaration.name,
+                        std::nullopt,
+                        instantiated.member_names,
+                        instantiated.member_types,
+                        {}
+                    );
+                    return;
+                }
+
                 iris::Struct_declaration const& instantiated = std::get<iris::Struct_declaration>(storage.data);
                 write_c_struct_or_union_declaration(
                     stream,
@@ -1566,8 +1598,12 @@ namespace iris::c
             if (!name.has_value())
                 return std::nullopt;
 
-            // The struct of an alias to a type instance is written without the unique name of the alias.
+            // The struct or union of an alias to a type instance is written without the unique name of the alias.
             bool const is_alias = std::holds_alternative<iris::Alias_type_declaration const*>(declaration.data);
+            std::string_view const keyword =
+                is_alias ?
+                get_type_instance_keyword(declaration_database, std::get<iris::Type_instance>(std::get<iris::Alias_type_declaration const*>(declaration.data)->type[0].data)) :
+                get_declaration_type(declaration).value_or("");
             std::optional<std::string_view> const unique_name = is_alias ? std::nullopt : iris::get_declaration_unique_name(declaration);
 
             String_stream name_stream;
@@ -1575,7 +1611,7 @@ namespace iris::c
 
             return Own_declaration
             {
-                .keyword = is_alias ? std::string_view{"struct"} : get_declaration_type(declaration).value_or(""),
+                .keyword = keyword,
                 .name = name.value(),
                 .unique_name = unique_name.has_value() ? std::optional<std::pmr::string>{unique_name.value()} : std::nullopt,
                 .c_name = std::pmr::string{name_stream.view()},
@@ -1601,7 +1637,7 @@ namespace iris::c
             return get_own_declaration(declaration.value());
         }
 
-        // An alias is only a struct in C if it names a type instance.
+        // An alias is only a struct or a union in C if it names a type instance.
         static std::optional<std::string_view> get_c_declaration_name(iris::Declaration const& declaration)
         {
             if (std::holds_alternative<iris::Alias_type_declaration const*>(declaration.data))

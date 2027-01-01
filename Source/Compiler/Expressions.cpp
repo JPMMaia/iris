@@ -1637,6 +1637,19 @@ namespace iris::compiler
                                     );
                                 }
                             }
+                            else if (std::holds_alternative<Union_declaration const*>(underlying_declaration.value().data))
+                            {
+                                if (left_hand_side.value != nullptr)
+                                {
+                                    return create_access_union_member(
+                                        left_hand_side,
+                                        expression.member_name,
+                                        underlying_declaration->module_name,
+                                        *std::get<Union_declaration const*>(underlying_declaration.value().data),
+                                        parameters
+                                    );
+                                }
+                            }
                         }
                     }
                     else if (std::holds_alternative<Enum_declaration const*>(declaration_value.data))

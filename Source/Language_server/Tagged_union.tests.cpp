@@ -102,6 +102,15 @@ type_constructor Result(T: Type)
         value: T;
     };
 }
+
+type_constructor Either(T: Type)
+{
+    return union
+    {
+        number: Int32;
+        other: T;
+    };
+}
 )";
 
         std::vector<std::string> get_completions(std::string_view const text)
@@ -241,6 +250,17 @@ type_constructor Result(T: Type)
         CHECK(get_definition("function run() -> ()\n{\n    var shape: Shape = { bo$x: {} };\n}\n") == "box: Box;");
         CHECK(get_definition("function run(result: Result::<Int32>) -> ()\n{\n    var value = result.val$ue;\n}\n") == "value: T;");
         CHECK(get_definition("function run(shape: Shape) -> ()\n{\n    switch shape\n    {\n    case Shape.circle as radius:\n        var copy = radi$us;\n    default:\n    }\n}\n") == "case Shape.circle as radius:");
+    }
+
+    TEST_CASE("Finds the members of the unions of type constructors", "[Language_server][Union]")
+    {
+        std::vector<std::string> const members{ "number", "other" };
+        CHECK(get_completions("function run(either: Either::<Box>) -> ()\n{\n    var value = either.$;\n}\n") == members);
+        CHECK(get_completions("function run(either: *Either::<Box>) -> ()\n{\n    var value = either->$;\n}\n") == members);
+        CHECK(get_completions("function run() -> ()\n{\n    var either: Either::<Box> = {$};\n}\n") == members);
+
+        CHECK(get_definition("function run(either: Either::<Box>) -> ()\n{\n    var value = either.oth$er;\n}\n") == "other: T;");
+        CHECK(get_definition("function run() -> ()\n{\n    var either: Either::<Box> = { oth$er: {} };\n}\n") == "other: T;");
     }
 
     TEST_CASE("Adds the missing cases of a switch", "[Language_server][Code_action][Tagged_union]")

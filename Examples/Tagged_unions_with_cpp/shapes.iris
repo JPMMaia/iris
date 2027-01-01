@@ -63,6 +63,24 @@ export tagged_union Value
     shape: Shape;
 }
 
+export type_constructor Either(First: Type, Second: Type)
+{
+    return union
+    {
+        first: First;
+        second: Second;
+    };
+}
+
+// C has no type constructors, so these are unions with the names of the aliases.
+export using Number = Either::<Int32, Float32>;
+export using Target_or_numbers = Either::<Target, Array_slice::<Number>>;
+
+export function get_second(number: Number) -> (second: Float32)
+{
+    return number.second;
+}
+
 export struct Scene
 {
     first: Shape = {};

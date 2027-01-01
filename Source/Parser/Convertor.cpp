@@ -1932,7 +1932,7 @@ namespace iris::parser
     {
         iris::Union_declaration output = {};
         
-        std::optional<Parse_node> const name_node = get_child_node(tree, node, 1);
+        std::optional<Parse_node> const name_node = get_child_node(tree, node, "Union_name");
         if (name_node.has_value())
         {
             output.name = create_string(get_node_value(tree, name_node.value()), output_allocator);
@@ -1950,7 +1950,7 @@ namespace iris::parser
 
         std::pmr::vector<Indexed_comment> member_comments{temporaries_allocator};
 
-        std::optional<Parse_node> const members_node = get_child_node(tree, node, 2);
+        std::optional<Parse_node> const members_node = get_child_node(tree, node, "Union_members");
         if (members_node.has_value())
         {
             std::pmr::vector<Parse_node> const member_nodes = get_child_nodes(tree, members_node.value(), temporaries_allocator);
@@ -2319,6 +2319,13 @@ namespace iris::parser
         else if (expression_type == "Expression_struct")
         {
             expression.data = node_to_expression_struct(statement, module_info, tree, expression_node, output_allocator, temporaries_allocator);
+        }
+        else if (expression_type == "Expression_union")
+        {
+            expression.data = iris::Union_expression
+            {
+                .declaration = node_to_union_declaration(module_info, tree, expression_node, std::nullopt, std::nullopt, output_allocator, temporaries_allocator),
+            };
         }
         else if (expression_type == "Expression_tagged_union")
         {

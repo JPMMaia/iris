@@ -5,6 +5,7 @@ import tagged_unions.allocator as allocator;
 import tagged_unions.names as names;
 import tagged_unions.result as result;
 import tagged_unions.shapes as shapes;
+import tagged_unions.unions as unions;
 
 enum Command_kind
 {
@@ -172,6 +173,42 @@ function test_reflection() -> ()
     check(@member_count::<shapes.Shape>() == 2u64);
     check(@get_type_kind::<shapes.Shape>() == Type_kind.Tagged_union);
     check(@get_type_kind::<result.Parse_result>() == Type_kind.Tagged_union);
+}
+
+@test
+function test_type_constructor_of_union() -> ()
+{
+    mutable number: unions.Number = { first: 5 };
+    var copy = number;
+    unions.set_second(&number, 1.0f32);
+    check(number.second == 1.0f32);
+    // The members share their bytes.
+    check(number.first == 0x3f800000);
+    check(copy.first == 5);
+
+    number = unions.create_number(8);
+    check(unions.get_first::<Int32, Float32>(&number) == 8);
+
+    var settings: unions.Settings = {};
+    check(settings.number.first == 3);
+    check(settings.slot.next_free == 7u32);
+
+    var slot: unions.Slot::<Int16> = { history: [{ second: 1 }, { second: 20 }, { first: 300i16 }] };
+    var slots: Constant_array::<unions.Slot::<Int16>, 2> = [slot, { pair: { second: 4i64 } }];
+    check(slots[0].history[1].second == 20);
+    check(slots[1].pair.second == 4i64);
+}
+
+@test
+function test_reflection_of_type_constructor_of_union() -> ()
+{
+    check(@size_of::<unions.Slot::<Int16>>() == 16u64);
+    check(@get_type_kind::<unions.Number>() == Type_kind.Union);
+    check(@member_count::<unions.Slot::<Int16>>() == 4u64);
+    check(@member_offset::<unions.Number>(1u64) == 0u64);
+
+    var number: unions.Either::<Int32, Float32> = { first: 6 };
+    check(@member_access::<unions.Number>(number, 0u64) == 6);
 }
 
 // Reads the member that is not active, so the program stops with a message.

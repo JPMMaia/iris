@@ -406,6 +406,104 @@ function leak(view: Box::<Soa_array_view::<owned Particle>>) -> ()
         );
     }
 
+    TEST_CASE("Ownership rejects unions of type constructors that own memory", "[Validation][Ownership]")
+    {
+        static constexpr std::string_view message = "The union member 'first' of 'Either::<*owned Int32, Int32>' cannot own memory. Use a type argument without 'owned'.";
+
+        std::string const declarations = R"(
+type_constructor Either(First: Type, Second: Type)
+{
+    return union
+    {
+        first: First;
+        second: Second;
+    };
+}
+type_constructor Box(T: Type)
+{
+    return struct
+    {
+        value: Optional::<*Either::<T, Int32>> = null;
+    };
+}
+function_constructor use(T: Type)
+{
+    return function () -> ()
+    {
+        var either: Either::<T, Int32> = { second: 1 };
+    };
+}
+)";
+
+        test_ownership(declarations + R"(
+using Number = Either::<*Int32, Int32>;
+using Owner = Either::<*owned Int32, Int32>;
+function run(box: Box::<*owned Int32>, borrowed: Box::<*Int32>, slice: Array_slice::<Either::<*owned Int32, Int32>>) -> ()
+{
+}
+)",
+            {
+                std::format("26: {}", message),
+                std::format("27: {}", message),
+                std::format("27: {}", message),
+            }
+        );
+
+        // The function constructor does not know its type arguments until it is used.
+        test_ownership(declarations + R"(
+function run() -> ()
+{
+    use::<*Int32>();
+    use::<*owned Int32>();
+}
+)",
+            { std::format("21: {}", message) }
+        );
+
+        // Every member leads to the other type, so visiting a type more than once would take forever.
+        test_ownership(R"(
+type_constructor Odd(T: Type)
+{
+    return struct
+    {
+        a: Optional::<*Even::<T>> = null;
+        b: Optional::<*Even::<T>> = null;
+        c: Optional::<*Even::<T>> = null;
+        value: Optional::<T> = {};
+    };
+}
+type_constructor Even(T: Type)
+{
+    return struct
+    {
+        a: Optional::<*Odd::<T>> = null;
+        b: Optional::<*Odd::<T>> = null;
+        c: Optional::<*Odd::<T>> = null;
+    };
+}
+function run(odd: *Odd::<*owned Int32>) -> ()
+{
+}
+)", {});
+
+        test_ownership(R"(
+type_constructor Always(T: Type)
+{
+    return union
+    {
+        value: *owned T;
+        other: Int32;
+        other: T;
+    };
+}
+)",
+            {
+                "6: The union member 'Always.value' cannot own memory. Use a type without 'owned'.",
+                "8: Duplicate union member name 'Always.other'.",
+            }
+        );
+    }
+
     // ---- Moves ----
 
     TEST_CASE("Ownership rejects using a variable after it was moved", "[Validation][Ownership]")

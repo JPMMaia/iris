@@ -1113,6 +1113,54 @@ function replaces(result: *mutable Result::<Int32, Int8>) -> ()
         );
     }
 
+    TEST_CASE("Type constructors can return unions", "[Validation][Union]")
+    {
+        static constexpr std::string_view declarations = R"(
+type_constructor Either(First: Type, Second: Type)
+{
+    return union
+    {
+        first: First;
+        second: Second;
+    };
+}
+using Number = Either::<Int32, Float32>;
+)";
+
+        test_accepted_tagged_union(std::string{declarations} + R"(
+struct Holder
+{
+    number: Number = { first: 1 };
+    nested: Either::<Either::<Int8, Int16>, Optional::<Either::<Int8, Int16>>> = {};
+}
+var g_number: Number = { second: 2.0f32 };
+function read(holder: *mutable Holder, number: Either::<Int32, Float32>) -> (result: Int32)
+{
+    holder->number = number;
+    holder->nested.first.second = 2i16;
+    var pointer = &holder->number;
+    return pointer->first + (*pointer).first + g_number.first;
+}
+)");
+
+        test_tagged_union(std::string{declarations} + R"(
+function run(number: Number, pointer: *Either::<Int32, Float32>) -> (result: Int32)
+{
+    var a: Number = { third: 1 };
+    var b: Either::<Int32, Float32> = { first: 1.0f32 };
+    var c = number.third;
+    return pointer->second;
+}
+)",
+            {
+                "14: 'Number.third' does not exist.",
+                "15: Cannot assign value of type 'Float32' to member 'Either::<Int32, Float32>.first' of type 'Int32'.",
+                "16: Member 'third' does not exist in the type 'Number'.",
+                "17: Function 'run' expects a return value of type 'Int32', but 'Float32' was provided.",
+            }
+        );
+    }
+
     TEST_CASE("The tagged union of a type constructor is checked where it is declared", "[Validation][Tagged_union]")
     {
         test_tagged_union(R"(

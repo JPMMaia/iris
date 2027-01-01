@@ -1,0 +1,13 @@
+module Type_constructor_unions;
+
+export type_constructor Either(First: Type, Second: Type)
+{
+    return union
+    {
+        // The first one
+        first: First;
+        second: Array_slice::<Second>;
+    };
+}
+
+using Number = Either::<Int32, Float32>;

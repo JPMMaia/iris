@@ -84,6 +84,20 @@ function test_cpp_calls_iris_with_tagged_unions() -> ()
     check(c_interface.cpp_move_right_with_iris(8i64) == 923i64);
 }
 
+@test
+function test_generic_unions_with_cpp() -> ()
+{
+    check(c_interface.cpp_size_of_target_or_numbers() == @size_of::<shapes.Target_or_numbers>());
+    check(c_interface.cpp_create_number(12).first == 12);
+
+    var numbers = c_interface.cpp_create_numbers();
+    check(numbers.second.length == 2u64);
+    check(numbers.second[1].first == 20);
+
+    check(c_interface.cpp_sum_target({ first: { z: 10i64 } }) == 13i64);
+    check(c_interface.cpp_get_second_with_iris(2.5f32) == 2.5f32);
+}
+
 // It aborts, because the switch has no case for the tag.
 @test
 function test_unknown_tag_aborts() -> ()

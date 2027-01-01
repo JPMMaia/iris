@@ -2233,6 +2233,10 @@ namespace iris::compiler
                                         return struct_declaration.member_types[member_index];
                                     }
                                 }
+                                else if (std::holds_alternative<iris::Union_declaration>(storage.data))
+                                {
+                                    return get_declaration_member_type(Declaration{ .data = &std::get<iris::Union_declaration>(storage.data) }, member.member_name);
+                                }
                                 else if (std::holds_alternative<iris::Tagged_union_declaration>(storage.data))
                                 {
                                     return get_member_type(std::get<iris::Tagged_union_declaration>(storage.data), member.member_name);
@@ -3111,6 +3115,12 @@ namespace iris::compiler
                         };
                     }
                 }
+                else if (std::holds_alternative<iris::Union_declaration>(storage.data))
+                {
+                    std::optional<Type_reference> member_type = get_declaration_member_type(Declaration{ .data = &std::get<iris::Union_declaration>(storage.data) }, data.member_name);
+                    if (member_type.has_value())
+                        return create_type_info(std::move(member_type), type_info->is_mutable);
+                }
                 else if (std::holds_alternative<iris::Tagged_union_declaration>(storage.data))
                 {
                     bool const is_type_name = is_tagged_union_type_name(declaration_database, module_name, scope, statement, data.expression);
@@ -3183,26 +3193,17 @@ namespace iris::compiler
         {
             Type_instance const& type_instance = std::get<iris::Type_instance>(type_reference.value().data);
             Declaration_instance_storage const storage = instantiate_type_instance(declaration_database, type_instance);
-            if (std::holds_alternative<iris::Struct_declaration>(storage.data))
+            bool const is_struct = std::holds_alternative<iris::Struct_declaration>(storage.data);
+            if (is_struct || std::holds_alternative<iris::Union_declaration>(storage.data))
             {
-                Struct_declaration const& struct_declaration = std::get<iris::Struct_declaration>(storage.data);
-                
-                auto const location = std::find_if(
-                    struct_declaration.member_names.begin(),
-                    struct_declaration.member_names.end(),
-                    [&](std::pmr::string const& member_name) -> bool {
-                        return member_name == data.member_name;
-                    }
-                );
-                if (location != struct_declaration.member_names.end())
-                {
-                    std::size_t const member_index = std::distance(struct_declaration.member_names.begin(), location);
-                    return Type_info
-                    {
-                        .type = struct_declaration.member_types[member_index],
-                        .is_mutable = type_info->is_mutable,
-                    };
-                }
+                Declaration const instance_declaration =
+                    is_struct ?
+                    Declaration{ .data = &std::get<iris::Struct_declaration>(storage.data) } :
+                    Declaration{ .data = &std::get<iris::Union_declaration>(storage.data) };
+
+                std::optional<Type_reference> member_type = get_declaration_member_type(instance_declaration, data.member_name);
+                if (member_type.has_value())
+                    return create_type_info(std::move(member_type), type_info->is_mutable);
 
                 // If member is not found, then try to find function in the module
                 iris::Type_reference const& custom_type_reference = create_custom_type_reference(type_instance.type_constructor.module_reference.name, data.member_name);
@@ -4146,6 +4147,12 @@ namespace iris::compiler
                         .is_mutable = pointer_type.is_mutable,
                     };
                 }
+            }
+            else if (std::holds_alternative<iris::Union_declaration>(storage.data))
+            {
+                std::optional<Type_reference> member_type = get_declaration_member_type(Declaration{ .data = &std::get<iris::Union_declaration>(storage.data) }, data.member_name);
+                if (member_type.has_value())
+                    return create_type_info(std::move(member_type), pointer_type.is_mutable);
             }
             else if (std::holds_alternative<iris::Tagged_union_declaration>(storage.data))
             {

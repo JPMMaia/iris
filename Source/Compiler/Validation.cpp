@@ -1116,6 +1116,13 @@ namespace iris::compiler
         return {};
     }
 
+    static std::pmr::vector<iris::compiler::Diagnostic> validate_type_instance(
+        iris::Module const& core_module,
+        iris::Type_reference const& type,
+        Declaration_database const& declaration_database,
+        std::pmr::polymorphic_allocator<> const& temporaries_allocator
+    );
+
     struct Function_instance_request
     {
         Instance_call_key key;
@@ -1279,6 +1286,19 @@ namespace iris::compiler
                 true
             );
             diagnostics.insert(diagnostics.end(), instance_diagnostics.begin(), instance_diagnostics.end());
+
+            // The types that the module writes are checked with its declarations, before the type arguments are known.
+            auto const process_type_reference = [&](iris::Type_reference const& type) -> bool
+            {
+                if (std::holds_alternative<iris::Type_instance>(type.data))
+                {
+                    std::pmr::vector<iris::compiler::Diagnostic> const type_diagnostics = validate_type_instance(*constructor_module, type, declaration_database, temporaries_allocator);
+                    diagnostics.insert(diagnostics.end(), type_diagnostics.begin(), type_diagnostics.end());
+                }
+                return false;
+            };
+            iris::visit_type_references_recursively(instance.declaration, process_type_reference);
+            iris::visit_type_references_recursively(instance.definition, process_type_reference);
 
             add_function_instance_requests(requests, *constructor_module, instance.declaration, instance.definition, request.depth + 1, declaration_database, temporaries_allocator);
         }
@@ -1518,6 +1538,123 @@ namespace iris::compiler
         return {};
     }
 
+    struct Owning_union_member
+    {
+        iris::Type_instance type_instance;
+        std::pmr::string member_name;
+    };
+
+    // Looks for an instance of a type constructor that returns a union, where a type argument makes a member own memory.
+    // It can be the type itself, or an instance that its members use.
+    static std::optional<Owning_union_member> find_owning_union_member(
+        Declaration_database const& declaration_database,
+        iris::Type_instance const& type_instance,
+        std::pmr::unordered_set<std::pmr::string>& visited,
+        std::uint32_t const depth
+    )
+    {
+        // An instance that uses itself with a larger type every time never finishes.
+        if (depth > 16)
+            return std::nullopt;
+
+        if (!visited.insert(mangle_type_instance_name(type_instance)).second)
+            return std::nullopt;
+
+        // What a type constructor owns without its type arguments is reported where it is declared.
+        bool const has_owned_argument = std::any_of(type_instance.arguments.begin(), type_instance.arguments.end(), [&](iris::Statement const& argument) -> bool
+        {
+            return std::any_of(argument.expressions.begin(), argument.expressions.end(), [&](iris::Expression const& expression) -> bool
+            {
+                return std::holds_alternative<iris::Type_expression>(expression.data) && is_owned_type(declaration_database, std::get<iris::Type_expression>(expression.data).type);
+            });
+        });
+        if (!has_owned_argument)
+            return std::nullopt;
+
+        iris::Custom_type_reference const& type_constructor = type_instance.type_constructor;
+        std::optional<Declaration> const declaration = find_declaration(declaration_database, type_constructor.module_reference.name, type_constructor.name);
+        if (!declaration.has_value() || !std::holds_alternative<iris::Type_constructor const*>(declaration->data))
+            return std::nullopt;
+        if (std::get<iris::Type_constructor const*>(declaration->data)->parameters.size() != type_instance.arguments.size())
+            return std::nullopt;
+
+        Declaration_instance_storage const storage = instantiate_type_instance(declaration_database, type_instance);
+
+        std::optional<Owning_union_member> output;
+        auto const process_members = [&](std::span<iris::Type_reference const> const member_types) -> void
+        {
+            for (iris::Type_reference const& member_type : member_types)
+            {
+                iris::visit_type_references_recursively(member_type, [&](iris::Type_reference const& nested_type) -> bool
+                {
+                    if (!output.has_value() && std::holds_alternative<iris::Type_instance>(nested_type.data))
+                        output = find_owning_union_member(declaration_database, std::get<iris::Type_instance>(nested_type.data), visited, depth + 1);
+                    return output.has_value();
+                });
+            }
+        };
+
+        if (std::holds_alternative<iris::Struct_declaration>(storage.data))
+        {
+            process_members(std::get<iris::Struct_declaration>(storage.data).member_types);
+        }
+        else if (std::holds_alternative<iris::Tagged_union_declaration>(storage.data))
+        {
+            process_members(get_data_member_types(std::get<iris::Tagged_union_declaration>(storage.data)));
+        }
+        else if (std::holds_alternative<iris::Union_declaration>(storage.data))
+        {
+            iris::Union_declaration const& union_declaration = std::get<iris::Union_declaration>(storage.data);
+            for (std::size_t member_index = 0; member_index < union_declaration.member_types.size(); ++member_index)
+            {
+                if (is_owned_type(declaration_database, union_declaration.member_types[member_index]))
+                    return Owning_union_member{ .type_instance = type_instance, .member_name = union_declaration.member_names[member_index] };
+            }
+
+            process_members(union_declaration.member_types);
+        }
+
+        return output;
+    }
+
+    static std::pmr::vector<iris::compiler::Diagnostic> validate_type_instance(
+        iris::Module const& core_module,
+        iris::Type_reference const& type,
+        Declaration_database const& declaration_database,
+        std::pmr::polymorphic_allocator<> const& temporaries_allocator
+    )
+    {
+        std::pmr::unordered_set<std::pmr::string> visited{temporaries_allocator};
+        std::optional<Owning_union_member> const owning_member = find_owning_union_member(declaration_database, std::get<iris::Type_instance>(type.data), visited, 0);
+        if (!owning_member.has_value())
+            return {};
+
+        // In `Box::<Either::<*owned Int32, Int32>>`, the argument is a type of its own, which is reported there.
+        bool const is_in_arguments = iris::visit_type_references_recursively(type, [&](iris::Type_reference const& nested_type) -> bool
+        {
+            return &nested_type != &type && std::holds_alternative<iris::Type_instance>(nested_type.data) && std::get<iris::Type_instance>(nested_type.data) == owning_member->type_instance;
+        });
+        if (is_in_arguments)
+            return {};
+
+        // Nothing says which member of a union is the active one, so nothing can say who owns the memory.
+        std::optional<iris::compiler::Diagnostic> diagnostic = create_memory_safety_diagnostic(
+            core_module,
+            Scope{},
+            declaration_database,
+            type.source_range,
+            std::format(
+                "The union member '{}' of '{}' cannot own memory. Use a type argument without 'owned'.",
+                owning_member->member_name,
+                iris::format_type_reference(core_module.dependencies, iris::Type_reference{ .data = owning_member->type_instance }, temporaries_allocator, temporaries_allocator)
+            )
+        );
+        if (!diagnostic.has_value())
+            return {};
+
+        return { std::move(diagnostic.value()) };
+    }
+
     std::pmr::vector<iris::compiler::Diagnostic> validate_type_reference(
         iris::Module const& core_module,
         iris::Type_reference const& type,
@@ -1525,6 +1662,16 @@ namespace iris::compiler
         std::pmr::polymorphic_allocator<> const& temporaries_allocator
     )
     {
+        if (std::holds_alternative<iris::Type_instance>(type.data))
+        {
+            return validate_type_instance(
+                core_module,
+                type,
+                declaration_database,
+                temporaries_allocator
+            );
+        }
+
         if (is_custom_type_reference(type))
         {   
             return validate_custom_type_reference(
@@ -1988,6 +2135,23 @@ namespace iris::compiler
         auto const process_type_constructor = [&](Type_constructor const& declaration) -> void
         {
             process_declaration_name(declaration.name, declaration.source_location);
+
+            Union_declaration const* const union_declaration = find_union_of_type_constructor(declaration);
+            if (union_declaration != nullptr)
+            {
+                Union_declaration named_union = *union_declaration;
+                named_union.name = declaration.name;
+                named_union.source_location = declaration.source_location;
+
+                std::pmr::vector<iris::compiler::Diagnostic> const declaration_diagnostics = validate_union_declaration(
+                    core_module,
+                    named_union,
+                    declaration_database,
+                    temporaries_allocator
+                );
+                diagnostics.insert(diagnostics.end(), declaration_diagnostics.begin(), declaration_diagnostics.end());
+                return;
+            }
 
             Tagged_union_declaration const* const tagged_union = find_tagged_union_of_type_constructor(declaration);
             if (tagged_union == nullptr)

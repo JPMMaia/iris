@@ -4,7 +4,7 @@ sidebar_position: 2
 
 # Type Constructors
 
-A **type constructor** is a compile-time function that generates a new struct or tagged union type.
+A **type constructor** is a compile-time function that generates a new struct, union or tagged union type.
 
 ## Declaration
 
@@ -21,7 +21,7 @@ export type_constructor Dynamic_array(element_type: Type)
 ```
 
 - The parameter `element_type: Type` is resolved at compile time.
-- The body returns a `struct` or `tagged_union` expression.
+- The body returns a `struct`, `union` or `tagged_union` expression.
 
 ## Instantiation — Explicit Type Arguments
 
@@ -77,10 +77,30 @@ function value_or_zero(result: Result::<Int32, C_string>) -> (value: Int32)
 }
 ```
 
+## Unions
+
+A type constructor can also return a plain [union](../language/structs-enums-unions.md#unions):
+
+```iris
+export type_constructor Slot(Value_type: Type)
+{
+    return union
+    {
+        value: Value_type;
+        next_free: Uint32;
+    };
+}
+
+var slot: Slot::<Float64> = { next_free: 3u32 };
+```
+
+The rules are the ones of every plain union. It does not know which member is active, so the code that uses it must know,
+and its members cannot own memory. That also counts for the type arguments: `Slot::<*owned Int32>` is an error.
+
 ## Key Properties
 
 | Feature | Behaviour |
 |---|---|
 | Instantiation | At compile time — each unique type argument combination creates a new, distinct type |
-| Memory layout | Identical to a hand-written struct with the concrete types substituted |
+| Memory layout | Identical to a hand-written type with the concrete types substituted |
 | `using` alias | Can alias any instantiation to a shorter name |

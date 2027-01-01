@@ -912,6 +912,22 @@ namespace iris
         return nullptr;
     }
 
+    Union_declaration const* find_union_of_type_constructor(
+        Type_constructor const& type_constructor
+    )
+    {
+        for (Statement const& statement : type_constructor.statements)
+        {
+            for (Expression const& expression : statement.expressions)
+            {
+                if (std::holds_alternative<Union_expression>(expression.data))
+                    return &std::get<Union_expression>(expression.data).declaration;
+            }
+        }
+
+        return nullptr;
+    }
+
     std::shared_ptr<Tagged_union_declaration const> find_tagged_union(
         Declaration_database const& database,
         Type_reference const& type_reference
@@ -1313,6 +1329,15 @@ namespace iris
             return Declaration_instance_storage{.data = struct_declaration};
         }
 
+        if (std::holds_alternative<Union_declaration>(created_declaration.data))
+        {
+            Union_declaration union_declaration = std::get<Union_declaration>(created_declaration.data);
+            union_declaration.name = mangle_type_instance_name(type_instance);
+            union_declaration.unique_name = union_declaration.name;
+
+            return Declaration_instance_storage{.data = std::move(union_declaration)};
+        }
+
         if (std::holds_alternative<Tagged_union_declaration>(created_declaration.data))
         {
             Tagged_union_declaration tagged_union_declaration = std::get<Tagged_union_declaration>(created_declaration.data);
@@ -1344,6 +1369,8 @@ namespace iris
         Declaration instance = declaration.value();
         if (std::holds_alternative<Struct_declaration>(instance_storage->data))
             instance.data = &std::get<Struct_declaration>(instance_storage->data);
+        else if (std::holds_alternative<Union_declaration>(instance_storage->data))
+            instance.data = &std::get<Union_declaration>(instance_storage->data);
         else if (std::holds_alternative<Tagged_union_declaration>(instance_storage->data))
             instance.data = &std::get<Tagged_union_declaration>(instance_storage->data);
         return instance;
@@ -1529,6 +1556,8 @@ namespace iris
             Declaration_instance_storage const storage = instantiate_type_instance(declaration_database, std::get<Type_instance>(underlying_type->data));
             if (std::holds_alternative<Struct_declaration>(storage.data))
                 return get_member_type(std::get<Struct_declaration>(storage.data).member_types);
+            if (std::holds_alternative<Union_declaration>(storage.data))
+                return get_member_type(std::get<Union_declaration>(storage.data).member_types);
             if (std::holds_alternative<Tagged_union_declaration>(storage.data))
                 return get_member_type(get_data_member_types(std::get<Tagged_union_declaration>(storage.data)));
         }

@@ -112,7 +112,8 @@ var instance_1: My_union = { b: 3.0f32 };
 ```
 
 Access the active member by its field name. A union does not know which member is active, and reading another one gives
-garbage. Use a [tagged union](#tagged-unions) unless the layout has to match a union of C.
+garbage. Use a [tagged union](#tagged-unions) unless the layout has to match a union of C. A
+[type constructor](../generics/type-constructors.md#unions) can return a union.
 
 ---
 

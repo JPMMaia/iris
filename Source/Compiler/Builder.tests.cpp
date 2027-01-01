@@ -1004,9 +1004,10 @@ namespace iris::compiler
             {}
         );
 
-        std::array<std::string_view, 6> const passing_tests
+        std::array<std::string_view, 7> const passing_tests
         {
             "test_sizes_are_the_same_in_cpp",
+            "test_generic_unions_with_cpp",
             "test_cpp_reads_tagged_unions",
             "test_tagged_unions_come_back_from_cpp",
             "test_members_of_every_type_come_back_from_cpp",
@@ -1078,7 +1079,7 @@ namespace iris::compiler
         );
 
         INFO(result.output);
-        CHECK(result.output.find("9 tests selected, 9 run, 8 passed, 1 failed (1 crashed), 0 not run") != std::string::npos);
+        CHECK(result.output.find("11 tests selected, 11 run, 10 passed, 1 failed (1 crashed), 0 not run") != std::string::npos);
         CHECK(result.output.find("'box'") != std::string::npos);
         CHECK(result.exit_code != 0);
     }

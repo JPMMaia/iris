@@ -147,3 +147,33 @@ extern "C" uint64_t cpp_size_of_small(void) { return sizeof(my_library_shapes_Sm
 extern "C" uint64_t cpp_size_of_command(void) { return sizeof(my_library_shapes_Command); }
 extern "C" uint64_t cpp_size_of_value(void) { return sizeof(my_library_shapes_Value); }
 extern "C" uint64_t cpp_size_of_scene(void) { return sizeof(my_library_shapes_Scene); }
+
+extern "C" uint64_t cpp_size_of_target_or_numbers(void) { return sizeof(my_library_shapes_Target_or_numbers); }
+
+extern "C" my_library_shapes_Number cpp_create_number(int32_t value)
+{
+    my_library_shapes_Number number = {};
+    number.first = value;
+    return number;
+}
+
+extern "C" my_library_shapes_Target_or_numbers cpp_create_numbers(void)
+{
+    static my_library_shapes_Number numbers[] = { cpp_create_number(1), cpp_create_number(20) };
+
+    my_library_shapes_Target_or_numbers value = {};
+    value.second = { numbers, 2 };
+    return value;
+}
+
+extern "C" int64_t cpp_sum_target(my_library_shapes_Target_or_numbers value)
+{
+    return value.first.x + value.first.y + value.first.z;
+}
+
+extern "C" float cpp_get_second_with_iris(float value)
+{
+    shapes::Number number = {};
+    number.second = value;
+    return shapes::get_second(number);
+}
