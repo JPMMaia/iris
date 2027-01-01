@@ -30,12 +30,15 @@ namespace iris::compiler
         llvm::Value* stack_save_pointer = nullptr;
     };
 
-    using Enum_constants = std::pmr::vector<llvm::Constant*>;
+    export using Enum_constants = std::pmr::vector<llvm::Constant*>;
 
     export struct Enum_value_constants
     {
         std::pmr::unordered_map<std::pmr::string, Enum_constants> map;
     };
+
+    // `module_name` is the module that declares the enum, not one that has an alias of it.
+    export std::pmr::string create_enum_constants_key(std::string_view module_name, std::string_view enum_name);
 
     export enum class Contract_options
     {

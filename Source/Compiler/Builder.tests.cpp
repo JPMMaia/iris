@@ -1078,7 +1078,7 @@ namespace iris::compiler
         );
 
         INFO(result.output);
-        CHECK(result.output.find("8 tests selected, 8 run, 7 passed, 1 failed (1 crashed), 0 not run") != std::string::npos);
+        CHECK(result.output.find("9 tests selected, 9 run, 8 passed, 1 failed (1 crashed), 0 not run") != std::string::npos);
         CHECK(result.output.find("'box'") != std::string::npos);
         CHECK(result.exit_code != 0);
     }

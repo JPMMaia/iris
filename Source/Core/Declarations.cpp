@@ -422,6 +422,69 @@ namespace iris
         return { static_cast<std::int64_t>(value), number_of_bits, is_signed };
     }
 
+    static Integer_value create_bool_value(bool const value)
+    {
+        return { value ? 1 : 0, 1, false };
+    }
+
+    // The type of the values of a type that evaluate_integer_expression can calculate.
+    static std::optional<Integer_value> get_zero_of_type(Declaration_database const& database, Type_reference const& type)
+    {
+        std::optional<Type_reference> const underlying_type = get_underlying_type(database, type);
+        if (!underlying_type.has_value())
+            return std::nullopt;
+
+        if (is_enum_type(database, underlying_type.value()))
+            return Integer_value{ 0, 32, true };
+
+        if (std::holds_alternative<Integer_type>(underlying_type->data))
+        {
+            Integer_type const& integer_type = std::get<Integer_type>(underlying_type->data);
+            return Integer_value{ 0, integer_type.number_of_bits, integer_type.is_signed };
+        }
+
+        if (!std::holds_alternative<Fundamental_type>(underlying_type->data))
+            return std::nullopt;
+
+        // The size of C_long depends on the target.
+        bool const is_signed = is_signed_integer(underlying_type.value());
+        switch (std::get<Fundamental_type>(underlying_type->data))
+        {
+        case Fundamental_type::Byte:
+        case Fundamental_type::C_char:
+        case Fundamental_type::C_schar:
+        case Fundamental_type::C_uchar: return Integer_value{ 0, 8, is_signed };
+        case Fundamental_type::C_short:
+        case Fundamental_type::C_ushort: return Integer_value{ 0, 16, is_signed };
+        case Fundamental_type::C_int:
+        case Fundamental_type::C_uint: return Integer_value{ 0, 32, is_signed };
+        case Fundamental_type::C_longlong:
+        case Fundamental_type::C_ulonglong: return Integer_value{ 0, 64, is_signed };
+        default: return std::nullopt;
+        }
+    }
+
+    // A character as it is written in the source: `a` or `\\n`.
+    static std::optional<char> evaluate_character(std::string_view const text)
+    {
+        if (text.size() == 1 && text[0] != '\\')
+            return text[0];
+        if (text.size() != 2 || text[0] != '\\')
+            return std::nullopt;
+
+        switch (text[1])
+        {
+        case '\\':
+        case '"':
+        case '\'': return text[1];
+        case 'n': return '\n';
+        case 't': return '\t';
+        case 'r': return '\r';
+        case '0': return '\0';
+        default: return std::nullopt;
+        }
+    }
+
     static std::optional<Integer_value> evaluate_integer_binary_operation(
         Binary_operation const operation,
         Integer_value const& left,
@@ -463,6 +526,14 @@ namespace iris
                 return create_result(left_bits << right_bits);
             return create_result(left.is_signed ? static_cast<std::uint64_t>(left.value >> right_bits) : left_bits >> right_bits);
         }
+        case Binary_operation::Equal: return create_bool_value(left_bits == right_bits);
+        case Binary_operation::Not_equal: return create_bool_value(left_bits != right_bits);
+        case Binary_operation::Less_than: return create_bool_value(left.is_signed ? left.value < right.value : left_bits < right_bits);
+        case Binary_operation::Less_than_or_equal_to: return create_bool_value(left.is_signed ? left.value <= right.value : left_bits <= right_bits);
+        case Binary_operation::Greater_than: return create_bool_value(left.is_signed ? left.value > right.value : left_bits > right_bits);
+        case Binary_operation::Greater_than_or_equal_to: return create_bool_value(left.is_signed ? left.value >= right.value : left_bits >= right_bits);
+        case Binary_operation::Logical_and: return create_bool_value(left.value != 0 && right.value != 0);
+        case Binary_operation::Logical_or: return create_bool_value(left.value != 0 || right.value != 0);
         default:
             return std::nullopt;
         }
@@ -541,15 +612,24 @@ namespace iris
         if (std::holds_alternative<Constant_expression>(expression.data))
         {
             Constant_expression const& constant = std::get<Constant_expression>(expression.data);
-            if (!std::holds_alternative<Integer_type>(constant.type.data))
+            if (is_bool(constant.type))
+                return create_bool_value(constant.data == "true");
+
+            std::optional<Integer_value> const zero = get_zero_of_type(parameters.database, constant.type);
+            if (!zero.has_value())
                 return std::nullopt;
+
+            if (constant.type == create_fundamental_type_type_reference(Fundamental_type::C_char))
+            {
+                std::optional<char> const character = evaluate_character(constant.data);
+                return character.has_value() ? std::optional<Integer_value>{ create_integer_value(static_cast<unsigned char>(character.value()), zero->number_of_bits, zero->is_signed) } : std::nullopt;
+            }
 
             std::optional<std::uint64_t> const value = parse_integer_constant(constant.data);
             if (!value.has_value())
                 return std::nullopt;
 
-            Integer_type const& type = std::get<Integer_type>(constant.type.data);
-            return create_integer_value(value.value(), type.number_of_bits, type.is_signed);
+            return create_integer_value(value.value(), zero->number_of_bits, zero->is_signed);
         }
 
         if (std::holds_alternative<Parenthesis_expression>(expression.data))
@@ -558,21 +638,15 @@ namespace iris
         if (std::holds_alternative<Cast_expression>(expression.data))
         {
             Cast_expression const& cast = std::get<Cast_expression>(expression.data);
-            std::optional<Type_reference> const destination_type = get_underlying_type(parameters.database, cast.destination_type);
-            if (!destination_type.has_value())
+            std::optional<Integer_value> const zero = get_zero_of_type(parameters.database, cast.destination_type);
+            if (!zero.has_value())
                 return std::nullopt;
 
             std::optional<Integer_value> const source = evaluate_integer_expression(statement, cast.source, parameters);
             if (!source.has_value())
                 return std::nullopt;
 
-            if (is_enum_type(parameters.database, destination_type.value()))
-                return create_integer_value(static_cast<std::uint64_t>(source->value), 32, true);
-            if (!std::holds_alternative<Integer_type>(destination_type->data))
-                return std::nullopt;
-
-            Integer_type const& type = std::get<Integer_type>(destination_type->data);
-            return create_integer_value(static_cast<std::uint64_t>(source->value), type.number_of_bits, type.is_signed);
+            return create_integer_value(static_cast<std::uint64_t>(source->value), zero->number_of_bits, zero->is_signed);
         }
 
         if (std::holds_alternative<Unary_expression>(expression.data))
@@ -585,6 +659,8 @@ namespace iris
             std::uint64_t const bits = static_cast<std::uint64_t>(operand->value);
             if (unary.operation == Unary_operation::Minus)
                 return create_integer_value(0 - bits, operand->number_of_bits, operand->is_signed);
+            if (unary.operation == Unary_operation::Not)
+                return create_bool_value(bits == 0);
             if (unary.operation == Unary_operation::Bitwise_not)
                 return create_integer_value(~bits, operand->number_of_bits, operand->is_signed);
             return std::nullopt;
@@ -593,9 +669,13 @@ namespace iris
         if (std::holds_alternative<Binary_expression>(expression.data))
         {
             Binary_expression const& binary = std::get<Binary_expression>(expression.data);
+            // Values that are defined by each other fail on the left side, and trying the right side too would take very long.
             std::optional<Integer_value> const left = evaluate_integer_expression(statement, binary.left_hand_side, parameters);
+            if (!left.has_value())
+                return std::nullopt;
+
             std::optional<Integer_value> const right = evaluate_integer_expression(statement, binary.right_hand_side, parameters);
-            if (!left.has_value() || !right.has_value())
+            if (!right.has_value())
                 return std::nullopt;
 
             return evaluate_integer_binary_operation(binary.operation, left.value(), right.value());
@@ -720,7 +800,7 @@ namespace iris
         return evaluate_enum_values(database, module_name, declaration, 0, output_allocator);
     }
 
-    std::optional<std::pmr::vector<std::int32_t>> evaluate_enum_values(
+    static std::pmr::vector<std::int32_t> evaluate_leading_enum_values(
         Declaration_database const& database,
         std::string_view const module_name,
         Enum_declaration const& declaration,
@@ -747,10 +827,35 @@ namespace iris
                 { .database = database, .module_name = module_name, .enum_values = declaration.values, .enum_numbers = numbers, .depth = depth }
             );
             if (!value.has_value())
-                return std::nullopt;
+                return numbers;
 
             numbers.push_back(static_cast<std::int32_t>(value->value));
         }
+
+        return numbers;
+    }
+
+    std::pmr::vector<std::int32_t> evaluate_leading_enum_values(
+        Declaration_database const& database,
+        std::string_view const module_name,
+        Enum_declaration const& declaration,
+        std::pmr::polymorphic_allocator<> const& output_allocator
+    )
+    {
+        return evaluate_leading_enum_values(database, module_name, declaration, 0, output_allocator);
+    }
+
+    static std::optional<std::pmr::vector<std::int32_t>> evaluate_enum_values(
+        Declaration_database const& database,
+        std::string_view const module_name,
+        Enum_declaration const& declaration,
+        std::uint32_t const depth,
+        std::pmr::polymorphic_allocator<> const& output_allocator
+    )
+    {
+        std::pmr::vector<std::int32_t> numbers = evaluate_leading_enum_values(database, module_name, declaration, depth, output_allocator);
+        if (numbers.size() != declaration.values.size())
+            return std::nullopt;
 
         return numbers;
     }

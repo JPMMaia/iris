@@ -67,6 +67,11 @@ export enum My_enum
 }
 ```
 
+A value is an `Int32` that the compiler calculates. It can use integers, characters, `true` and `false`, values of the
+same enum that come before it, values of other enums and global constants, with operators and casts between them, such as
+`'a' as Int32` or `Other_enum.Value as Int32 + 1`. Anything else, such as a function call, a floating-point number or
+`@size_of`, is an error.
+
 Access values with `My_enum.Value_0`. Use `switch` to branch on enum values. Every value needs a case, unless there is
 a `default:` case:
 

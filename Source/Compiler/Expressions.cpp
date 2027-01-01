@@ -755,6 +755,11 @@ namespace iris::compiler
         return instruction;
     }
 
+    std::pmr::string create_enum_constants_key(std::string_view const module_name, std::string_view const enum_name)
+    {
+        return std::pmr::string{ std::format("{}.{}", module_name, enum_name) };
+    }
+
     Value_and_type access_enum_value(
         std::string_view const module_name,
         Enum_declaration const& declaration,
@@ -771,9 +776,11 @@ namespace iris::compiler
 
         auto const enum_value_index = std::distance(declaration.values.begin(), enum_value_location);
 
-        std::pmr::string const key = std::pmr::string{std::format("{}.{}", module_name, declaration.name)};
-        Enum_constants const& constants = enum_value_constants.map.at(key);
-        llvm::Constant* const constant = constants[enum_value_index];
+        auto const constants = enum_value_constants.map.find(create_enum_constants_key(module_name, declaration.name));
+        if (constants == enum_value_constants.map.end())
+            throw Compile_error{ std::format("Could not find the values of the enum '{}.{}'.", module_name, declaration.name), source_position };
+
+        llvm::Constant* const constant = constants->second[enum_value_index];
 
         return Value_and_type
         {
@@ -1609,7 +1616,7 @@ namespace iris::compiler
                                 Enum_declaration const& enum_declaration = *std::get<Enum_declaration const*>(underlying_declaration.value().data);
 
                                 return access_enum_value(
-                                    module_name,
+                                    underlying_declaration->module_name,
                                     enum_declaration,
                                     expression.member_name,
                                     enum_value_constants,

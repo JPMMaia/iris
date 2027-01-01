@@ -203,174 +203,47 @@ namespace iris::compiler
         return llvm_function;
     }
 
-    std::optional<std::size_t> find_enum_value_index_with_statement(
-        Enum_declaration const& declaration,
-        std::size_t const end_index
-    )
-    {
-        std::size_t index = end_index;
-
-        while (index > 0)
-        {
-            index -= 1;
-
-            Enum_value const& current_enum_value = declaration.values[index];
-            if (current_enum_value.value.has_value())
-                return index;
-        }
-
-        return std::nullopt;
-    }
-
-    llvm::Constant* create_enum_value_constant(
-        Enum_declaration const& declaration,
-        std::size_t const enum_value_index,
-        Expression_parameters const& parameters
-    )
-    {
-        llvm::IRBuilder<>& llvm_builder = parameters.llvm_builder;
-
-        Enum_value const& enum_value = declaration.values[enum_value_index];
-
-        if (enum_value.value.has_value())
-        {
-            return fold_statement_constant(
-                enum_value.value.value(),
-                parameters
-            );
-        }
-        else
-        {
-            std::optional<std::size_t> const index = find_enum_value_index_with_statement(declaration, enum_value_index);
-            if (!index.has_value())
-                return llvm_builder.getInt32(enum_value_index);
-
-            Enum_value const& enum_value_with_statement = declaration.values[index.value()];
-
-            llvm::Constant* const enum_value_with_statement_constant = fold_statement_constant(
-                enum_value_with_statement.value.value(),
-                parameters
-            );
-
-            llvm::ConstantInt* const difference = llvm_builder.getInt32(enum_value_index - index.value());
-
-            llvm::Constant* enum_value_constant = llvm::ConstantFoldBinaryOpOperands(
-                llvm::Instruction::BinaryOps::Add,
-                enum_value_with_statement_constant,
-                difference,
-                parameters.llvm_data_layout
-            );
-
-            return enum_value_constant;
-        }
-    }
-
-    std::pmr::vector<llvm::Constant*> create_enum_constants(
-        Enum_declaration const& declaration,
-        Expression_parameters const& parameters
-    )
-    {
-        std::pmr::vector<llvm::Constant*> constants;
-        constants.reserve(declaration.values.size());
-
-        std::pmr::vector<Value_and_type> local_variables;
-        local_variables.reserve(declaration.values.size());
-
-        Expression_parameters new_parameters = parameters;
-
-        for (std::size_t index = 0; index < declaration.values.size(); ++index)
-        {
-            Enum_value const& enum_value = declaration.values[index];
-
-            new_parameters.local_variables = local_variables;
-
-            llvm::Constant* const constant = create_enum_value_constant(
-                declaration,
-                index,
-                new_parameters
-            );
-
-            local_variables.push_back(
-                Value_and_type
-                {
-                    .name = enum_value.name,
-                    .value = constant,
-                    .type = create_integer_type_type_reference(32, true)
-                }
-            );
-
-            constants.push_back(constant);
-        }
-
-        return constants;
-    }
-
-    void add_enum_constants(
+    static void add_enum_constants(
         Enum_value_constants& enum_constants,
+        llvm::LLVMContext& llvm_context,
         std::string_view const module_name,
         std::span<Enum_declaration const> const declarations,
-        Expression_parameters const& parameters
+        Declaration_database const& declaration_database
     )
     {
         for (Enum_declaration const& declaration : declarations)
         {
-            std::pmr::string key = std::pmr::string{std::format("{}.{}", module_name, declaration.name)};
-            enum_constants.map[std::move(key)] = create_enum_constants(declaration, parameters);
+            std::optional<std::pmr::vector<std::int32_t>> const numbers = evaluate_enum_values(declaration_database, module_name, declaration, {});
+            if (!numbers.has_value())
+                throw Compile_error{ std::format("Could not calculate the values of the enum '{}.{}'.", module_name, declaration.name), std::nullopt };
+
+            Enum_constants constants;
+            constants.reserve(numbers->size());
+            for (std::int32_t const number : numbers.value())
+                constants.push_back(llvm::ConstantInt::getSigned(llvm::Type::getInt32Ty(llvm_context), number));
+
+            enum_constants.map[create_enum_constants_key(module_name, declaration.name)] = std::move(constants);
         }
     }
 
-    Enum_value_constants create_enum_value_constants_map(
+    static Enum_value_constants create_enum_value_constants_map(
         llvm::LLVMContext& llvm_context,
-        llvm::DataLayout const& llvm_data_layout,
-        llvm::Module& llvm_module,
-        Clang_module_data const& clang_module_data,
         Module const& core_module,
         std::pmr::unordered_map<std::pmr::string, Module const*> const& core_module_dependencies,
-        Declaration_database& declaration_database,
-        Lambda_database const& lambda_database,
-        Type_database& type_database,
-        std::pmr::polymorphic_allocator<> const& temporaries_allocator
+        Declaration_database const& declaration_database
     )
     {
         Enum_value_constants enum_value_constants;
 
-        llvm::IRBuilder<> llvm_builder{ llvm_context };
-
-        Expression_parameters const expression_parameters
+        auto const add_constants_of_module = [&](Module const& module) -> void
         {
-            .llvm_context = llvm_context,
-            .llvm_data_layout = llvm_data_layout,
-            .llvm_builder = llvm_builder,
-            .llvm_parent_function = nullptr,
-            .llvm_module = llvm_module,
-            .clang_module_data = clang_module_data,
-            .core_module = core_module,
-            .core_module_dependencies = core_module_dependencies,
-            .declaration_database = declaration_database,
-            .lambda_database = lambda_database,
-            .type_database = type_database,
-            .enum_value_constants = enum_value_constants,
-            .blocks = {},
-            .defer_expressions_per_block = {},
-            .function_declaration = {},
-            .function_arguments = {},
-            .local_variables = {},
-            .expression_type = std::nullopt,
-            .debug_info = nullptr,
-            .contract_options = Contract_options::Disabled,
-            .enable_bounds_checks = false,
-            .source_position = {},
-            .temporaries_allocator = temporaries_allocator,
+            add_enum_constants(enum_value_constants, llvm_context, module.name, module.export_declarations.enum_declarations, declaration_database);
+            add_enum_constants(enum_value_constants, llvm_context, module.name, module.internal_declarations.enum_declarations, declaration_database);
         };
 
         for (std::pair<std::pmr::string const, Module const*> const& module : core_module_dependencies)
-        {
-            add_enum_constants(enum_value_constants, module.second->name, module.second->export_declarations.enum_declarations, expression_parameters);
-            add_enum_constants(enum_value_constants, module.second->name, module.second->internal_declarations.enum_declarations, expression_parameters);
-        }
-
-        add_enum_constants(enum_value_constants, core_module.name, core_module.export_declarations.enum_declarations, expression_parameters);
-        add_enum_constants(enum_value_constants, core_module.name, core_module.internal_declarations.enum_declarations, expression_parameters);
+            add_constants_of_module(*module.second);
+        add_constants_of_module(core_module);
 
         return enum_value_constants;
     }
@@ -1270,15 +1143,9 @@ namespace iris::compiler
 
         Enum_value_constants const enum_value_constants = create_enum_value_constants_map(
             llvm_context,
-            llvm_data_layout,
-            *llvm_module,
-            clang_module_data,
             core_module,
             core_module_dependencies,
-            declaration_database,
-            lambda_database,
-            type_database,
-            {}
+            declaration_database
         );
 
         add_dependency_module_declarations(llvm_context, llvm_data_layout, *llvm_module, clang_module_data, type_database, declaration_database, lambda_database, core_module, core_module_dependencies, enum_value_constants, compilation_options.is_test_mode, {});

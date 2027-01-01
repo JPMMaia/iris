@@ -45,3 +45,18 @@ export function_constructor add_pair(Value_type: Type)
         return pair.first + pair.second + value;
     };
 }
+
+enum Base_level
+{
+    low = 3,
+}
+
+var g_step: Int32 = 10;
+
+// Other modules cannot name what its values are made of.
+export enum Level
+{
+    low = Base_level.low as Int32,
+    medium = low + g_step,
+    high,
+}

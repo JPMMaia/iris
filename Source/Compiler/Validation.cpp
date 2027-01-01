@@ -2168,6 +2168,19 @@ namespace iris::compiler
             );
         }
 
+        std::pmr::vector<std::int32_t> const numbers = evaluate_leading_enum_values(declaration_database, core_module.name, declaration, temporaries_allocator);
+        if (diagnostics.empty() && numbers.size() < declaration.values.size())
+        {
+            Enum_value const& value = declaration.values[numbers.size()];
+            diagnostics.push_back(
+                create_error_diagnostic(
+                    core_module.source_file_path,
+                    get_statement_source_range(value.value.value()),
+                    std::format("The compiler cannot calculate the value of '{}.{}'. Use integers, characters, 'true' or 'false', other enum values and global constants, with operators and casts between them.", declaration.name, value.name)
+                )
+            );
+        }
+
         return diagnostics;
     }
 

@@ -186,7 +186,15 @@ namespace iris
     );
 
     // The number of each value of an enum, or nullopt if one of them uses an expression that is not
-    // evaluated here (integer constants, operators and casts are).
+    // evaluated here (integers, characters, Bools, other constants, operators and casts are).
+    // The numbers of the values that come before the first one that cannot be calculated.
+    export std::pmr::vector<std::int32_t> evaluate_leading_enum_values(
+        Declaration_database const& database,
+        std::string_view module_name,
+        Enum_declaration const& declaration,
+        std::pmr::polymorphic_allocator<> const& output_allocator
+    );
+
     export std::optional<std::pmr::vector<std::int32_t>> evaluate_enum_values(
         Declaration_database const& database,
         std::string_view const module_name,

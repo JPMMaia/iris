@@ -535,6 +535,117 @@ enum My_enum
     }
 
 
+    TEST_CASE("Allows enum values to use constants, other enums and operators", "[Validation][Enum]")
+    {
+        std::string_view const input = R"(module Test;
+
+enum First
+{
+    a = Second.b as Int32,
+    c,
+}
+
+enum Second
+{
+    b = g_base + 1,
+}
+
+var g_base: Int32 = 4;
+var g_is_set: Bool = true;
+
+enum Third
+{
+    character = 'a' as Int32,
+    escaped = '\n' as Int32,
+    bool = g_is_set as Int32,
+    comparison = ((3u32 < 4u32 && !(1 == 2)) as Int32) * 2,
+    negative = -7 / 2,
+    wrapped = (200u8 as Int8) as Int32,
+    c_type = (5 as C_int) as Int32,
+}
+
+// Two values with the same number would be an error.
+function run(value: Third, first: First) -> (result: Int32)
+{
+    switch first
+    {
+    case First.a: return 0;
+    case First.c: return 1;
+    }
+
+    switch value
+    {
+    case Third.character: return 0;
+    case Third.escaped: return 1;
+    case Third.bool: return 2;
+    case Third.comparison: return 6;
+    case Third.negative: return 3;
+    case Third.wrapped: return 4;
+    case Third.c_type: return 5;
+    }
+}
+)";
+
+        test_validate_and_compile(input);
+    }
+
+    TEST_CASE("Validates that the compiler can calculate enum values", "[Validation][Enum]")
+    {
+        std::string_view const input = R"(module Test;
+
+enum Size
+{
+    a = 1,
+    b = @size_of::<Int32>() as Int32,
+    c,
+}
+
+enum Division
+{
+    a = 1 / 0,
+}
+
+enum Decimal
+{
+    a = (1.5f32 * 2.0f32) as Int32,
+}
+
+enum First
+{
+    a = (Second.a as Int32) | (Second.b as Int32),
+}
+
+enum Second
+{
+    a = (First.a as Int32) | (First.a as Int32),
+    b = First.a as Int32,
+}
+)";
+
+        auto const create_error = [](iris::Source_range const range, std::string_view const name) -> iris::compiler::Diagnostic
+        {
+            return iris::compiler::Diagnostic
+            {
+                .range = range,
+                .source = Diagnostic_source::Compiler,
+                .severity = Diagnostic_severity::Error,
+                .message = std::pmr::string{std::format("The compiler cannot calculate the value of '{}'. Use integers, characters, 'true' or 'false', other enum values and global constants, with operators and casts between them.", name)},
+                .related_information = {},
+            };
+        };
+
+        std::pmr::vector<iris::compiler::Diagnostic> expected_diagnostics =
+        {
+            create_error(create_source_range(6, 9, 6, 37), "Size.b"),
+            create_error(create_source_range(12, 9, 12, 14), "Division.a"),
+            create_error(create_source_range(17, 9, 17, 35), "Decimal.a"),
+            create_error(create_source_range(22, 9, 22, 50), "First.a"),
+            create_error(create_source_range(27, 9, 27, 48), "Second.a"),
+        };
+
+        test_validate_module(input, {}, expected_diagnostics);
+    }
+
     TEST_CASE("Validates that type and type of value match", "[Validation][Global_variable]")
     {
         std::string_view const input = R"(module Test;

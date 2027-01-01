@@ -156,6 +156,15 @@ function test_variables_with_names_of_declarations() -> ()
     check(names.add_pair::<Int32>({ first: 1, second: 2 }, 3) == 6);
 }
 
+using Level = names.Level;
+
+@test
+function test_enum_values_of_another_module() -> ()
+{
+    check(names.Level.medium as Int32 == 13);
+    check(Level.high as Int32 == 14);
+}
+
 @test
 function test_reflection() -> ()
 {
