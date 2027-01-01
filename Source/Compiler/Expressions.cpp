@@ -146,11 +146,7 @@ namespace iris::compiler
 
     std::optional<std::string_view> get_module_name_from_alias(Module const& module, std::string_view const alias_name)
     {
-        auto const location = std::find_if(module.dependencies.alias_imports.begin(), module.dependencies.alias_imports.end(), [alias_name](Import_module_with_alias const& import) { return import.alias == alias_name; });
-        if (location == module.dependencies.alias_imports.end())
-            return std::nullopt;
-
-        return location->module_name;
+        return find_module_name_using_import_alias(module.dependencies, alias_name);
     }
 
     llvm::Constant* fold_constant(llvm::Value* value, Expression_parameters const& parameters, std::optional<Source_position> const& source_position);
@@ -1270,6 +1266,18 @@ namespace iris::compiler
         llvm::Module& llvm_module = parameters.llvm_module;
         Declaration_database const& declaration_database = parameters.declaration_database;
         Enum_value_constants const& enum_value_constants = parameters.enum_value_constants;
+
+        // Passes name the module itself when a local variable has the name of the function.
+        {
+            Expression const& accessed_expression = statement.expressions[expression.expression.expression_index];
+            if (std::holds_alternative<Variable_expression>(accessed_expression.data) && std::get<Variable_expression>(accessed_expression.data).name == create_module_name_alias(core_module.name))
+            {
+                Expression_parameters new_parameters = parameters;
+                new_parameters.function_arguments = {};
+                new_parameters.local_variables = {};
+                return create_variable_expression_value(Variable_expression{ .name = expression.member_name }, new_parameters);
+            }
+        }
 
         Value_and_type const left_hand_side = resolve_array_alias_of_value(create_expression_value(expression.expression.expression_index, statement, without_expected_type(parameters)), parameters);
 

@@ -355,17 +355,13 @@ namespace iris
     {
         Module_dependencies const& dependencies = get_module_dependencies(database, current_module_name);
 
-        auto const location = std::find_if(
-            dependencies.alias_imports.begin(),
-            dependencies.alias_imports.end(),
-            [import_alias_name](Import_module_with_alias const& alias_import) -> bool { return alias_import.alias == import_alias_name; }
-        );
-        if (location == dependencies.alias_imports.end())
+        std::optional<std::string_view> const module_name = find_module_name_using_import_alias(dependencies, import_alias_name);
+        if (!module_name.has_value())
             return std::nullopt;
 
         return find_declaration(
             database,
-            location->module_name,
+            module_name.value(),
             declaration_name
         );
     }
@@ -1313,14 +1309,14 @@ namespace iris
 
             Variable_expression const& variable_expression = std::get<Variable_expression>(left_hand_side_expression.data);
             Module_dependencies const& dependencies = get_module_dependencies(declaration_database, module_name);
-            Import_module_with_alias const* const import_module = find_import_module_with_alias(dependencies, variable_expression.name);
-            if (import_module == nullptr)
+            std::optional<std::string_view> const accessed_module_name = find_module_name_using_import_alias(dependencies, variable_expression.name);
+            if (!accessed_module_name.has_value())
                 return std::nullopt;
 
             return Custom_type_reference
             {
                 .module_reference = {
-                    .name = import_module->module_name
+                    .name = std::pmr::string{ accessed_module_name.value() }
                 },
                 .name = access_expression.member_name
             };

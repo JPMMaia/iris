@@ -166,22 +166,6 @@ namespace iris::compiler
         return dependencies.alias_imports.back();
     }
 
-    static std::optional<std::string_view> get_module_name_from_alias(
-        iris::Module_dependencies const& dependencies,
-        std::string_view const alias
-    )
-    {
-        auto const location = std::find_if(
-            dependencies.alias_imports.begin(),
-            dependencies.alias_imports.end(),
-            [&](Import_module_with_alias const& alias_import) -> bool { return alias_import.alias == alias; }
-        );
-        if (location == dependencies.alias_imports.end())
-            return std::nullopt;
-
-        return std::string_view{location->module_name};
-    }
-
     // Returns true when the expression names an enum type, either directly (Selection) or
     // qualified by a module alias (some_module.Selection). Such an expression, when used as
     // the base of an access (Selection.A), yields an enum-value constant rather than an lvalue.
@@ -208,7 +192,7 @@ namespace iris::compiler
                 return false;
 
             std::string_view const alias = std::get<iris::Variable_expression>(base.data).name;
-            std::optional<std::string_view> const resolved_module_name = get_module_name_from_alias(dependencies, alias);
+            std::optional<std::string_view> const resolved_module_name = find_module_name_using_import_alias(dependencies, alias);
             if (!resolved_module_name.has_value())
                 return false;
 
@@ -651,8 +635,9 @@ namespace iris::compiler
             parameters.output_allocator
         );
 
+        bool const is_alias_hidden = find_variable_from_scope(scope, json_import.alias) != nullptr;
         iris::Statement print_difference_statement = create_print_json_difference_statement(
-            json_import.alias,
+            is_alias_hidden ? iris::create_module_name_alias(g_json_module_name) : json_import.alias,
             left_hand_side_type.value(),
             left_operand.expression,
             right_operand.expression,

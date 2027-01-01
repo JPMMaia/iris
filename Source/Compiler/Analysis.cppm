@@ -455,6 +455,21 @@ namespace iris::compiler
 
     // `enclosing_pipelines` are the pipelines visible where the lambda is written. When the body
     // consumes one of them, the expansion reads what its stages read, so those names are captured too.
+    // Calls the callback for every statement, including the ones inside other expressions and lambdas, with the names of the
+    // variables that it can use. These come after the ones in `local_names`, which has the parameters of the function. The
+    // callback can change the expressions of the statement.
+    export void visit_statements_with_local_names(
+        std::span<iris::Statement> statements,
+        std::pmr::vector<std::pmr::string>& local_names,
+        std::function<void(iris::Statement&, std::span<std::pmr::string const>)> const& callback
+    );
+
+    // The names of every parameter and variable of a function, whichever statements can use them.
+    export std::pmr::vector<std::pmr::string> get_all_local_names(
+        iris::Function_declaration const& function_declaration,
+        iris::Function_definition const& function_definition
+    );
+
     export void compute_lambda_captures(
         iris::Lambda_expression& lambda_expression,
         std::pmr::vector<std::pmr::string> const& enclosing_names,

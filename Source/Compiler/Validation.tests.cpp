@@ -4137,6 +4137,63 @@ function run() -> ()
         test_validate_module(input, {}, expected_diagnostics);
     }
 
+    TEST_CASE("Validates implicit calls of a variable that has the name of an import alias", "[Validation][Implicit_arguments]")
+    {
+        std::string_view const library_text = R"(module Library;
+
+export struct Item
+{
+    x: Int32 = 0;
+}
+
+export type_constructor Box(T: Type)
+{
+    return struct
+    {
+        x: T = {};
+    };
+}
+
+export function_constructor first(T: Type)
+{
+    return function (box: *Box::<T>, other: T) -> (result: T)
+    {
+        return box->x;
+    };
+}
+)";
+
+        std::string_view const input = R"(module User;
+
+import Library as library;
+
+function use_box(library: library.Box::<Int32>) -> ()
+{
+    var a = library.first(1);
+}
+
+function use_item(library: library.Item) -> ()
+{
+    var a = library.first(1);
+}
+)";
+
+        std::array<std::string_view, 1> const dependencies = { library_text };
+
+        std::pmr::vector<iris::compiler::Diagnostic> expected_diagnostics =
+        {
+            {
+                .range = create_source_range(12, 13, 12, 29),
+                .source = Diagnostic_source::Compiler,
+                .severity = Diagnostic_severity::Error,
+                .message = "Cannot deduce arguments of implicit call of function constructor 'first'.",
+                .related_information = {},
+            }
+        };
+
+        test_validate_module(input, dependencies, expected_diagnostics);
+    }
+
     TEST_CASE("Validates that implicit arguments are not added to function pointers that are members", "[Validation][Implicit_arguments]")
     {
         std::string_view const input = R"(module Test;

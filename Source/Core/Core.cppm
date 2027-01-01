@@ -1256,6 +1256,17 @@ namespace iris
         std::string_view const alias_name
     );
 
+    // Code that the compiler generates can name a module directly, as if `module:my.module` was the alias of an import. No
+    // variable can have that name, so it works where a variable has the name of the alias. It can also name the module
+    // that contains the code.
+    export std::pmr::string create_module_name_alias(std::string_view module_name);
+
+    // The module that an alias stands for. This includes the names of create_module_name_alias.
+    export std::optional<std::string_view> find_module_name_using_import_alias(
+        iris::Module_dependencies const& dependencies,
+        std::string_view alias_name
+    );
+
     export Import_module_with_alias const* find_import_module_with_module_name(
         iris::Module_dependencies const& dependencies,
         std::string_view const module_name

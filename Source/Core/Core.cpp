@@ -410,6 +410,38 @@ namespace iris
         }
     }
 
+    static constexpr std::string_view g_module_name_alias_prefix = "module:";
+
+    std::pmr::string create_module_name_alias(std::string_view const module_name)
+    {
+        std::pmr::string alias{ g_module_name_alias_prefix };
+        alias += module_name;
+        return alias;
+    }
+
+    static bool is_alias_of_import(Import_module_with_alias const& import_module, std::string_view const alias_name)
+    {
+        if (alias_name.starts_with(g_module_name_alias_prefix))
+            return import_module.module_name == alias_name.substr(g_module_name_alias_prefix.size());
+
+        return import_module.alias == alias_name;
+    }
+
+    std::optional<std::string_view> find_module_name_using_import_alias(
+        iris::Module_dependencies const& dependencies,
+        std::string_view const alias_name
+    )
+    {
+        if (alias_name.starts_with(g_module_name_alias_prefix))
+            return alias_name.substr(g_module_name_alias_prefix.size());
+
+        Import_module_with_alias const* const import_module = find_import_module_with_alias(dependencies, alias_name);
+        if (import_module == nullptr)
+            return std::nullopt;
+
+        return std::string_view{ import_module->module_name };
+    }
+
     Import_module_with_alias const* find_import_module_with_alias(
         iris::Module_dependencies const& dependencies,
         std::string_view const alias_name
@@ -418,7 +450,7 @@ namespace iris
         auto const location = std::find_if(
             dependencies.alias_imports.begin(),
             dependencies.alias_imports.end(),
-            [&](Import_module_with_alias const& import_alias) -> bool { return import_alias.alias == alias_name; }
+            [&](Import_module_with_alias const& import_module) -> bool { return is_alias_of_import(import_module, alias_name); }
         );
         if (location == dependencies.alias_imports.end())
             return nullptr;
@@ -434,7 +466,7 @@ namespace iris
         auto const location = std::find_if(
             dependencies.alias_imports.begin(),
             dependencies.alias_imports.end(),
-            [&](Import_module_with_alias const& import_alias) -> bool { return import_alias.alias == alias_name; }
+            [&](Import_module_with_alias const& import_module) -> bool { return is_alias_of_import(import_module, alias_name); }
         );
         if (location == dependencies.alias_imports.end())
             return nullptr;

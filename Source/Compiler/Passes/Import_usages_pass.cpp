@@ -68,16 +68,9 @@ namespace iris::compiler
 
                     std::string_view const left_hand_side_name = variable_expression.name;
 
-                    auto const location = std::find_if(
-                        core_module.dependencies.alias_imports.begin(),
-                        core_module.dependencies.alias_imports.end(),
-                        [&](Import_module_with_alias const& import_alias) -> bool { return import_alias.alias == left_hand_side_name; }
-                    );
-                    if (location != core_module.dependencies.alias_imports.end())
-                    {
-                        Import_module_with_alias& import_alias = *location;
-                        add_unique_usage(import_alias.module_name, access_expression.member_name);
-                    }
+                    std::optional<std::string_view> const module_name = find_module_name_using_import_alias(core_module.dependencies, left_hand_side_name);
+                    if (module_name.has_value())
+                        add_unique_usage(module_name.value(), access_expression.member_name);
                 }
             }
 

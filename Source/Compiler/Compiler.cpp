@@ -1674,7 +1674,7 @@ namespace iris::compiler
             process_type
         );
 
-        auto const visit_contract_types = [&](iris::Module_declarations const& declarations) -> void
+        auto const visit_contract_types = [&](auto const& declarations) -> void
         {
             for (iris::Function_declaration const& declaration : declarations.function_declarations)
             {
@@ -1688,6 +1688,11 @@ namespace iris::compiler
 
         visit_contract_types(core_module.export_declarations);
         visit_contract_types(core_module.internal_declarations);
+
+        // The types of an instantiated function can be of modules that nothing else in this module names.
+        for (iris::Function_declaration const& declaration : core_module.instanced_declarations.function_declarations)
+            iris::visit_type_references_recursively(declaration, process_type);
+        visit_contract_types(core_module.instanced_declarations);
 
         auto const process_expression = [&](iris::Expression const& expression, iris::Statement const& statement) -> bool
         {
@@ -1709,17 +1714,9 @@ namespace iris::compiler
                         return false;
                     }
 
-                    auto const location = std::find_if(
-                        core_module.dependencies.alias_imports.begin(),
-                        core_module.dependencies.alias_imports.end(),
-                        [&](Import_module_with_alias const& import_alias) -> bool { return import_alias.alias == left_hand_side_name; }
-                    );
-                    if (location != core_module.dependencies.alias_imports.end())
-                    {
-                        Import_module_with_alias& import_alias = *location;
-                        if (import_alias.module_name != core_module.name)
-                            add_import_usage(core_module.dependencies, import_alias.module_name, access_expression.member_name);
-                    }
+                    std::optional<std::string_view> const module_name = find_module_name_using_import_alias(core_module.dependencies, left_hand_side_name);
+                    if (module_name.has_value() && module_name.value() != core_module.name)
+                        add_import_usage(core_module.dependencies, std::pmr::string{ module_name.value() }, access_expression.member_name);
                 }
             }
 

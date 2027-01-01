@@ -2,6 +2,7 @@ module tagged_unions;
 
 import iris.memory as memory;
 import tagged_unions.allocator as allocator;
+import tagged_unions.names as names;
 import tagged_unions.result as result;
 import tagged_unions.shapes as shapes;
 
@@ -139,6 +140,20 @@ function test_owned_member() -> ()
     var single: Numbers = { single: 4 };
     check(sum(&single) == 4);
     destroy_numbers(move single);
+}
+
+// The parameter hides the alias of the module that has get_count.
+function read_count(names: Int32, counter: names.Counter) -> (count: Int32)
+{
+    return counter.get_count() + names;
+}
+
+@test
+function test_variables_with_names_of_declarations() -> ()
+{
+    check(names.add_twice::<Int32>(1, 3) == 7);
+    check(read_count(1, { count: 5 }) == 6);
+    check(names.add_pair::<Int32>({ first: 1, second: 2 }, 3) == 6);
 }
 
 @test

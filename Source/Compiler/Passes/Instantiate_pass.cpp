@@ -177,6 +177,7 @@ namespace iris::compiler
     );
 
     static void rewrite_expressions_for_cross_module_context(
+        iris::Function_declaration& function_declaration,
         iris::Function_definition& function_definition,
         std::string_view const source_module_name,
         std::string_view const target_module_name,
@@ -286,6 +287,7 @@ namespace iris::compiler
         );
 
         rewrite_expressions_for_cross_module_context(
+            target_instanced_declarations.function_declarations.back(),
             target_definitions.function_definitions.back(),
             source_module_name,
             target_module_name,
@@ -350,35 +352,6 @@ namespace iris::compiler
         }
     }
 
-    static std::string_view ensure_target_alias_for_source_import(
-        iris::Module_dependencies const& source_dependencies,
-        iris::Module_dependencies& target_dependencies,
-        std::string_view const source_alias,
-        std::pmr::polymorphic_allocator<> const& output_allocator
-    )
-    {
-        Import_module_with_alias const* const source_import = find_import_module_with_alias(source_dependencies, source_alias);
-        if (source_import == nullptr)
-            return {};
-
-        Import_module_with_alias const* const existing_target_import = find_import_module_with_module_name(target_dependencies, source_import->module_name);
-        if (existing_target_import != nullptr)
-            return existing_target_import->alias;
-
-        std::pmr::string const target_alias = create_unique_import_alias(
-            target_dependencies,
-            source_alias,
-            output_allocator
-        );
-
-        return ensure_import_module_with_alias(
-            target_dependencies,
-            source_import->module_name,
-            target_alias,
-            output_allocator
-        ).alias;
-    }
-
     static void add_usage_to_target_import_alias(
         iris::Module_dependencies& target_dependencies,
         std::string_view const target_alias,
@@ -400,284 +373,150 @@ namespace iris::compiler
         import_alias->usages.push_back(std::pmr::string{usage, output_allocator});
     }
 
-    static void rewrite_statement_for_cross_module_context(
-        iris::Statement& statement,
-        std::string_view const source_module_name,
-        std::string_view const target_module_name,
-        iris::Module_dependencies const& source_dependencies,
-        iris::Module_dependencies& target_dependencies,
-        iris::Declaration_database& declaration_database,
-        iris::Module_instanced_declarations& target_instanced_declarations,
-        iris::Module_definitions& target_definitions,
-        std::span<iris::Module const* const> const sorted_core_modules,
-        std::pmr::polymorphic_allocator<> const& output_allocator,
-        std::pmr::unordered_set<std::pmr::string>& duplicated_private_functions
+    struct Cross_module_context
+    {
+        // The module that the expressions come from, and the one that gets them.
+        std::string_view source_module_name;
+        std::string_view target_module_name;
+        iris::Module_dependencies const& source_dependencies;
+        iris::Module_dependencies& target_dependencies;
+        iris::Declaration_database& declaration_database;
+        iris::Module_instanced_declarations& target_instanced_declarations;
+        iris::Module_definitions& target_definitions;
+        std::span<iris::Module const* const> sorted_core_modules;
+        std::pmr::polymorphic_allocator<> const& output_allocator;
+        std::pmr::unordered_set<std::pmr::string>& duplicated_private_functions;
+    };
+
+    static bool is_local_name(std::span<std::pmr::string const> const local_names, std::string_view const name)
+    {
+        return std::find(local_names.begin(), local_names.end(), name) != local_names.end();
+    }
+
+    // The name that stands for a module in the target. This is the alias of its import, unless a variable has that name.
+    static std::pmr::string get_target_alias(
+        Cross_module_context const& context,
+        std::string_view const module_name,
+        std::string_view const preferred_alias,
+        std::span<std::pmr::string const> const local_names
     )
     {
-        if (source_module_name == target_module_name)
-            return;
+        // The target can be one of the modules that the source imports.
+        if (module_name == context.target_module_name)
+            return create_module_name_alias(module_name);
 
-        Import_module_with_alias const* const source_module_import = find_import_module_with_module_name(target_dependencies, source_module_name);
-        std::pmr::string source_module_alias = source_module_import != nullptr ? source_module_import->alias : std::pmr::string{output_allocator};
-
-        auto const ensure_source_module_alias = [&]() -> bool
+        if (find_import_module_with_module_name(context.target_dependencies, module_name) == nullptr)
         {
-            if (!source_module_alias.empty())
-                return true;
+            std::pmr::string const alias = create_unique_import_alias(context.target_dependencies, preferred_alias, context.output_allocator);
+            ensure_import_module_with_alias(context.target_dependencies, module_name, alias, context.output_allocator);
+        }
 
-            std::pmr::string preferred_alias{"iris_instance_import_", output_allocator};
-            for (char const character : source_module_name)
+        std::pmr::string const& alias = find_import_module_with_module_name(context.target_dependencies, module_name)->alias;
+        return is_local_name(local_names, alias) ? create_module_name_alias(module_name) : alias;
+    }
+
+    // Changes what the expressions of one statement refer to, without the statements inside it.
+    static void rewrite_statement_for_cross_module_context(
+        iris::Statement& statement,
+        std::span<std::pmr::string const> const local_names,
+        Cross_module_context const& context
+    )
+    {
+        // `name` in the source module, which the expression at `expression_index` refers to.
+        auto const rewrite_reference = [&](std::size_t const expression_index, std::pmr::string const& name) -> void
+        {
+            std::optional<Declaration> const declaration = find_declaration(context.declaration_database, context.source_module_name, name);
+            if (!declaration.has_value())
+                return;
+
+            if (std::holds_alternative<Function_declaration const*>(declaration->data) && !declaration->is_export)
+            {
+                bool const is_duplicated = ensure_private_function_is_duplicated(
+                    context.source_module_name,
+                    context.target_module_name,
+                    name,
+                    context.target_dependencies,
+                    context.declaration_database,
+                    context.target_instanced_declarations,
+                    context.target_definitions,
+                    context.sorted_core_modules,
+                    context.output_allocator,
+                    context.duplicated_private_functions
+                );
+                if (is_duplicated)
+                    statement.expressions[expression_index].data = iris::Variable_expression{ .name = create_private_dependency_name(context.source_module_name, name, context.output_allocator) };
+                return;
+            }
+
+            std::pmr::string preferred_alias{"iris_instance_import_", context.output_allocator};
+            for (char const character : context.source_module_name)
                 preferred_alias.push_back(character == '.' ? '_' : character);
 
-            std::pmr::string const alias = create_unique_import_alias(target_dependencies, preferred_alias, output_allocator);
-            source_module_alias = ensure_import_module_with_alias(target_dependencies, source_module_name, alias, output_allocator).alias;
-            return true;
-        };
+            std::pmr::string const alias = get_target_alias(context, context.source_module_name, preferred_alias, local_names);
+            add_usage_to_target_import_alias(context.target_dependencies, alias, name, context.output_allocator);
 
-        struct Direct_call_rewrite
-        {
-            iris::Statement* statement = nullptr;
-            std::size_t expression_index = 0;
-        };
-
-        struct Variable_reference_rewrite
-        {
-            iris::Statement* statement = nullptr;
-            std::size_t expression_index = 0;
-        };
-
-        struct Private_function_rewrite
-        {
-            iris::Statement* statement = nullptr;
-            std::size_t expression_index = 0;
-            std::pmr::string function_name;
-        };
-
-        struct Alias_rewrite
-        {
-            iris::Statement* statement = nullptr;
-            std::size_t expression_index = 0;
-            std::pmr::string member_name;
-            std::pmr::string replacement_alias;
-        };
-
-        std::pmr::vector<Direct_call_rewrite> direct_call_rewrites;
-        std::pmr::vector<Variable_reference_rewrite> variable_reference_rewrites;
-        std::pmr::vector<Private_function_rewrite> private_function_rewrites;
-        std::pmr::vector<Alias_rewrite> alias_rewrites;
-
-        auto const gather_rewrites = [&](iris::Expression const& expression, iris::Statement const& current_statement) -> bool
-        {
-            iris::Statement& owning_statement = const_cast<iris::Statement&>(current_statement);
-            std::size_t const expression_index = find_expression_index(owning_statement, expression);
-
-            if (std::holds_alternative<iris::Variable_expression>(expression.data))
+            statement.expressions.push_back(iris::create_variable_expression(alias));
+            statement.expressions[expression_index] =
             {
-                iris::Variable_expression const& variable_expression = std::get<iris::Variable_expression>(expression.data);
-
-                if (!is_name_mangled(variable_expression.name))
+                .data = iris::Access_expression
                 {
-                    std::optional<std::size_t> const parent_call_expression_index = find_parent_call_expression_index(owning_statement, expression_index);
-                    if (parent_call_expression_index.has_value())
-                    {
-                        iris::Call_expression const& parent_call = std::get<iris::Call_expression>(
-                            owning_statement.expressions[parent_call_expression_index.value()].data
-                        );
-
-                        if (parent_call.expression.expression_index == expression_index)
-                        {
-                            std::optional<Declaration> const declaration = find_declaration(
-                                declaration_database,
-                                source_module_name,
-                                variable_expression.name
-                            );
-                            if (declaration.has_value() && std::holds_alternative<Function_declaration const*>(declaration->data) && !declaration->is_export)
-                            {
-                                private_function_rewrites.push_back({
-                                    .statement = &owning_statement,
-                                    .expression_index = expression_index,
-                                    .function_name = std::pmr::string{variable_expression.name, output_allocator}
-                                });
-                            }
-                            else if (declaration.has_value() && ensure_source_module_alias())
-                            {
-                                direct_call_rewrites.push_back({
-                                    .statement = &owning_statement,
-                                    .expression_index = expression_index,
-                                });
-                            }
-
-                            return false;
-                        }
-                    }
-
-                    bool const is_access_left_hand_side = std::ranges::any_of(
-                        owning_statement.expressions,
-                        [&](iris::Expression const& candidate_expression)
-                        {
-                            if (!std::holds_alternative<iris::Access_expression>(candidate_expression.data))
-                                return false;
-
-                            iris::Access_expression const& access_expression = std::get<iris::Access_expression>(candidate_expression.data);
-                            return access_expression.expression.expression_index == expression_index;
-                        }
-                    );
-                    if (is_access_left_hand_side)
-                    {
-                        // `alias` in `alias.name` is handled together with the access expression.
-                        if (find_import_module_with_alias(source_dependencies, variable_expression.name) != nullptr)
-                            return false;
-
-                        // `Kind` in `Kind.circle`, or `g_state` in `g_state.count`. Anything else is a local variable.
-                        std::optional<Declaration> const accessed_declaration = find_declaration(declaration_database, source_module_name, variable_expression.name);
-                        bool const is_enum = find_enum_or_tag_enum(declaration_database, find_underlying_declaration(declaration_database, source_module_name, variable_expression.name)).has_value();
-                        bool const is_global_variable = accessed_declaration.has_value() && std::holds_alternative<Global_variable_declaration const*>(accessed_declaration->data);
-                        if (!is_enum && !is_global_variable)
-                            return false;
-                    }
-
-                    std::optional<Declaration> const declaration = find_declaration(
-                        declaration_database,
-                        source_module_name,
-                        variable_expression.name
-                    );
-                    if (declaration.has_value() && std::holds_alternative<Function_declaration const*>(declaration->data) && !declaration->is_export)
-                    {
-                        private_function_rewrites.push_back({
-                            .statement = &owning_statement,
-                            .expression_index = expression_index,
-                            .function_name = std::pmr::string{variable_expression.name, output_allocator}
-                        });
-                    }
-                    else if (declaration.has_value() && ensure_source_module_alias())
-                    {
-                        variable_reference_rewrites.push_back({
-                            .statement = &owning_statement,
-                            .expression_index = expression_index,
-                        });
-                    }
+                    .expression = iris::Expression_index{ .expression_index = statement.expressions.size() - 1 },
+                    .member_name = name,
                 }
-            }
-            else if (std::holds_alternative<iris::Access_expression>(expression.data))
-            {
-                iris::Access_expression const& access_expression = std::get<iris::Access_expression>(expression.data);
-                iris::Expression const& left_hand_side = owning_statement.expressions[access_expression.expression.expression_index];
-                if (std::holds_alternative<iris::Variable_expression>(left_hand_side.data))
-                {
-                    iris::Variable_expression const& variable_expression = std::get<iris::Variable_expression>(left_hand_side.data);
-                    std::string_view const replacement_alias = ensure_target_alias_for_source_import(
-                        source_dependencies,
-                        target_dependencies,
-                        variable_expression.name,
-                        output_allocator
-                    );
-                    if (!replacement_alias.empty())
-                    {
-                        alias_rewrites.push_back({
-                            .statement = &owning_statement,
-                            .expression_index = access_expression.expression.expression_index,
-                            .member_name = std::pmr::string{access_expression.member_name, output_allocator},
-                            .replacement_alias = std::pmr::string{replacement_alias, output_allocator}
-                        });
-                    }
-                }
-            }
-
-            return false;
+            };
         };
 
-        iris::visit_expressions(statement, gather_rewrites);
+        std::size_t const expression_count = statement.expressions.size();
+        std::pmr::vector<bool> is_import_alias(expression_count, false);
 
-        for (Private_function_rewrite const& rewrite : private_function_rewrites)
+        // `alias.name`
+        for (std::size_t index = 0; index < expression_count; ++index)
         {
-            bool const duplicated = ensure_private_function_is_duplicated(
-                source_module_name,
-                target_module_name,
-                rewrite.function_name,
-                target_dependencies,
-                declaration_database,
-                target_instanced_declarations,
-                target_definitions,
-                sorted_core_modules,
-                output_allocator,
-                duplicated_private_functions
-            );
-            if (!duplicated)
+            if (!std::holds_alternative<iris::Access_expression>(statement.expressions[index].data))
                 continue;
 
-            iris::Expression& expression = rewrite.statement->expressions[rewrite.expression_index];
-            iris::Variable_expression& variable_expression = std::get<iris::Variable_expression>(expression.data);
-            variable_expression.name = create_private_dependency_name(source_module_name, rewrite.function_name, output_allocator);
+            iris::Access_expression const access_expression = std::get<iris::Access_expression>(statement.expressions[index].data);
+            std::size_t const left_index = access_expression.expression.expression_index;
+            if (left_index >= expression_count || !std::holds_alternative<iris::Variable_expression>(statement.expressions[left_index].data))
+                continue;
+
+            std::pmr::string const source_alias = std::get<iris::Variable_expression>(statement.expressions[left_index].data).name;
+            if (is_local_name(local_names, source_alias))
+                continue;
+
+            std::optional<std::string_view> const found_module_name = find_module_name_using_import_alias(context.source_dependencies, source_alias);
+            if (!found_module_name.has_value())
+                continue;
+
+            is_import_alias[left_index] = true;
+
+            std::pmr::string const module_name{ found_module_name.value() };
+            if (module_name == context.source_module_name)
+            {
+                rewrite_reference(index, access_expression.member_name);
+                continue;
+            }
+
+            Import_module_with_alias const* const source_import = find_import_module_with_module_name(context.source_dependencies, module_name);
+            std::pmr::string const alias = get_target_alias(context, module_name, source_import != nullptr ? source_import->alias : module_name, local_names);
+            std::get<iris::Variable_expression>(statement.expressions[left_index].data).name = alias;
+            add_usage_to_target_import_alias(context.target_dependencies, alias, access_expression.member_name, context.output_allocator);
         }
 
-        for (Alias_rewrite const& replacement : alias_rewrites)
+        // `name`
+        for (std::size_t index = 0; index < expression_count; ++index)
         {
-            iris::Expression& left_hand_side = replacement.statement->expressions[replacement.expression_index];
-            iris::Variable_expression& variable_expression = std::get<iris::Variable_expression>(left_hand_side.data);
-            variable_expression.name = replacement.replacement_alias;
+            if (is_import_alias[index] || !std::holds_alternative<iris::Variable_expression>(statement.expressions[index].data))
+                continue;
 
-            add_usage_to_target_import_alias(
-                target_dependencies,
-                replacement.replacement_alias,
-                replacement.member_name,
-                output_allocator
-            );
-        }
-
-        for (Variable_reference_rewrite const& rewrite : variable_reference_rewrites)
-        {
-            iris::Variable_expression const variable_expression = std::get<iris::Variable_expression>(
-                rewrite.statement->expressions[rewrite.expression_index].data
-            );
-
-            rewrite.statement->expressions.push_back(
-                iris::create_variable_expression(std::pmr::string{source_module_alias, output_allocator})
-            );
-            std::size_t const alias_expression_index = rewrite.statement->expressions.size() - 1;
-
-            rewrite.statement->expressions[rewrite.expression_index] = {
-                .data = iris::Access_expression{
-                    .expression = iris::Expression_index{ .expression_index = alias_expression_index },
-                    .member_name = variable_expression.name,
-                }
-            };
-
-            add_usage_to_target_import_alias(
-                target_dependencies,
-                source_module_alias,
-                variable_expression.name,
-                output_allocator
-            );
-        }
-
-        for (Direct_call_rewrite const& rewrite : direct_call_rewrites)
-        {
-            iris::Variable_expression const variable_expression = std::get<iris::Variable_expression>(
-                rewrite.statement->expressions[rewrite.expression_index].data
-            );
-
-            rewrite.statement->expressions.push_back(
-                iris::create_variable_expression(std::pmr::string{source_module_alias, output_allocator})
-            );
-            std::size_t const alias_expression_index = rewrite.statement->expressions.size() - 1;
-
-            rewrite.statement->expressions[rewrite.expression_index] = {
-                .data = iris::Access_expression{
-                    .expression = iris::Expression_index{ .expression_index = alias_expression_index },
-                    .member_name = variable_expression.name,
-                }
-            };
-
-            add_usage_to_target_import_alias(
-                target_dependencies,
-                source_module_alias,
-                variable_expression.name,
-                output_allocator
-            );
+            std::pmr::string const name = std::get<iris::Variable_expression>(statement.expressions[index].data).name;
+            if (!is_name_mangled(name) && !is_local_name(local_names, name))
+                rewrite_reference(index, name);
         }
     }
 
     static void rewrite_expressions_for_cross_module_context(
+        iris::Function_declaration& function_declaration,
         iris::Function_definition& function_definition,
         std::string_view const source_module_name,
         std::string_view const target_module_name,
@@ -693,24 +532,34 @@ namespace iris::compiler
         if (source_module_name == target_module_name)
             return;
 
-        iris::Module_dependencies const& source_dependencies = get_module_dependencies(declaration_database, source_module_name);
-
-        for (iris::Statement& statement : function_definition.statements)
+        Cross_module_context const context
         {
-            rewrite_statement_for_cross_module_context(
-                statement,
-                source_module_name,
-                target_module_name,
-                source_dependencies,
-                target_dependencies,
-                declaration_database,
-                target_instanced_declarations,
-                target_definitions,
-                sorted_core_modules,
-                output_allocator,
-                duplicated_private_functions
-            );
-        }
+            .source_module_name = source_module_name,
+            .target_module_name = target_module_name,
+            .source_dependencies = get_module_dependencies(declaration_database, source_module_name),
+            .target_dependencies = target_dependencies,
+            .declaration_database = declaration_database,
+            .target_instanced_declarations = target_instanced_declarations,
+            .target_definitions = target_definitions,
+            .sorted_core_modules = sorted_core_modules,
+            .output_allocator = output_allocator,
+            .duplicated_private_functions = duplicated_private_functions,
+        };
+
+        auto const rewrite_statement = [&](iris::Statement& statement, std::span<std::pmr::string const> const local_names) -> void
+        {
+            rewrite_statement_for_cross_module_context(statement, local_names, context);
+        };
+
+        std::pmr::vector<std::pmr::string> local_names{ function_declaration.input_parameter_names };
+        visit_statements_with_local_names(function_definition.statements, local_names, rewrite_statement);
+
+        for (iris::Function_condition& precondition : function_declaration.preconditions)
+            visit_statements_with_local_names(std::span{ &precondition.condition, 1 }, local_names, rewrite_statement);
+
+        local_names.insert(local_names.end(), function_declaration.output_parameter_names.begin(), function_declaration.output_parameter_names.end());
+        for (iris::Function_condition& postcondition : function_declaration.postconditions)
+            visit_statements_with_local_names(std::span{ &postcondition.condition, 1 }, local_names, rewrite_statement);
     }
 
     static void instantiate_function(
@@ -755,6 +604,7 @@ namespace iris::compiler
         std::pmr::unordered_set<std::pmr::string> duplicated_private_functions;
 
         rewrite_expressions_for_cross_module_context(
+            function_expression.declaration,
             function_expression.definition,
             key.module_name,
             parameters.target_module_name,
@@ -779,6 +629,8 @@ namespace iris::compiler
         std::size_t expression_index;
         Instance_call_key const key;
         std::string_view module_name;
+        // In `alias.constructor(...)` the left side names an imported module, not a receiver.
+        bool is_import_alias_access = false;
     };
 
     static std::optional<std::size_t> find_parent_call_expression_index(
@@ -857,25 +709,7 @@ namespace iris::compiler
             callee_expression_index
         );
 
-        // In `alias.constructor(...)` the left side names an imported module, not a receiver.
-        bool const is_import_alias_access = [&]() -> bool
-        {
-            if (!std::holds_alternative<iris::Access_expression>(callee_expression.data))
-                return false;
-
-            iris::Access_expression const& access_expression = std::get<iris::Access_expression>(callee_expression.data);
-            iris::Expression const& left_side = instantiate_parameters.statement.expressions[access_expression.expression.expression_index];
-            if (!std::holds_alternative<iris::Variable_expression>(left_side.data))
-                return false;
-
-            iris::Variable_expression const& variable_expression = std::get<iris::Variable_expression>(left_side.data);
-            return iris::find_import_module_with_alias(
-                iris::get_module_dependencies(parameters.declaration_database, instantiate_parameters.module_name),
-                variable_expression.name
-            ) != nullptr;
-        }();
-
-        if (parent_call_expression_index.has_value() && !is_import_alias_access)
+        if (parent_call_expression_index.has_value() && !instantiate_parameters.is_import_alias_access)
         {
             std::optional<iris::Expression_index> const receiver_argument = create_implicit_receiver_argument(
                 instantiate_parameters.statement,
@@ -912,9 +746,26 @@ namespace iris::compiler
         iris::Function_declaration const& function_declaration,
         iris::Function_definition& function_definition,
         All_passes_parameters const& parameters,
-        std::function<void(std::string_view, iris::Statement&, iris::Expression const&, Instance_call_key const&, All_passes_parameters const&)> const& callback
+        std::function<void(std::string_view, iris::Statement&, iris::Expression const&, Instance_call_key const&, bool, All_passes_parameters const&)> const& callback
     )
     {
+        // The visits below reach a nested statement more than once, and the first time without the variables that are
+        // declared next to it. So find out first which names are variables.
+        std::pmr::unordered_set<iris::Expression const*> variable_expressions;
+        std::pmr::vector<std::pmr::string> parameter_names{ function_declaration.input_parameter_names };
+        visit_statements_with_local_names(
+            function_definition.statements,
+            parameter_names,
+            [&](iris::Statement& statement, std::span<std::pmr::string const> const local_names) -> void
+            {
+                for (iris::Expression const& expression : statement.expressions)
+                {
+                    if (std::holds_alternative<iris::Variable_expression>(expression.data) && is_local_name(local_names, std::get<iris::Variable_expression>(expression.data).name))
+                        variable_expressions.insert(&expression);
+                }
+            }
+        );
+
         auto const scope_callback = [&](iris::Statement const& statement, iris::compiler::Scope const& scope) -> bool
         {
             auto const instantiate_all = [&](iris::Expression const& expression, iris::Statement const& statement) -> bool
@@ -922,6 +773,27 @@ namespace iris::compiler
                 if (std::holds_alternative<iris::Call_expression>(expression.data))
                 {
                     iris::Call_expression const& call_expression = std::get<iris::Call_expression>(expression.data);
+
+                    iris::Expression const& callee = statement.expressions[call_expression.expression.expression_index];
+                    bool is_import_alias_access = false;
+                    if (std::holds_alternative<iris::Access_expression>(callee.data))
+                    {
+                        iris::Expression const& accessed_expression = statement.expressions[std::get<iris::Access_expression>(callee.data).expression.expression_index];
+                        if (std::holds_alternative<iris::Variable_expression>(accessed_expression.data))
+                        {
+                            std::string_view const accessed_name = std::get<iris::Variable_expression>(accessed_expression.data).name;
+                            bool const is_variable = variable_expressions.contains(&accessed_expression);
+                            if (is_variable && find_variable_from_scope(scope, accessed_name) == nullptr)
+                                return false;
+
+                            is_import_alias_access = !is_variable && find_module_name_using_import_alias(get_module_dependencies(parameters.declaration_database, module_name), accessed_name).has_value();
+                        }
+                    }
+                    else if (variable_expressions.contains(&callee))
+                    {
+                        return false;
+                    }
+
                     std::optional<Deduced_instance_call> const deduced_instance_call = deduce_instance_call_arguments(
                         parameters.declaration_database,
                         module_name,
@@ -943,8 +815,9 @@ namespace iris::compiler
                         callback(
                             module_name,
                             mutable_statement,
-                            statement.expressions[call_expression.expression.expression_index],
+                            callee,
                             key,
+                            is_import_alias_access,
                             parameters
                         );
                     }
@@ -970,6 +843,7 @@ namespace iris::compiler
                         mutable_statement,
                         expression,
                         key,
+                        false,
                         parameters
                     );
                 }
@@ -1010,7 +884,10 @@ namespace iris::compiler
             function_declaration,
             function_definition,
             parameters,
-            instantiate_function
+            [](std::string_view const module_name, iris::Statement& statement, iris::Expression const& expression, Instance_call_key const& key, bool, All_passes_parameters const& parameters) -> void
+            {
+                instantiate_function(module_name, statement, expression, key, parameters);
+            }
         );
 
         if (function_definition.name == "run")
@@ -1019,13 +896,14 @@ namespace iris::compiler
         }
 
         std::pmr::vector<Replace_instantiate_function_parameters> replace_parameters;
-        auto const gather_replacements = [&](std::string_view const module_name, iris::Statement& statement, iris::Expression const& expression, Instance_call_key const key, All_passes_parameters const& parameters)
+        auto const gather_replacements = [&](std::string_view const module_name, iris::Statement& statement, iris::Expression const& expression, Instance_call_key const key, bool const is_import_alias_access, All_passes_parameters const& parameters)
         {
             replace_parameters.push_back({
                 statement,
                 find_expression_index(statement, expression),
                 key,
-                module_name
+                module_name,
+                is_import_alias_access
             });
         };
 

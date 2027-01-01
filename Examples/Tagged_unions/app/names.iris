@@ -1,0 +1,47 @@
+module tagged_unions.names;
+
+export mutable total: Int32 = 100;
+
+export struct Counter
+{
+    count: Int32 = 0;
+}
+
+export function twice(value: Int32) -> (result: Int32)
+{
+    return value * 2;
+}
+
+export function get_count(counter: *Counter) -> (count: Int32)
+{
+    return counter->count;
+}
+
+// Its variables have the names of a global variable, of a function and of the alias that main.iris uses for this module.
+export function_constructor add_twice(Value_type: Type)
+{
+    return function (total: Value_type, names: Value_type) -> (result: Value_type)
+    {
+        for index in 0 to 1
+        {
+            var twice = names;
+            assert "The variable hides the function" { twice == names };
+        }
+        return total + twice(names);
+    };
+}
+
+export struct Pair
+{
+    first: Int32 = 0;
+    second: Int32 = 0;
+}
+
+// main.iris does not name Pair.
+export function_constructor add_pair(Value_type: Type)
+{
+    return function (pair: Pair, value: Value_type) -> (result: Value_type)
+    {
+        return pair.first + pair.second + value;
+    };
+}

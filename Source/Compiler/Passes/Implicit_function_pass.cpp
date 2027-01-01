@@ -12,7 +12,9 @@ namespace iris::compiler
 {
     struct Implicit_function_data
     {
-        std::optional<std::string_view> const import_alias;
+        std::optional<std::pmr::string> import_alias;
+        // The module of `import_alias`.
+        std::pmr::string function_module_name;
         std::string_view const function_name;
         std::size_t const call_expression_index;
         std::size_t const left_access_expression_index;
@@ -27,6 +29,7 @@ namespace iris::compiler
         std::string_view const access_expression_member_name,
         bool const dereference,
         Scope const& scope,
+        std::span<std::pmr::string const> const local_names,
         iris::Declaration_database const& declaration_database
     )
     {
@@ -80,14 +83,20 @@ namespace iris::compiler
                     if (import_module_with_alias == nullptr && declaration_module_name != module_name)
                         return std::nullopt;
 
-                    std::optional<std::string_view> const import_alias =
-                        import_module_with_alias != nullptr ?
-                        std::optional<std::string_view>{import_module_with_alias->alias} :
-                        std::optional<std::string_view>{};
+                    std::optional<std::pmr::string> import_alias;
+                    if (import_module_with_alias != nullptr)
+                        import_alias = import_module_with_alias->alias;
+
+                    // The call was written as a method call, so a variable with the name of the alias or function is
+                    // not what it means.
+                    std::string_view const generated_name = import_alias.has_value() ? std::string_view{import_alias.value()} : access_expression_member_name;
+                    if (std::find(local_names.begin(), local_names.end(), generated_name) != local_names.end())
+                        import_alias = iris::create_module_name_alias(declaration_module_name);
 
                     return Implicit_function_data
                     {
-                        .import_alias = import_alias,
+                        .import_alias = std::move(import_alias),
+                        .function_module_name = declaration_module_name,
                         .function_name = access_expression_member_name,
                         .call_expression_index = call_expression_index,
                         .left_access_expression_index = left_access_expression_index,
@@ -106,6 +115,7 @@ namespace iris::compiler
         iris::Expression const& expression,
         std::size_t const expression_index,
         Scope const& scope,
+        std::span<std::pmr::string const> const local_names,
         iris::Declaration_database const& declaration_database
     )
     {
@@ -126,6 +136,7 @@ namespace iris::compiler
                     access_expression.member_name,
                     false,
                     scope,
+                    local_names,
                     declaration_database
                 );
             }
@@ -141,6 +152,7 @@ namespace iris::compiler
                     access_expression.member_name,
                     true,
                     scope,
+                    local_names,
                     declaration_database
                 );
             }
@@ -303,6 +315,8 @@ namespace iris::compiler
             function_declaration.input_parameter_source_positions
         );
 
+        std::pmr::vector<std::pmr::string> const local_names = get_all_local_names(function_declaration, function_definition);
+
         auto const callback = [&](iris::Statement const& statement, Scope const& scope) -> void
         {
             auto const replace_implicit_functions = [&](iris::Expression const& expression, iris::Statement const& statement) -> bool
@@ -317,11 +331,12 @@ namespace iris::compiler
                         expression,
                         expression_index,
                         scope,
+                        local_names,
                         declaration_database
                     );
                     if (implicit_function.has_value())
                     {
-                        if (implicit_function->import_alias.has_value())
+                        if (implicit_function->import_alias.has_value() && implicit_function->function_module_name != module_name)
                             add_import_usage_with_alias(dependencies, implicit_function->import_alias.value(), implicit_function->function_name);
 
                         iris::Statement new_statement = transform_statement_with_implicit_function(

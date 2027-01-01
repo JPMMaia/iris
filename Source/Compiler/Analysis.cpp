@@ -1193,6 +1193,149 @@ namespace iris::compiler
         }
     }
 
+    static void visit_statement_with_local_names(
+        iris::Statement& statement,
+        std::pmr::vector<std::pmr::string>& local_names,
+        std::function<void(iris::Statement&, std::span<std::pmr::string const>)> const& callback
+    )
+    {
+        // The callback can add expressions, which need no visit.
+        std::size_t const expression_count = statement.expressions.size();
+        callback(statement, local_names);
+
+        for (std::size_t index = 0; index < expression_count; ++index)
+        {
+            std::size_t const name_count = local_names.size();
+            auto& expression_data = statement.expressions[index].data;
+
+            if (iris::Assert_expression* const assert_expression = std::get_if<iris::Assert_expression>(&expression_data))
+            {
+                visit_statement_with_local_names(assert_expression->statement, local_names, callback);
+            }
+            else if (iris::Block_expression* const block = std::get_if<iris::Block_expression>(&expression_data))
+            {
+                visit_statements_with_local_names(block->statements, local_names, callback);
+            }
+            else if (iris::Constant_array_expression* const array = std::get_if<iris::Constant_array_expression>(&expression_data))
+            {
+                visit_statements_with_local_names(array->array_data, local_names, callback);
+            }
+            else if (iris::Lambda_expression* const lambda = std::get_if<iris::Lambda_expression>(&expression_data))
+            {
+                local_names.insert(local_names.end(), lambda->parameter_names.begin(), lambda->parameter_names.end());
+                visit_statement_with_local_names(lambda->body, local_names, callback);
+            }
+            else if (iris::For_loop_expression* const for_loop = std::get_if<iris::For_loop_expression>(&expression_data))
+            {
+                visit_statement_with_local_names(for_loop->range_end, local_names, callback);
+                local_names.push_back(for_loop->variable_name);
+                visit_statements_with_local_names(for_loop->then_statements, local_names, callback);
+            }
+            else if (iris::For_each_expression* const for_each = std::get_if<iris::For_each_expression>(&expression_data))
+            {
+                local_names.push_back(for_each->variable_name);
+                visit_statements_with_local_names(for_each->then_statements, local_names, callback);
+            }
+            else if (iris::If_expression* const if_expression = std::get_if<iris::If_expression>(&expression_data))
+            {
+                for (iris::Condition_statement_pair& pair : if_expression->series)
+                {
+                    if (pair.condition.has_value())
+                        visit_statement_with_local_names(pair.condition.value(), local_names, callback);
+                    visit_statements_with_local_names(pair.then_statements, local_names, callback);
+                }
+            }
+            else if (iris::Pipeline_expression* const pipeline = std::get_if<iris::Pipeline_expression>(&expression_data))
+            {
+                local_names.insert(local_names.end(), pipeline->input_parameter_names.begin(), pipeline->input_parameter_names.end());
+                for (iris::Pipeline_stage& stage : pipeline->stages)
+                {
+                    visit_statement_with_local_names(stage.expression, local_names, callback);
+                    if (stage.binding_name.has_value())
+                        local_names.push_back(stage.binding_name.value());
+                }
+            }
+            else if (iris::Statement_block_expression* const statement_block = std::get_if<iris::Statement_block_expression>(&expression_data))
+            {
+                for (iris::Statement& nested_statement : statement_block->statements)
+                    visit_statement_with_local_names(nested_statement, local_names, callback);
+                visit_statement_with_local_names(statement_block->result, local_names, callback);
+            }
+            else if (iris::Switch_expression* const switch_expression = std::get_if<iris::Switch_expression>(&expression_data))
+            {
+                for (iris::Switch_case_expression_pair& pair : switch_expression->cases)
+                {
+                    if (pair.binding_name.has_value())
+                        local_names.push_back(pair.binding_name.value());
+                    visit_statements_with_local_names(pair.statements, local_names, callback);
+                    local_names.resize(name_count);
+                }
+            }
+            else if (iris::Ternary_condition_expression* const ternary = std::get_if<iris::Ternary_condition_expression>(&expression_data))
+            {
+                visit_statement_with_local_names(ternary->then_statement, local_names, callback);
+                visit_statement_with_local_names(ternary->else_statement, local_names, callback);
+            }
+            else if (iris::While_loop_expression* const while_loop = std::get_if<iris::While_loop_expression>(&expression_data))
+            {
+                visit_statement_with_local_names(while_loop->condition, local_names, callback);
+                visit_statements_with_local_names(while_loop->then_statements, local_names, callback);
+            }
+
+            local_names.resize(name_count);
+        }
+
+        // The statements after this one can use the variables that it declares.
+        for (std::size_t index = 0; index < expression_count; ++index)
+        {
+            auto const& expression_data = statement.expressions[index].data;
+            if (iris::Variable_declaration_expression const* const declaration = std::get_if<iris::Variable_declaration_expression>(&expression_data))
+                local_names.push_back(declaration->name);
+            else if (iris::Variable_declaration_with_type_expression const* const declaration_with_type = std::get_if<iris::Variable_declaration_with_type_expression>(&expression_data))
+                local_names.push_back(declaration_with_type->name);
+            else if (iris::Pipeline_expression const* const pipeline = std::get_if<iris::Pipeline_expression>(&expression_data))
+                local_names.push_back(pipeline->name);
+        }
+    }
+
+    void visit_statements_with_local_names(
+        std::span<iris::Statement> const statements,
+        std::pmr::vector<std::pmr::string>& local_names,
+        std::function<void(iris::Statement&, std::span<std::pmr::string const>)> const& callback
+    )
+    {
+        std::size_t const name_count = local_names.size();
+        for (iris::Statement& statement : statements)
+            visit_statement_with_local_names(statement, local_names, callback);
+        local_names.resize(name_count);
+    }
+
+    std::pmr::vector<std::pmr::string> get_all_local_names(
+        iris::Function_declaration const& function_declaration,
+        iris::Function_definition const& function_definition
+    )
+    {
+        std::pmr::vector<std::pmr::string> all_names{ function_declaration.input_parameter_names };
+        std::size_t const parameter_count = all_names.size();
+
+        auto const add_names = [&](iris::Statement const&, std::span<std::pmr::string const> const local_names) -> void
+        {
+            for (std::pmr::string const& name : local_names)
+            {
+                if (std::find(all_names.begin(), all_names.end(), name) == all_names.end())
+                    all_names.push_back(name);
+            }
+        };
+
+        // Nothing is changed. An empty statement at the end sees the variables of the statements before it.
+        std::pmr::vector<iris::Statement> statements{ function_definition.statements };
+        statements.push_back({});
+        std::pmr::vector<std::pmr::string> local_names{ all_names.begin(), all_names.begin() + parameter_count };
+        visit_statements_with_local_names(statements, local_names, add_names);
+
+        return all_names;
+    }
+
     // Capture analysis. A lambda body may reference three kinds of name: its own
     // parameters, variables it declares itself, and variables from the enclosing scope.
     // Only the third kind has to travel in the lambda user_data, so those are what we
@@ -2745,15 +2888,15 @@ namespace iris::compiler
                                 };
                             }
 
-                            Import_module_with_alias const* import_alias = find_import_module_with_alias(
+                            std::optional<std::string_view> const accessed_module_name = find_module_name_using_import_alias(
                                 get_module_dependencies(declaration_database, module_name),
                                 variable_expression.name
                             );
-                            assert(import_alias != nullptr);
+                            assert(accessed_module_name.has_value());
 
                             return Type_info
                             {
-                                .type = create_custom_type_reference(import_alias->module_name, data.member_name),
+                                .type = create_custom_type_reference(accessed_module_name.value(), data.member_name),
                                 .is_mutable = false,
                             };
                         }
@@ -4981,6 +5124,13 @@ namespace iris::compiler
         {
             return std::get<iris::Custom_type_reference>(expression_type.value().data);
         }
+
+        // A variable hides the function constructor or the import alias that has its name.
+        iris::Expression const* named_expression = &expression;
+        if (std::holds_alternative<iris::Access_expression>(expression.data))
+            named_expression = &statement.expressions[std::get<iris::Access_expression>(expression.data).expression.expression_index];
+        if (std::holds_alternative<iris::Variable_expression>(named_expression->data) && find_variable_from_scope(scope, std::get<iris::Variable_expression>(named_expression->data).name) != nullptr)
+            return std::nullopt;
 
         return get_function_constructor_type_reference(
             declaration_database,

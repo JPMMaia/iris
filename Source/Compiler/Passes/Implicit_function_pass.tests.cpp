@@ -275,4 +275,87 @@ function run() -> ()
 
         test_implicit_function_pass_on_function(input, dependencies, "run", expected);
     }
+
+    TEST_CASE("Names the module directly when a variable has the name of the import alias", "[Implicit_function_pass][Passes]")
+    {
+        std::string_view const dependency_text = R"(module my.items;
+
+export struct Item
+{
+    v0: Int32 = 1;
+}
+
+export function get_v0(item: *Item) -> (result: Int32)
+{
+    return item->v0;
+}
+)";
+
+        std::string_view const input = R"(module Hidden_alias;
+
+import my.items as items;
+
+function run(items: Int32, item: items.Item) -> ()
+{
+    var a = item.get_v0();
+}
+)";
+
+        std::string_view const expected = R"(module Hidden_alias;
+
+import my.items as items;
+
+function run(items: Int32, item: items.Item) -> ()
+{
+    var a = module:my.items.get_v0(&item);
+}
+)";
+
+        std::pmr::vector<std::string_view> const dependencies = { dependency_text };
+
+        test_implicit_function_pass_on_function(input, dependencies, "run", expected);
+    }
+
+    TEST_CASE("Names the module directly when a variable has the name of the function", "[Implicit_function_pass][Passes]")
+    {
+        std::string_view const input = R"(module Hidden_function;
+
+struct Item
+{
+    v0: Int32 = 1;
+}
+
+function get(item: *Item) -> (result: Int32)
+{
+    return item->v0;
+}
+
+function run(item: Item) -> ()
+{
+    var get = item.get();
+    var b = item.get();
+}
+)";
+
+        std::string_view const expected = R"(module Hidden_function;
+
+struct Item
+{
+    v0: Int32 = 1;
+}
+
+function get(item: *Item) -> (result: Int32)
+{
+    return item->v0;
+}
+
+function run(item: Item) -> ()
+{
+    var get = module:Hidden_function.get(&item);
+    var b = module:Hidden_function.get(&item);
+}
+)";
+
+        test_implicit_function_pass_on_function(input, {}, "run", expected);
+    }
 }

@@ -1222,4 +1222,138 @@ function run() -> ()
 
         CHECK(expected == actual);
     }
+
+    TEST_CASE("Variables of an instantiated function hide the declarations of its module", "[Instantiate_pass][Passes]")
+    {
+        std::string_view const library_text = R"(module Library;
+
+import Items as items;
+
+export mutable count: Int32 = 1;
+
+export function get(x: Int32) -> (result: Int32)
+{
+    return x;
+}
+
+export function_constructor read(T: Type)
+{
+    return function (value: T, count: Int32, items: items.Item) -> (result: Int32)
+        precondition "count" { count > 0 }
+        postcondition "result" { result > 0 }
+    {
+        for index in 0 to 2
+        {
+            var get = count;
+            var a = get;
+        }
+        var b = get(items.x);
+        return b + count;
+    };
+}
+)";
+
+        std::string_view const items_text = R"(module Items;
+
+export struct Item
+{
+    x: Int32 = 1;
+}
+)";
+
+        std::string_view const input = R"(module User;
+
+import Items as items;
+import Library as library;
+
+function run(item: items.Item) -> ()
+{
+    var a = library.read::<Int32>(1, 2, item);
+}
+)";
+
+        std::array<std::string_view, 2> const dependencies = { items_text, library_text };
+        std::pmr::string const actual = run_instantiate_pass_and_format(input, dependencies, "run");
+
+        INFO(actual);
+        CHECK(actual.contains("{ count > 0 }"));
+        CHECK(actual.contains("{ result > 0 }"));
+        CHECK(actual.contains("var get = count;"));
+        CHECK(actual.contains("var a = get;"));
+        CHECK(actual.contains("var b = library.get(items.x);"));
+        CHECK(actual.contains("return b + count;"));
+    }
+
+    TEST_CASE("An instantiated function names the module directly when a variable has the name of the import alias", "[Instantiate_pass][Passes]")
+    {
+        std::string_view const library_text = R"(module My.Library;
+
+export function get(x: Int32) -> (result: Int32)
+{
+    return x;
+}
+
+export function_constructor read(T: Type)
+{
+    return function (library: Int32, value: T) -> (result: Int32)
+    {
+        return get(library);
+    };
+}
+)";
+
+        std::string_view const input = R"(module User;
+
+import My.Library as library;
+
+function run() -> ()
+{
+    var a = library.read::<Int32>(1, 2);
+}
+)";
+
+        std::array<std::string_view, 1> const dependencies = { library_text };
+        std::pmr::string const actual = run_instantiate_pass_and_format(input, dependencies, "run");
+
+        INFO(actual);
+        CHECK(actual.contains("return module:My.Library.get(library);"));
+    }
+
+    TEST_CASE("A variable with the name of an import alias is the receiver of a generic function", "[Instantiate_pass][Passes]")
+    {
+        std::string_view const library_text = R"(module Library;
+
+export type_constructor Box(T: Type)
+{
+    return struct
+    {
+        x: T = {};
+    };
+}
+
+export function_constructor first(T: Type)
+{
+    return function (box: *Box::<T>, other: T) -> (result: T)
+    {
+        return box->x;
+    };
+}
+)";
+
+        std::string_view const input = R"(module User;
+
+import Library as library;
+
+function run(library: library.Box::<Int32>) -> ()
+{
+    var a = library.first(1);
+}
+)";
+
+        std::array<std::string_view, 1> const dependencies = { library_text };
+        std::pmr::string const actual = run_instantiate_pass_and_format(input, dependencies, "run");
+
+        INFO(actual);
+        CHECK(actual.contains("(&library, 1);"));
+    }
 }
