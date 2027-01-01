@@ -85,6 +85,24 @@ function test_alias_as_argument() -> ()
     check(members_size::<things.Node_alias>() == 12u64);
 }
 
+@test
+function test_optional_type_instances() -> ()
+{
+    var none: Optional::<things.Node::<Int16>> = {};
+    check(!none.has_value);
+
+    mutable cell: things.Cell::<Int16> = {};
+    check(!cell.maybe.has_value);
+    check(!cell.node.has_value);
+
+    var node: things.Node::<Int16> = { value: 4i16, next: 5u64 };
+    cell.maybe = create_optional(3i16);
+    cell.nodes.push(node);
+    check(cell.maybe.value == 3i16);
+    check(cell.nodes.length == 1u64);
+    check(cell.nodes[0u64].next == 5u64);
+}
+
 @unique_name("main")
 export function main() -> (result: Int32)
 {

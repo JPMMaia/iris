@@ -15,6 +15,17 @@ export type_constructor Node(T: Type)
     };
 }
 
+// The only place that names these types.
+export type_constructor Cell(T: Type)
+{
+    return struct
+    {
+        maybe: Optional::<T> = {};
+        node: Optional::<Node::<T>> = {};
+        nodes: Fixed_capacity_array::<Node::<T>, 2> = {};
+    };
+}
+
 export using Pair_alias = Pair;
 export using Node_of_int = Node::<Int32>;
 export using Node_alias = Node_of_int;

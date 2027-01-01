@@ -1396,6 +1396,26 @@ namespace iris
         return false;
     }
 
+    // Visits the types of the members of the type instances, which visit_type_references does not do for a module.
+    export template <typename Function_t>
+        void visit_instanced_member_types_recursively(
+            Module_instanced_declarations const& declarations,
+            Function_t const& predicate
+        )
+    {
+        for (Struct_declaration const& declaration : declarations.struct_declarations)
+        {
+            for (Type_reference const& member_type : declaration.member_types)
+                visit_type_references_recursively(member_type, predicate);
+        }
+
+        for (Union_declaration const& declaration : declarations.union_declarations)
+        {
+            for (Type_reference const& member_type : declaration.member_types)
+                visit_type_references_recursively(member_type, predicate);
+        }
+    }
+
     export bool replace_parameter_types_by_instance_arguments(
         Type_reference& type_reference,
         std::span<Function_constructor_parameter const> function_constructor_parameters,

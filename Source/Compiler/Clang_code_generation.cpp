@@ -781,31 +781,30 @@ namespace iris::compiler
         // record, because its layout depends on T (unlike Array_slice, where one type-erased record
         // serves every T). Mint them before any struct definition or function signature that might
         // refer to one.
+        auto const ensure_builtin_type = [&](iris::Type_reference const& nested_type_reference) -> bool
+        {
+            if (std::holds_alternative<iris::Optional_type>(nested_type_reference.data) || std::holds_alternative<iris::Fixed_capacity_array_type>(nested_type_reference.data))
+            {
+                ensure_clang_builtin_type_declaration(
+                    clang_ast_context,
+                    declaration_database,
+                    clang_declaration_database,
+                    nested_type_reference
+                );
+            }
+
+            return false;
+        };
+
         visit_type_references(
             core_module,
             [&](std::string_view const, iris::Type_reference const& type_reference) -> bool
             {
-                visit_type_references_recursively(
-                    type_reference,
-                    [&](iris::Type_reference const& nested_type_reference) -> bool
-                    {
-                        if (std::holds_alternative<iris::Optional_type>(nested_type_reference.data) || std::holds_alternative<iris::Fixed_capacity_array_type>(nested_type_reference.data))
-                        {
-                            ensure_clang_builtin_type_declaration(
-                                clang_ast_context,
-                                declaration_database,
-                                clang_declaration_database,
-                                nested_type_reference
-                            );
-                        }
-
-                        return false;
-                    }
-                );
-
+                visit_type_references_recursively(type_reference, ensure_builtin_type);
                 return false;
             }
         );
+        visit_instanced_member_types_recursively(core_module.instanced_declarations, ensure_builtin_type);
 
         for (iris::Alias_type_declaration const& alias_type_declaration : core_module.export_declarations.alias_type_declarations)
             add_clang_alias_type_declaration(iterator->second.alias_type_declarations, clang_ast_context, alias_type_declaration, declaration_database, clang_declaration_database);
@@ -2237,7 +2236,9 @@ namespace iris::compiler
         std::string_view const declaration_name
     )
     {
-        std::optional<iris::Custom_type_reference> const instance_type_reference = unmangle_type_instance_name(declaration_name);
+        // The name of Optional::<Box::<Int32>> contains the one of the instance, but it is not an instance itself.
+        bool const is_builtin = module_name == "iris.builtin";
+        std::optional<iris::Custom_type_reference> const instance_type_reference = is_builtin ? std::nullopt : unmangle_type_instance_name(declaration_name);
         std::string_view const actual_module_name = instance_type_reference.has_value() ? std::string_view{instance_type_reference->module_reference.name} : module_name;
 
         Clang_module_declarations const& clang_declarations = clang_module_data.declaration_database.map.find(actual_module_name)->second;

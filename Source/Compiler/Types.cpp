@@ -764,39 +764,38 @@ namespace iris::compiler
     {
         std::pmr::vector<Struct_declaration> result;
 
+        auto const collect = [&](Type_reference const& nested_type_reference) -> bool
+        {
+            std::optional<Struct_declaration> struct_declaration = iris::try_get_builtin_struct_declaration(nested_type_reference);
+
+            bool const is_per_type_record =
+                std::holds_alternative<Optional_type>(nested_type_reference.data) ||
+                std::holds_alternative<Fixed_capacity_array_type>(nested_type_reference.data);
+
+            if (struct_declaration.has_value() && is_per_type_record)
+            {
+                bool const already_collected = std::any_of(
+                    result.begin(),
+                    result.end(),
+                    [&](Struct_declaration const& existing) { return existing.name == struct_declaration->name; }
+                );
+
+                if (!already_collected)
+                    result.push_back(std::move(struct_declaration.value()));
+            }
+
+            return false;
+        };
+
         visit_type_references(
             core_module,
             [&](std::string_view const, Type_reference const& type_reference) -> bool
             {
-                visit_type_references_recursively(
-                    type_reference,
-                    [&](Type_reference const& nested_type_reference) -> bool
-                    {
-                        std::optional<Struct_declaration> struct_declaration = iris::try_get_builtin_struct_declaration(nested_type_reference);
-
-                        bool const is_per_type_record =
-                            std::holds_alternative<Optional_type>(nested_type_reference.data) ||
-                            std::holds_alternative<Fixed_capacity_array_type>(nested_type_reference.data);
-
-                        if (struct_declaration.has_value() && is_per_type_record)
-                        {
-                            bool const already_collected = std::any_of(
-                                result.begin(),
-                                result.end(),
-                                [&](Struct_declaration const& existing) { return existing.name == struct_declaration->name; }
-                            );
-
-                            if (!already_collected)
-                                result.push_back(std::move(struct_declaration.value()));
-                        }
-
-                        return false;
-                    }
-                );
-
+                visit_type_references_recursively(type_reference, collect);
                 return false;
             }
         );
+        visit_instanced_member_types_recursively(core_module.instanced_declarations, collect);
 
         return result;
     }
